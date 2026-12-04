@@ -3,25 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f5ee">
+  <meta name="theme-color" content="#f5f2eb">
   <title>单词查询 · 词间</title>
   <link rel="icon" href="assets/cijian.ico">
-  <link rel="stylesheet" href="./v30/assets/site-design.css?v=4307c5471f24">
-  <link rel="stylesheet" href="vocabulary.css?v=e8094c132555">
+  <link rel="stylesheet" href="./v30/assets/site-design.css?v=editorial-v6">
+  <link rel="stylesheet" href="vocabulary.css?v=editorial-v4">
+  <script src="./v30/assets/cijian-theme.js?v=editorial-v3"></script>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/gsap.min.js" defer></script>
+  <script src="./v30/assets/chapter-review.js?v=1aa8bdda7d0f" defer></script>
+  <script src="./v30/assets/word-notes-store.js?v=8c5d4f6053fd" defer></script>
+  <script src="./v30/assets/simple-meanings-store.js?v=2c4e705f31ee" defer></script>
   <script src="vocabulary-data.js?v=backup-edits" defer></script>
-  <script src="vocabulary.js?v=654e823f83c8" defer></script>
+  <script src="vocabulary.js?v=editorial-v3" defer></script>
+  <script src="./v30/assets/cijian-motion.js?v=editorial-v3" defer></script>
 </head>
 <body>
   <a class="vocab-skip" href="#vocabulary">跳到词汇表</a>
   <header class="ci-header">
     <div class="ci-header-inner">
       <a class="ci-brand" href="./index.html" aria-label="词间首页">
-        <img src="./v30/assets/icon-192.png" width="36" height="36" alt="">
-        <span>词间</span>
+        <span class="ci-brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 6.2C9.6 4.7 6.5 4.4 3.5 5.3v13.2c3-.9 6.1-.6 8.5.9"/>
+            <path d="M12 6.2c2.4-1.5 5.5-1.8 8.5-.9v13.2c-3-.9-6.1-.6-8.5.9"/>
+            <path d="M12 6.2v13.2" stroke="#ecc287"/>
+          </svg>
+        </span>
+        <span class="ci-brand-wordmark">
+          <span class="ci-brand-title">词间</span>
+          <span class="ci-brand-sub" lang="en">CIJIAN</span>
+        </span>
       </a>
       <nav class="ci-nav" aria-label="网站导航">
-        <a id="continuous-link" data-web-route href="./v30/#continuous">单词连播</a>
-        <a data-web-route href="./v30/?section=study#chapters">逐词学习</a>
+        <a id="continuous-link" data-web-route href="./v30/?section=continuous#continuous">单词连播</a>
+        <a data-web-route href="./v30/?section=study#preview-word">逐词学习</a>
         <a href="./vocabulary.html" aria-current="page">单词查询</a>
         <a data-web-route href="./v30/?section=library">词书与数据</a>
       </nav>
@@ -62,26 +77,24 @@
     </button>
   </template>
   <div class="vocabulary-page">
-    <header class="vocabulary-heading">
-      <h1 id="book-title">单词查询</h1>
-      <div class="vocabulary-book">
-        <p>雅思词汇真经</p>
-        <p id="site-total"></p>
-      </div>
-    </header>
     <div class="toolbar">
       <div class="book-heading">
         <button class="directory-toggle" id="toggle-directory" type="button" aria-controls="chapter-directory" aria-expanded="false">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-directory"></use></svg>
           <span>目录</span>
         </button>
-        <h2 id="current-chapter" lang="en"></h2>
+        <h1 id="current-chapter"></h1>
         <p id="chapter-status" role="status"></p>
       </div>
       <div class="controls">
+        <div class="scope-switch" role="group" aria-label="搜索范围">
+          <button id="scope-chapter" type="button" aria-pressed="true">本章</button>
+          <button id="scope-all" type="button" aria-pressed="false">全书</button>
+          <button id="scope-favorites" type="button" aria-pressed="false">收藏</button>
+        </div>
         <label class="chapter-search">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
-          <input id="search" type="search" aria-label="搜索本章" placeholder="搜索本章">
+          <input id="search" type="search" aria-label="按英文单词、中文释义或笔记搜索" placeholder="搜索单词、释义或笔记">
         </label>
         <button id="play-chapter" type="button">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-play"></use></svg>
@@ -93,8 +106,9 @@
     <aside class="chapter-directory" id="chapter-directory">
       <div class="directory-header">
         <div class="directory-heading">
-          <h2 id="directory-title">章节目录</h2>
-          <span id="directory-total"></span>
+          <h2 id="directory-title">雅思词汇真经</h2>
+          <span id="site-total"></span>
+          <span id="directory-total" class="sr-only"></span>
         </div>
         <button class="directory-toggle" id="close-directory" type="button" aria-label="收起章节目录" title="收起章节目录" aria-controls="chapter-directory">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-directory"></use></svg>
@@ -103,7 +117,7 @@
       <nav id="chapter-list" aria-labelledby="directory-title"></nav>
     </aside>
 
-    <main id="vocabulary" class="workspace" aria-labelledby="book-title" tabindex="-1">
+    <main id="vocabulary" class="workspace" aria-labelledby="current-chapter" tabindex="-1">
 
       <p class="scroll-hint">横向滑动查看笔记</p>
       <div class="table-scroller" tabindex="0" role="region" aria-label="词汇表">
@@ -155,55 +169,75 @@
   </div>
   <dialog class="word-detail" id="word-detail" aria-labelledby="detail-word">
     <header class="detail-header">
+      <div class="detail-bar">
+        <span id="detail-chapter" lang="en"></span>
+        <div class="detail-actions">
+          <div class="detail-action">
+            <button id="detail-visibility-trigger" class="visibility-toggle" type="button" aria-controls="detail-visibility-panel" aria-expanded="false" aria-label="显示选项">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-eye"></use></svg><span>显示</span>
+            </button>
+            <div id="detail-visibility-panel" class="detail-menu detail-visibility-panel" role="group" aria-label="显示选项" hidden>
+              <label><input id="hide-detail-word" type="checkbox"> 隐藏英文和音标</label>
+              <label><input id="hide-detail-meaning" type="checkbox"> 隐藏中文意思</label>
+            </div>
+          </div>
+          <div class="detail-action">
+            <button id="detail-playback-trigger" class="visibility-toggle" type="button" aria-controls="detail-playback-panel" aria-expanded="false" aria-label="播放设置">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg><span>播放</span>
+            </button>
+            <div id="detail-playback-panel" class="detail-menu detail-playback-panel" role="group" aria-label="播放设置" hidden>
+              <label class="playback-autoplay"><input id="detail-autoplay" type="checkbox"> 自动播放</label>
+              <label class="playback-repeat">播放次数 <input id="detail-repeat" type="number" min="1" step="1" value="1"></label>
+              <div class="playback-rate">
+                <label for="detail-rate">播放速度</label>
+                <output id="detail-rate-value" for="detail-rate">1.0×</output>
+                <input id="detail-rate" type="range" min="0.5" max="2" step="0.1" value="1">
+              </div>
+            </div>
+          </div>
+        </div>
+        <button class="detail-close" id="detail-close" type="button" aria-label="关闭单词详情" title="关闭（Esc）" autofocus>×</button>
+      </div>
       <div class="detail-title-line">
-        <h2 id="detail-word" lang="en-US" aria-live="polite" aria-atomic="true"></h2>
+        <div class="detail-lexeme">
+          <h2 id="detail-word" lang="en-US" aria-live="polite" aria-atomic="true"></h2>
+          <p id="detail-ipa" lang="en-US" title="美式音标"></p>
+        </div>
         <span class="audio">
           <button id="detail-audio" type="button" aria-label="播放读音" aria-pressed="false">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-speaker"></use></svg>
           </button>
         </span>
       </div>
-      <p id="detail-ipa" lang="en-US" title="美式音标"></p>
-      <div class="detail-actions">
-        <div class="detail-action">
-          <button id="detail-visibility-trigger" class="visibility-toggle" type="button" aria-controls="detail-visibility-panel" aria-expanded="false" aria-label="显示选项" title="显示选项">显</button>
-          <div id="detail-visibility-panel" class="detail-menu detail-visibility-panel" role="group" aria-label="显示选项" hidden>
-            <label><input id="hide-detail-word" type="checkbox"> 隐藏英文和音标</label>
-            <label><input id="hide-detail-meaning" type="checkbox"> 隐藏中文意思</label>
-          </div>
-        </div>
-        <div class="detail-action">
-          <button id="detail-playback-trigger" class="visibility-toggle" type="button" aria-controls="detail-playback-panel" aria-expanded="false" aria-label="播放设置" title="播放设置">
-            <svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg>
-          </button>
-          <div id="detail-playback-panel" class="detail-menu detail-playback-panel" role="group" aria-label="播放设置" hidden>
-            <label class="playback-autoplay"><input id="detail-autoplay" type="checkbox"> 自动播放</label>
-            <label class="playback-repeat">播放次数 <input id="detail-repeat" type="number" min="1" step="1" value="1"></label>
-            <div class="playback-rate">
-              <label for="detail-rate">播放速度</label>
-              <output id="detail-rate-value" for="detail-rate">1.0×</output>
-              <input id="detail-rate" type="range" min="0.5" max="2" step="0.1" value="1">
-            </div>
-          </div>
-        </div>
-      </div>
-      <button class="detail-close" id="detail-close" type="button" aria-label="关闭单词详情" title="关闭（Esc）" autofocus>×</button>
       <p id="detail-audio-status" role="status"></p>
     </header>
     <div class="detail-body">
-      <section class="detail-section" aria-labelledby="detail-senses-heading">
-        <h3 id="detail-senses-heading">中文意思</h3>
-        <div id="detail-senses"></div>
-      </section>
-      <section class="detail-section" aria-labelledby="detail-note-heading">
-        <h3 id="detail-note-heading">笔记</h3>
-        <div id="detail-note"></div>
-      </section>
+      <div class="detail-main-grid">
+        <div class="detail-copy-col">
+          <section class="detail-section" aria-labelledby="detail-senses-heading">
+            <h3 id="detail-senses-heading">中文意思</h3>
+            <div id="detail-senses"></div>
+          </section>
+          <section class="detail-section" aria-labelledby="detail-note-heading">
+            <h3 id="detail-note-heading">笔记</h3>
+            <div id="detail-note"></div>
+          </section>
+        </div>
+        <figure class="detail-art" id="detail-art" hidden>
+          <img id="detail-image" alt="" loading="lazy" decoding="async">
+        </figure>
+      </div>
     </div>
     <footer class="detail-footer">
       <button id="detail-previous" type="button" title="上一词（←）">← 上一词</button>
-      <span id="detail-position"></span>
-      <button id="detail-next" type="button" title="下一词（→）">下一词 →</button>
+      <span class="detail-progress">
+        <span id="detail-result-scope" hidden>搜索结果</span>
+        <span id="detail-position" aria-live="polite" aria-atomic="true"></span>
+      </span>
+      <div class="detail-footer-right">
+        <a id="detail-study-link" class="detail-study-link" data-web-route href="./v30/?section=study#preview-word">精读词卡 →</a>
+        <button id="detail-next" type="button" title="下一词（→）">下一词 →</button>
+      </div>
     </footer>
   </dialog>
   <dialog class="word-editor" id="word-editor" aria-labelledby="word-editor-title"></dialog>

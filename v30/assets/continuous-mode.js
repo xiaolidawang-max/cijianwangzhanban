@@ -4,17 +4,23 @@
   // relevance. Show one sense group and retain its short equivalents, since
   // a later equivalent can contain the chapter's key term (e.g. 战术).
   // This only changes playback presentation, never the saved full record.
-  function coreGlosses(value){
-    const text=typeof value==='string'?value.trim():'';
+  function splitGlosses(text,keepSeparators){
     const result=[];
     let depth=0,start=0;
     for(let i=0;i<text.length;i++){
       if('（([【'.includes(text[i]))depth++;
       else if('）)]】'.includes(text[i]))depth=Math.max(0,depth-1);
-      else if(!depth&&'；;'.includes(text[i])){result.push(text.slice(start,i).trim());start=i+1}
+      else if(!depth&&'；;'.includes(text[i])){result.push(text.slice(start,keepSeparators?i+1:i));start=i+1}
     }
-    result.push(text.slice(start).trim());
-    return result.filter(Boolean);
+    result.push(text.slice(start));
+    return result;
+  }
+  function glossSegments(text){
+    return typeof text==='string'?splitGlosses(text,true).filter(Boolean):[];
+  }
+  function coreGlosses(value){
+    const text=typeof value==='string'?value.trim():'';
+    return splitGlosses(text,false).map(gloss=>gloss.trim()).filter(Boolean);
   }
   function selectCoreMeaning(groups,fallback=''){
     for(const group of Array.isArray(groups)?groups:[]){
@@ -96,9 +102,12 @@
     const meanings=()=>host.CijianSimpleMeaningsStore;
     function MeaningLine({group}){
       const text=group.text||'中文释义待补充';
+      const runs=glossSegments(text).flatMap(part=>part.split(/(\r\n|\r|\n)/)).filter(Boolean);
       return hs('p',{className:'cc-meaning-sense',children:[
         h('span',{className:'cc-pos',children:group.pos||''}),
-        h('span',{className:'cc-meaning-copy',children:text})
+        hs('span',{className:'cc-meaning-copy',children:runs.map((part,i)=>
+          /^[\r\n]/.test(part)?part:h('span',{className:'cc-meaning-unit',children:part},i)
+        )})
       ]});
     }
     function MeaningBlock({groups}){
@@ -107,6 +116,7 @@
     function WordPicture({word,images,showEnglish}){
       const holderRef=useRef(null);
       const [status,setStatus]=useState(images.peek(word.imageUrl)?'ready':word.imageUrl?'loading':'empty');
+      const [retryRequest,setRetryRequest]=useState(null);
       useLayoutEffect(()=>{
         let active=true;
         const holder=holderRef.current;
@@ -120,13 +130,21 @@
             holder.replaceChildren(image);setStatus('ready');
           }else setStatus(word.imageUrl?'error':'empty');
         }
-        const ready=images.get(word.imageUrl);
-        if(images.peek(word.imageUrl))show();else ready.then(show);
+        const ready=retryRequest||images.get(word.imageUrl);
+        if(images.peek(word.imageUrl))show();
+        else{
+          setStatus(word.imageUrl?'loading':'empty');
+          ready.then(show);
+        }
         return()=>{active=false;holder.replaceChildren()};
-      },[word.id,word.imageUrl,images,showEnglish]);
+      },[word.id,word.imageUrl,images,showEnglish,retryRequest]);
       return hs('div',{className:'cc-picture','data-word-id':word.id,'data-image-status':status,children:[
         h('div',{className:'cc-picture-host',ref:holderRef}),
-        status!=='ready'&&hs('div',{className:'cc-picture-empty cc-picture-placeholder',role:'status',children:[h(Icon,{name:'image',size:44}),h('span',{children:status==='loading'?'正在加载图片…':'暂无插画'})]})
+        status!=='ready'&&hs('div',{className:'cc-picture-empty cc-picture-placeholder',children:[
+          h(Icon,{name:'image',size:44}),
+          h('span',{role:'status',children:status==='loading'?'正在加载图片…':status==='error'?'配图加载失败':'暂无插画'}),
+          status==='error'&&h('button',{type:'button',className:'cc-picture-retry',onClick:()=>setRetryRequest(images.get(word.imageUrl,true)),children:'重新加载配图'})
+        ]})
       ]});
     }
     function NumberControl({id,label,displayLabel=label,inline=false,value,min,max,unit,step=.01,onChange}){
@@ -231,7 +249,7 @@
       return displayedMeaningGroups(word,getContent(word))
         .map(group=>(group.pos?group.pos+' ':'')+group.text).join('；');
     }
-    function PlaybackDirectory({words,currentIndex,description,getContent,meaningRevision,close,choose,inline=false}){
+    function PlaybackDirectory({words,currentIndex,description,getContent,meaningRevision,showEnglish,showChinese,close,choose,inline=false}){
       const [query,setQuery]=useState('');
       const listRef=useRef(null),titleRef=useRef(null),previousQuery=useRef(query);
       const [viewport,setViewport]=useState({top:0,height:600});
@@ -247,11 +265,14 @@
       useLayoutEffect(()=>{
         const list=listRef.current;
         if(!list)return;
-        if(!query.trim())list.scrollTop=Math.max(0,currentIndex*rowHeight-(list.clientHeight-rowHeight)/2);
+        if(!query.trim()){
+          const middle=currentIndex*rowHeight-(list.clientHeight-rowHeight)/2;
+          list.scrollTop=Math.max(0,inline?Math.round(middle/rowHeight)*rowHeight:middle);
+        }
         else if(previousQuery.current!==query)list.scrollTop=0;
         previousQuery.current=query;
         measure();
-      },[query,currentIndex,rowHeight]);
+      },[query,currentIndex,rowHeight,inline]);
       useEffect(()=>{
         if(!inline)titleRef.current?.focus();
         if(!host.ResizeObserver||!listRef.current)return;
@@ -270,17 +291,26 @@
         hs('div',{className:'cc-directory-tools',children:[
           !inline&&h('p',{className:'cc-directory-scope',children:description}),
           hs('label',{className:'cc-directory-search',children:[h(Icon,{name:'search',size:18}),h('input',{type:'search',value:query,'aria-label':'搜索目录中的单词',placeholder:'搜索英文、中文或序号',onChange:event=>setQuery(event.target.value)})]}),
-          (!inline||query.trim())&&h('p',{className:'cc-directory-count',role:'status',children:query.trim()?'找到 '+results.length+' 个单词':'当前第 '+(currentIndex+1)+' 词 · 点击单词跳转'})
+          h('p',{className:'cc-directory-count',role:'status',children:query.trim()?'找到 '+results.length+' 个单词':inline?'共 '+words.length+' 词':'当前第 '+(currentIndex+1)+' 词 · 点击单词跳转'})
         ]}),
         hs('div',{className:'cc-directory-list',ref:listRef,onScroll:measure,role:'list','aria-label':'当前播放范围的单词目录',tabIndex:0,children:[
           h('div',{'aria-hidden':true,style:{height:start*rowHeight}}),
-          ...results.slice(start,end).map((item,offset)=>h('div',{role:'listitem','aria-posinset':start+offset+1,'aria-setsize':results.length,className:'cc-directory-item',children:hs('button',{
-            type:'button',className:'cc-directory-word'+(item.index===currentIndex?' cc-directory-current':''),'aria-label':'跳转到第 '+(item.index+1)+' 词 '+item.word.word,'aria-current':item.index===currentIndex?'true':undefined,onClick:()=>choose(item.index),children:[
-              h('span',{className:'cc-directory-number',children:item.index+1}),
-              hs('span',{className:'cc-directory-copy',children:[h('strong',{children:item.word.word}),h('small',{children:item.meaning})]}),
-              item.index===currentIndex?h('span',{className:'cc-directory-badge',children:'当前'}):h(Icon,{name:'arrow',size:15})
-            ]
-          })},item.word.id)),
+          ...results.slice(start,end).map((item,offset)=>{
+            const meaningId=(inline?'cc-inline-directory-meaning-':'cc-directory-meaning-')+item.index;
+            const label='跳转到第 '+(item.index+1)+' 词'+(showEnglish?' '+item.word.word:'');
+            return h('div',{role:'listitem','aria-posinset':start+offset+1,'aria-setsize':results.length,className:'cc-directory-item',children:hs('button',{
+              type:'button',className:'cc-directory-word'+(item.index===currentIndex?' cc-directory-current':''),'aria-label':label,
+              'aria-describedby':showChinese&&item.meaning?meaningId:undefined,'aria-current':item.index===currentIndex?'true':undefined,
+              onClick:()=>choose(item.index),children:[
+                h('span',{className:'cc-directory-number',children:item.index+1}),
+                hs('span',{className:'cc-directory-copy',children:[
+                  h('strong',{className:showEnglish?undefined:'cc-content-hidden','aria-hidden':!showEnglish,children:item.word.word}),
+                  h('small',{id:meaningId,className:showChinese?undefined:'cc-content-hidden','aria-hidden':!showChinese,children:item.meaning})
+                ]}),
+                item.index===currentIndex?h('span',{className:'cc-directory-badge',children:'当前'}):h(Icon,{name:'arrow',size:15})
+              ]
+            })},item.word.id);
+          }),
           h('div',{'aria-hidden':true,style:{height:Math.max(0,results.length-end)*rowHeight}}),
           !results.length&&h('p',{className:'cc-directory-empty',children:'当前范围内没有匹配的单词'})
         ]})
@@ -329,6 +359,16 @@
       const [settings,setSettings]=useState(initial.current.settings);
       const [screen,setScreen]=useState('setup');
       const [setupTab,setSetupTab]=useState('range');
+      const desktopPreferencesRef=useRef(null);
+      useEffect(()=>{
+        if(!desktop)return;
+        function closeOnOutside(event){
+          const disclosure=desktopPreferencesRef.current;
+          if(disclosure?.open&&!disclosure.contains(event.target))disclosure.open=false;
+        }
+        host.document.addEventListener('pointerdown',closeOnOutside);
+        return()=>host.document.removeEventListener('pointerdown',closeOnOutside);
+      },[desktop]);
       const settingsMainRef=useRef(null);
       useLayoutEffect(()=>{if(settingsMainRef.current)settingsMainRef.current.scrollTop=0},[setupTab]);
       const [warning,setWarning]=useState(initial.current.error);
@@ -337,10 +377,13 @@
       const [picker,setPicker]=useState(null),[query,setQuery]=useState(''),[chapter,setChapter]=useState('all'),[limit,setLimit]=useState(60);
       const [expandedChapter,setExpandedChapter]=useState(null);
       const [offlineStatus,setOfflineStatus]=useState({});
+      const [offlineAnnouncement,setOfflineAnnouncement]=useState(null);
       useEffect(()=>{
         let visible=true;
         const unsubscribe=host.CijianOffline.subscribe((id,status)=>{
-          if(visible)setOfflineStatus(old=>({...old,[id]:status}));
+          if(!visible)return;
+          setOfflineStatus(old=>({...old,[id]:status}));
+          if(status.state==='done'||status.state==='error')setOfflineAnnouncement({id,status});
         });
         host.CijianOffline.allStatuses().then(current=>{
           if(visible)setOfflineStatus(old=>({...current,...old}));
@@ -352,10 +395,11 @@
         const {state,percent,bytes}=status;
         const label={idle:'下载',loading:percent+'%',done:'已下载',error:'重试'}[state];
         const size=bytes?'（'+(bytes/1048576).toFixed(1)+' MB）':'';
+        const action=state==='loading'?'正在下载':label;
         return h('button',{type:'button',className:'cc-chapter-download','data-state':state,
-          'aria-label':chapter.label+' '+label,
-          disabled:state==='loading'||state==='done',title:label+size,
-          onClick:()=>host.CijianOffline.download(chapter.id),children:label});
+          'aria-label':chapter.label+' '+action,
+          disabled:state==='loading'||state==='done',title:action+size,
+          onClick:()=>{setOfflineAnnouncement(null);host.CijianOffline.download(chapter.id)},children:label});
       }
       const [editingWord,setEditingWord]=useState(null);
       const [displayOpen,setDisplayOpen]=useState(false);
@@ -387,7 +431,18 @@
       const imageDisposeRef=useRef(null);
       useEffect(()=>()=>editorBackRef.current?.(),[]);
       function ensurePlayer(){
-        if(!playerRef.current)playerRef.current=core().createPlayer({createAudio:url=>new Audio(url),...host.CijianOffline.audioAdapter(),setTimeout:(fn,ms)=>host.setTimeout(fn,ms),clearTimeout:id=>host.clearTimeout(id),onState:setState,beforePlay:word=>images.prepare(word.imageUrl),present:(word,index,{signal})=>presenter.wait(word.id,signal),getEnglishAudio:word=>chineseAudio?.englishUrl(word)||word.audioUrl,hasChinese:word=>!!chineseAudio?.hasChinese(word),getChineseAudio:word=>chineseAudio?.prepare(word,chineseText(word))});
+        if(!playerRef.current)playerRef.current=core().createPlayer({
+          createAudio:url=>new Audio(url),
+          ...host.CijianOffline.audioAdapter(),
+          setTimeout:(fn,ms)=>host.setTimeout(fn,ms),
+          clearTimeout:id=>host.clearTimeout(id),
+          onState:setState,
+          // Wait for the matching text card to paint. WordPicture handles its image independently.
+          present:(word,index,{signal})=>presenter.wait(word.id,signal),
+          getEnglishAudio:word=>chineseAudio?.englishUrl(word)||word.audioUrl,
+          hasChinese:word=>!!chineseAudio?.hasChinese(word),
+          getChineseAudio:word=>chineseAudio?.prepare(word,chineseText(word))
+        });
         return playerRef.current;
       }
       useEffect(()=>{
@@ -425,8 +480,8 @@
         images.warm(screen==='player'?sessionWords:selected.range,screen==='player'?state.index:0);
       },[screen,sessionWords,state.index,selected.range]);
       const byId=useMemo(()=>new Map(words.map((w,i)=>[w.id,{word:w,number:i+1}])),[words]);
-      const chapterNames=useMemo(()=>new Map(chapters.map(c=>[c.id,c.name])),[chapters]);
-      const chapterChoices=useMemo(()=>chapters.map((c,i)=>({...c,label:'Chapter'+(i+1),words:words.filter(w=>!w.archived&&w.chapter===c.id)})).filter(c=>c.words.length),[chapters,words]);
+      const chapterChoices=useMemo(()=>chapters.map((c,i)=>({...c,label:(i+1<10?'0':'')+(i+1)+(c.name?' · '+c.name:''),shortLabel:'Chapter'+(i+1),words:words.filter(w=>!w.archived&&w.chapter===c.id)})).filter(c=>c.words.length),[chapters,words]);
+      const chapterLabels=useMemo(()=>new Map(chapterChoices.map(c=>[c.id,c.label])),[chapterChoices]);
       const chapterSelection=core().selectedChapterIds(settings);
       const selectedChapters=chapterChoices.filter(c=>chapterSelection.includes(c.id));
       const pickerMeaning=useMemo(()=>{
@@ -474,6 +529,18 @@
       const running=['playing','waiting','preparing','buffering'].includes(state.status);
       const completed=state.status==='completed';
       const current=sessionWords[state.displayIndex]||sessionWords[0];
+      const preview=desktop&&screen==='setup'?selected.range[0]:null;
+      const cardWordId=screen==='player'?current?.id:preview?.id;
+      useLayoutEffect(()=>{
+        if(screen==='player')navigationRef.current?.rememberWord(cardWordId);
+      },[screen,cardWordId]);
+      const cardBodyRef=useRef(null);
+      useLayoutEffect(()=>{
+        const body=cardBodyRef.current;
+        if(!body)return;
+        body.scrollTop=0;
+        for(const section of body.querySelectorAll('.cc-word-block, .cc-english'))section.scrollTop=0;
+      },[screen,cardWordId]);
       useEffect(()=>{
         if(screen==='player'&&settings.readChinese)chineseAudio?.warm(sessionWords,state.displayIndex,chineseText);
       },[screen,sessionWords,state.displayIndex,settings.readChinese,meaningRevision]);
@@ -489,9 +556,19 @@
           ensurePlayer().pause();
         }
         else if(!returning)ensurePlayer().stop();
-        if(view.screen!=='setup'&&!sessionWords.length){
-          const range=selected.range.slice();
-          ensurePlayer().configure(range,settings);setSessionWords(range);
+        if(view.screen!=='setup'&&source!=='push'&&screen==='setup'&&(view.playback||!sessionWords.length)){
+          let range=selected.range,options=settings;
+          if(view.playback?.selection){
+            const savedOptions={...settings,...view.playback.selection};
+            try{
+              const savedRange=core().resolveSelection(words,savedOptions);
+              if(savedRange.length){range=savedRange;options=savedOptions;setSettings(options)}
+            }catch(_){/* A newer word list may no longer have the saved range. */}
+          }
+          const player=ensurePlayer();
+          player.configure(range,options);setSessionWords(range);
+          const restoredIndex=range.findIndex(word=>word.id===view.playback?.wordId);
+          if(restoredIndex>=0)player.seek(restoredIndex);
         }
         setScreen(view.screen);setPicker(view.overlay==='start'||view.overlay==='end'?view.overlay:null);
         if(view.overlay==='chapter'){setSetupTab('range');setExpandedChapter(settings.chapterId)}
@@ -506,6 +583,7 @@
       };
       function applySettings(next){
         setSettings(next);
+        if(screen==='player'&&playerRef.current?.updateOptions)playerRef.current.updateOptions(next);
         if(!initial.current.blocked){
           try{core().saveSettings(next,host.localStorage);setWarning('')}
           catch(_){setWarning('播放设置未能保存，本次仍可使用。')}
@@ -544,7 +622,10 @@
         }
         images.warm(range,index);
         const player=ensurePlayer();
-        ensureNavigation().showPlayer();
+        const selection=options.selectionMode==='chapter'
+          ?{selectionMode:'chapter',chapterId:options.chapterId,chapterIds:core().selectedChapterIds(options)}
+          :{selectionMode:'custom',startId:options.startId,endId:options.endId};
+        ensureNavigation().showPlayer({selection,wordId:range[index].id});
         player.configure(range,options);setSessionWords(range);
         if(index>0)player.seek(index);
         if(options.autoAdvance)player.play();
@@ -592,9 +673,20 @@
           return;
         }
         if(displayOpen&&e.key==='Escape'){e.preventDefault();e.stopPropagation();setDisplayOpen(false);displayTriggerRef.current?.focus();return}
-        if(e.key==='Escape'&&!picker&&!e.defaultPrevented){e.preventDefault();screen==='player'?adjust():leave();return}
+        const disclosure=desktopPreferencesRef.current;
+        if(disclosure?.open&&e.key==='Escape'&&!e.defaultPrevented){
+          e.preventDefault();
+          e.stopPropagation();
+          disclosure.open=false;
+          if(disclosure.contains(e.target))disclosure.querySelector('summary')?.focus();
+          return;
+        }
+        if(e.key==='Escape'&&!picker&&!e.defaultPrevented){
+          if(e.target.closest('input,textarea,select'))return;
+          e.preventDefault();screen==='player'?adjust():leave();return;
+        }
         if(screen!=='player'||picker||e.altKey||e.ctrlKey||e.metaKey||e.repeat)return;
-        if(e.target.closest('input,textarea,select,button,a'))return;
+        if(e.target.closest('input,textarea,select,button,a,summary'))return;
         if(e.code==='Space'){e.preventDefault();toggle()}
         if(e.key==='ArrowRight'){e.preventDefault();ensurePlayer().next()}
         if(e.key==='ArrowLeft'){e.preventDefault();ensurePlayer().previous()}
@@ -608,9 +700,10 @@
         else if(!e.shiftKey&&document.activeElement===lastNode){e.preventDefault();firstNode?.focus()}
       }
       function rangeField(which,label,item){
-        return hs('button',{className:'cc-range-field',type:'button','aria-label':'选择'+label,onClick:e=>openPicker(which,e),children:[
+        const valueId='cc-range-value-'+which;
+        return hs('button',{className:'cc-range-field',type:'button','aria-label':'选择'+label,'aria-describedby':valueId,onClick:e=>openPicker(which,e),children:[
           h('span',{className:'cc-range-label',children:which==='start'?'起始':'结束'}),
-          hs('span',{className:'cc-range-value',children:[h('strong',{children:item?.word.word||'选择单词'}),h('small',{children:item?'第 '+item.number+' 词 · '+(chapterNames.get(item.word.chapter)||''):''})]}),
+          hs('span',{className:'cc-range-value',id:valueId,children:[h('strong',{children:item?.word.word||'选择单词'}),h('small',{children:item?'第 '+item.number+' 词 · '+(chapterLabels.get(item.word.chapter)||''):''})]}),
           h(Icon,{name:'arrow',size:16})
         ]});
       }
@@ -636,7 +729,7 @@
           ]
         },item.key))});
       }
-      const pickerUI=picker&&h('div',{className:'cc-picker-shade',children:hs('section',{className:'cc-picker',role:'dialog','aria-modal':true,'aria-labelledby':'cc-picker-title',ref:pickerRef,onKeyDown:e=>dialogKeyboard(e,pickerRef,closeLayer),children:[hs('header',{className:'cc-picker-header',children:[h('h2',{id:'cc-picker-title',children:picker==='start'?'选择起始单词':'选择结束单词'}),h('button',{type:'button',className:'cc-icon-button','aria-label':'关闭单词选择',onClick:closeLayer,children:h(Icon,{name:'close'})})]}),hs('div',{className:'cc-picker-tools',children:[hs('label',{className:'cc-search',children:[h(Icon,{name:'search',size:19}),h('input',{ref:searchRef,type:'search',value:query,'aria-label':'搜索'+(picker==='start'?'起始':'结束')+'单词',placeholder:'搜索英文、中文或词序号',onChange:e=>{setQuery(e.target.value);setLimit(60)}})]}),h('div',{className:'cc-chapter-filter',role:'group','aria-label':'筛选章节',children:[{id:'all',name:'全部章节'},...chapters].map(c=>h('button',{type:'button',className:'cc-chapter-chip','aria-pressed':chapter===c.id,onClick:()=>{setChapter(c.id);setLimit(60)},children:c.name},c.id))}),h('p',{className:'cc-result-count',children:'共 '+results.length+' 个单词'})]}),hs('div',{className:'cc-picker-results',role:'region',tabIndex:0,'aria-label':'可选单词',ref:resultsRef,onScroll:loadNearEnd,children:[...results.slice(0,limit).map(item=>{
+      const pickerUI=picker&&h('div',{className:'cc-picker-shade',children:hs('section',{className:'cc-picker',role:'dialog','aria-modal':true,'aria-labelledby':'cc-picker-title',ref:pickerRef,onKeyDown:e=>dialogKeyboard(e,pickerRef,closeLayer),children:[hs('header',{className:'cc-picker-header',children:[h('h2',{id:'cc-picker-title',children:picker==='start'?'选择起始单词':'选择结束单词'}),h('button',{type:'button',className:'cc-icon-button','aria-label':'关闭单词选择',onClick:closeLayer,children:h(Icon,{name:'close'})})]}),hs('div',{className:'cc-picker-tools',children:[hs('label',{className:'cc-search',children:[h(Icon,{name:'search',size:19}),h('input',{ref:searchRef,type:'search',value:query,'aria-label':'搜索'+(picker==='start'?'起始':'结束')+'单词',placeholder:'搜索英文、中文或词序号',onChange:e=>{setQuery(e.target.value);setLimit(60)}})]}),h('div',{className:'cc-chapter-filter',role:'group','aria-label':'筛选章节',children:[{id:'all',label:'全部章节'},...chapterChoices].map(c=>h('button',{type:'button',className:'cc-chapter-chip','aria-pressed':chapter===c.id,onClick:()=>{setChapter(c.id);setLimit(60)},children:c.label},c.id))}),h('p',{className:'cc-result-count',role:'status',children:'共 '+results.length+' 个单词'})]}),hs('div',{className:'cc-picker-results',role:'region',tabIndex:0,'aria-label':'可选单词',ref:resultsRef,onScroll:loadNearEnd,children:[...results.slice(0,limit).map(item=>{
         const active=item.word.id===(picker==='start'?settings.startId:settings.endId);
         return hs('button',{type:'button',className:'cc-word-result'+(active?' cc-selected':''),'aria-label':'选择第 '+item.number+' 词 '+item.word.word,'aria-pressed':active,onClick:()=>choose(item.word.id),children:[h('span',{className:'cc-word-number',children:item.number}),hs('span',{className:'cc-word-result-copy',children:[h('strong',{children:item.word.word}),h('small',{children:pickerMeaning(item.word)})]}),active&&h(Icon,{name:'check',size:19})]},item.word.id);
       }),!results.length&&h('p',{className:'cc-no-results',children:'没有找到匹配的单词，试试其他关键词。'}),results.length>limit&&h('div',{className:'cc-load-sentinel',ref:sentinelRef,'aria-hidden':true})]})]})});
@@ -652,17 +745,19 @@
         if(desktop)return {};
         return {id:'cc-panel-'+id,role:'tabpanel',hidden:setupTab!==id,'aria-labelledby':'cc-tab-'+id,tabIndex:0};
       }
-      const rangePanel=hs('section',{className:'cc-setup-section cc-range-section',...panel('range'),children:[
-            hs('div',{className:'cc-segment cc-range-mode',role:'group','aria-label':'播放范围方式',children:[
-              h('button',{type:'button','aria-label':'按章节播放','aria-pressed':settings.selectionMode==='chapter',onClick:()=>changeSelectionMode('chapter'),children:'按章节'}),
-              h('button',{type:'button','aria-label':'自定义播放范围','aria-pressed':settings.selectionMode==='custom',onClick:()=>changeSelectionMode('custom'),children:'自定义'})
-            ]}),
+      const rangeMode=hs('div',{className:'cc-segment cc-range-mode',role:'group','aria-label':'播放范围方式',children:[
+        h('button',{type:'button','aria-label':'按章节播放','aria-pressed':settings.selectionMode==='chapter',onClick:()=>changeSelectionMode('chapter'),children:'按章节'}),
+        h('button',{type:'button','aria-label':'自定义播放范围','aria-pressed':settings.selectionMode==='custom',onClick:()=>changeSelectionMode('custom'),children:'自定义'})
+      ]});
+      const rangePanel=hs('section',{className:'cc-setup-section cc-range-section',...panel('range'),
+        ...(desktop&&settings.selectionMode==='chapter'?{tabIndex:0,'aria-label':'可选章节'}:{}),children:[
+            !desktop&&rangeMode,
             settings.selectionMode==='chapter'?h('div',{className:'cc-chapter-accordion',children:chapterChoices.map(c=>{
               const expanded=expandedChapter===c.id,selected=chapterSelection.includes(c.id);
               const panelId='cc-chapter-words-'+c.id;
               return hs('div',{className:'cc-chapter-entry',children:[
                 h(ChapterHeader,{chapter:c,selected,expanded,panelId,buttonRef:expanded?expandedButtonRef:undefined,select:checked=>selectChapter(c.id,checked),expand:()=>toggleChapter(c.id),downloadButton:downloadButton(c)}),
-                offlineStatus[c.id]?.error&&h('p',{className:'cc-offline-message',role:'alert',children:offlineStatus[c.id].error}),
+                offlineStatus[c.id]?.error&&h('p',{className:'cc-offline-message',children:offlineStatus[c.id].error}),
                 h('div',{id:panelId,hidden:!expanded,children:expanded&&screen==='setup'&&(desktop||setupTab==='range')&&h(ChapterWords,{
                   description:c.label,words:c.words,getContent,meaningRevision,choose:index=>beginAtWord(c.words[index])
                 },c.id)})
@@ -703,23 +798,28 @@
           hs('button',{type:'button',className:'cc-start',disabled:!selected.range.length,onClick:()=>begin(),children:[h(Icon,{name:settings.autoAdvance?'play':'arrow',size:16}),h('span',{children:settings.autoAdvance?'开始连播':'进入单词卡'})]})
         ]});
       const setupNotice=warning&&h('p',{className:'cc-warning',role:'status',children:warning});
-      const preview=desktop&&screen==='setup'?selected.range[0]:null;
       const bookTitle=title||'雅思词汇真经';
+      function settingsDisclosure(label,body){
+        return hs('details',{className:'cw-preferences',ref:desktopPreferencesRef,children:[
+          hs('summary',{className:'cw-preferences-summary',children:[
+            label,h(Icon,{name:'arrow',size:15})
+          ]}),
+          hs('div',{className:'cw-preferences-body',children:body})
+        ]},label);
+      }
       const setupUI=desktop?hs('div',{className:'cc-setup-shell cc-setup-native cw-setup',children:[
         hs('header',{className:'cc-topbar cw-heading',children:[
-          hs('div',{children:[h('p',{children:bookTitle}),h('h1',{ref:setupTitleRef,tabIndex:-1,children:'单词连播'})]})
+          hs('div',{children:[h('p',{children:bookTitle}),h('h1',{ref:setupTitleRef,tabIndex:-1,children:'单词连播'})]}),
+          settingsDisclosure('播放设置',[readingPanel,rhythmPanel])
         ]}),
         hs('main',{className:'cc-setup-main cw-grid',children:[
-          hs('aside',{className:'cw-range',children:[h('h2',{className:'cw-panel-heading',children:'播放范围'}),rangePanel]}),
+          hs('aside',{className:'cw-range',children:[h('h2',{className:'cw-panel-heading',children:'播放范围'}),rangeMode,rangePanel]}),
           hs('div',{className:'cw-stage',children:[
             hs('section',{className:'cw-card-panel','aria-labelledby':'cw-preview-title',children:[
               h('h2',{className:'cw-panel-heading',id:'cw-preview-title',children:'词卡预览'}),
-              preview?cardBody(preview,getContent(preview),false):h('p',{className:'cw-empty',children:'选择播放范围后，这里会显示第一张词卡。'})
-            ]}),setupActions,setupNotice
-          ]}),
-          hs('aside',{className:'cw-preferences',children:[
-            h('h2',{className:'cw-panel-heading',children:'播放设置'}),
-            hs('div',{className:'cw-preferences-body',children:[readingPanel,rhythmPanel]})
+              preview?cardBody(preview,getContent(preview),false):h('p',{className:'cw-empty',children:'选择播放范围后，这里会显示第一张词卡。'}),
+              setupNotice,setupActions
+            ]})
           ]})
         ]})
       ]}):hs('div',{className:'cc-setup-shell cc-setup-native',children:[
@@ -735,8 +835,8 @@
       ]});
       function cardBody(word,bodyContent,editable){
         const wordGroups=displayedMeaningGroups(word,bodyContent);
-        return hs(desktop?'section':'main',{className:'cc-player-body',style:{'--cc-picture-scale':settings.pictureSize/100},'data-chapter':word.chapter,'data-word-id':word.id,tabIndex:editable?0:undefined,'aria-label':settings.showEnglish?word.word+' 词卡':'词卡',children:[
-          h(WordPicture,{word,images,showEnglish:settings.showEnglish},word.id+'|'+word.imageUrl),
+        const picture=h(WordPicture,{word,images,showEnglish:settings.showEnglish},word.id+'|'+word.imageUrl);
+        const copy=[
           hs('div',{className:'cc-word-block'+(settings.showEnglish?'':' cc-content-hidden'),'aria-hidden':!settings.showEnglish,children:[h(desktop?'h3':'h1',{lang:'en',className:word.word.length>18?'cc-long-word':undefined,children:word.word}),h('p',{className:'cc-ipa',children:word.ipa||'\u00a0'})]}),
           h('p',{className:'cc-english'+(settings.showEnglish?'':' cc-content-hidden'),'aria-hidden':!settings.showEnglish,lang:'en',children:bodyContent.english||'\u00a0'}),
           hs('div',{className:'cc-meaning-row'+(settings.showChinese?'':' cc-content-hidden'),'aria-hidden':!settings.showChinese,children:[
@@ -744,7 +844,13 @@
             editable&&h('button',{type:'button',className:'cc-edit-meaning',ref:editTriggerRef,'aria-label':'编辑中文释义',title:'编辑中文释义',onClick:editMeaning,children:h('svg',{width:17,height:17,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true,children:h('path',{d:'m16 3 5 5M4 15 16.5 2.5a2.1 2.1 0 0 1 3 3L7 18l-4 1 1-4ZM3 22h18'})})})
           ]}),
           editable&&settings.readChinese&&state.chineseUnavailable&&h('p',{className:'cc-start-hint',role:'status',children:'暂无中文录音'})
-        ]});
+        ];
+        return hs(desktop?'section':'main',{
+          className:'cc-player-body',ref:cardBodyRef,style:{'--cc-picture-scale':settings.pictureSize/100},
+          'data-chapter':word.chapter,'data-word-id':word.id,tabIndex:editable?0:undefined,
+          'aria-label':settings.showEnglish?word.word+' 词卡':'词卡',
+          children:desktop?[hs('div',{className:'cw-card-copy',children:copy}),picture]:[picture,...copy]
+        });
       }
       const playerTopbar=hs('header',{className:'cc-topbar cc-player-topbar',children:[
           h('button',{type:'button',className:'cc-icon-button cc-back-button','aria-label':'返回播放设置',onClick:adjust,children:h(Icon,{name:'back',size:20})}),
@@ -757,55 +863,70 @@
             displayOpen&&hs('div',{className:'cc-display-popover',id:'cc-display-popover',children:[h('p',{children:'显示内容'}),displayControls(),pictureSizeControl()]})
           ]})
         ]});
+      const playerControls=hs('nav',{className:'cc-controls','aria-label':'连播控制',children:[
+        h('button',{type:'button',className:'cc-skip','aria-label':'连播上一个单词',disabled:state.index===0,onClick:()=>ensurePlayer().previous(),children:h(Icon,{name:'previous',size:24})}),
+        hs('button',{type:'button',className:'cc-play-toggle','aria-label':completed?'再播一遍':running?'暂停连播':state.status==='error'?'重试播放':'继续播放',onClick:completed?()=>ensurePlayer().restart():toggle,children:[h(Icon,{name:completed?'repeat':running?'pause':'play',size:19}),h('span',{children:completed?'再播一遍':running?'暂停':state.status==='error'?'重试':'播放'})]}),
+        h('button',{type:'button',className:'cc-skip','aria-label':'连播下一个单词',disabled:state.index>=sessionWords.length-1,onClick:()=>ensurePlayer().next(),children:h(Icon,{name:'next',size:24})})
+      ]});
       const playerFooter=hs('footer',{className:'cc-player-footer',children:[
-          state.error&&h('p',{className:'cc-error cc-play-error',role:'alert',children:state.error}),
-          warning&&h('p',{className:'cc-warning cc-play-warning',children:warning}),
-          hs('nav',{className:'cc-controls','aria-label':'连播控制',children:[
-            h('button',{type:'button',className:'cc-skip','aria-label':'连播上一个单词',disabled:state.index===0,onClick:()=>ensurePlayer().previous(),children:h(Icon,{name:'previous',size:24})}),
-            hs('button',{type:'button',className:'cc-play-toggle','aria-label':completed?'再播一遍':running?'暂停连播':state.status==='error'?'重试播放':'继续播放',onClick:completed?()=>ensurePlayer().restart():toggle,children:[h(Icon,{name:completed?'repeat':running?'pause':'play',size:19}),h('span',{children:completed?'再播一遍':running?'暂停':state.status==='error'?'重试':'播放'})]}),
-            h('button',{type:'button',className:'cc-skip','aria-label':'连播下一个单词',disabled:state.index>=sessionWords.length-1,onClick:()=>ensurePlayer().next(),children:h(Icon,{name:'next',size:24})})
-          ]})
-        ]});
+        state.error&&h('p',{className:'cc-error cc-play-error',role:'alert',children:state.error}),
+        warning&&h('p',{className:'cc-warning cc-play-warning',children:warning}),
+        desktop?hs('div',{className:'cw-transport',children:[
+          hs('div',{className:'cw-position',children:[
+            h('progress',{max:sessionWords.length,value:state.displayIndex+1,'aria-label':'本次连播进度'}),
+            h('span',{className:'cw-progress',children:(state.displayIndex+1)+' / '+sessionWords.length})
+          ]}),
+          playerControls
+        ]}):playerControls
+      ]});
       const directoryDescription=settings.selectionMode==='chapter'?selectedChapters.map(chapter=>chapter.label).join(' → '):
-        '自定义范围 · '+(sessionWords[0]?.word||'')+' — '+(sessionWords[sessionWords.length-1]?.word||'');
+        settings.showEnglish?'自定义范围 · '+(sessionWords[0]?.word||'')+' — '+(sessionWords[sessionWords.length-1]?.word||''):'自定义范围';
+      const compactScope=settings.selectionMode==='chapter'&&selectedChapters.length>2?'已选 '+selectedChapters.length+' 章':directoryDescription;
+      const directoryProps={words:sessionWords,currentIndex:state.displayIndex,description:directoryDescription,getContent,meaningRevision,
+        showEnglish:settings.showEnglish,showChinese:settings.showChinese};
       const playerUI=current&&(desktop?hs('div',{className:'cc-player-shell cw-player',children:[
         hs('header',{className:'cc-topbar cw-heading',children:[
           hs('div',{children:[h('p',{children:bookTitle}),h('h1',{children:'单词连播'})]}),
-          hs('button',{type:'button',className:'cw-back-settings',onClick:adjust,children:[h(Icon,{name:'back',size:17}),'调整播放范围与设置']})
+          hs('div',{className:'cw-heading-actions',children:[
+            hs('button',{type:'button',className:'cw-back-settings',onClick:adjust,children:[h(Icon,{name:'back',size:17}),'调整播放范围']}),
+            settingsDisclosure('播放与显示',[
+              readingPanel,
+              hs('section',{className:'cc-setup-section cc-rhythm-section',children:[
+                h('h3',{className:'cw-field-heading',children:'显示与节奏'}),
+                hs('div',{className:'cc-options-card',children:[
+                  hs('label',{className:'cc-option-row',children:[h('span',{children:'先读中文'}),h('input',{type:'checkbox',role:'switch','aria-label':'先读中文',className:'cc-switch',checked:settings.chineseFirst,onChange:e=>update('chineseFirst',e.target.checked)})]}),
+                  h(NumberControl,{id:'cc-live-gap',label:'读完后停留',value:settings.gapSeconds,...core().WORD_GAP_SECONDS,unit:'s',onChange:value=>update('gapSeconds',value)}),
+                  hs('div',{className:'cc-option-row cc-display-row',children:[h('span',{children:'显示内容'}),displayControls()]}),
+                  pictureSizeControl()
+                ]})
+              ]})
+            ])
+          ]})
         ]}),
         hs('main',{className:'cw-grid',children:[
           hs('aside',{className:'cw-queue',children:[
             h('h2',{className:'cw-panel-heading',children:'单词目录'}),
-            h('p',{className:'cw-queue-meta',children:directoryDescription}),
-            h(PlaybackDirectory,{words:sessionWords,currentIndex:state.displayIndex,description:directoryDescription,getContent,meaningRevision,choose:playFromQueue,inline:true})
+            h('p',{className:'cw-queue-meta',title:compactScope===directoryDescription?undefined:directoryDescription,children:compactScope}),
+            h(PlaybackDirectory,{...directoryProps,choose:playFromQueue,inline:true})
           ]}),
           hs('div',{className:'cw-stage',children:[
             hs('section',{className:'cw-card-panel','aria-labelledby':'cw-current-title',children:[
               hs('div',{className:'cw-card-heading',children:[
                 h('h2',{className:'cw-panel-heading',id:'cw-current-title',children:'当前单词'}),
-                hs('div',{className:'cw-position',children:[
-                  h('progress',{max:sessionWords.length,value:state.displayIndex+1,'aria-label':'本次连播进度'}),
-                  h('span',{className:'cw-progress',children:(state.displayIndex+1)+' / '+sessionWords.length})
-                ]})
+                h('span',{className:'cw-card-chapter',children:chapterLabels.get(current.chapter)})
               ]}),cardBody(current,content,true),playerFooter
-            ]})
-          ]}),
-          hs('aside',{className:'cw-preferences',children:[
-            h('h2',{className:'cw-panel-heading',children:'显示设置'}),
-            hs('div',{className:'cw-preferences-body',children:[
-              displayControls(),pictureSizeControl(),
-              h('h3',{className:'cw-field-heading',children:'本次连播'}),
-              hs('dl',{className:'cw-session-metrics',children:[
-                h('dt',{children:'朗读'}),h('dd',{children:settings.readEnglish&&settings.readChinese?(settings.chineseFirst?'先中后英':'先英后中'):settings.readEnglish?'英文':settings.readChinese?'中文':'关闭'}),
-                h('dt',{children:'读完停留'}),h('dd',{children:settings.gapSeconds+' 秒'})
-              ]})
             ]})
           ]})
         ]})
       ]}):hs('div',{className:'cc-player-shell',children:[playerTopbar,cardBody(current,content,true),playerFooter]}));
+      const announcedChapter=chapterChoices.find(chapter=>chapter.id===offlineAnnouncement?.id);
+      const announcement=announcedChapter&&(offlineAnnouncement.status.state==='done'
+        ?announcedChapter.label+' 下载完成'
+        :announcedChapter.label+' 下载失败。'+(offlineAnnouncement.status.error||'请重试。'));
       return hs('div',{className:'cc-page'+(desktop?' cc-web-workspace':'')+(screen==='player'?' cc-playing-page':screen==='setup'?' cc-settings-page':''),'data-playback-status':screen!=='setup'?state.status:undefined,'data-playback-language':screen==='player'?state.language:undefined,onKeyDown:keyboard,children:[
+        h('p',{className:'cc-sr-only',role:'status','aria-atomic':true,children:announcement}),
         (desktop||screen==='setup')&&h('div',{className:'cw-site-nav',inert:!!picker,children:siteNav(jsx,'continuous')}),
-        h('div',{className:'cw-screen',inert:!!picker,children:screen==='setup'?setupUI:screen==='directory'?h(PlaybackDirectory,{words:sessionWords,currentIndex:state.displayIndex,description:directoryDescription,getContent,meaningRevision,close:closeLayer,choose:chooseDirectoryWord}):playerUI}),
+        h('div',{className:'cw-screen',inert:!!picker,children:screen==='setup'?setupUI:screen==='directory'?h(PlaybackDirectory,{...directoryProps,close:closeLayer,choose:chooseDirectoryWord}):playerUI}),
         pickerUI,editingWord&&h(MeaningEditor,{...editingWord,close:closeMeaningEditor,requestCloseRef:editorCloseRef},editingWord.word.id)
       ]});
     }
@@ -816,15 +937,26 @@
     function tab(id,href,label){
       return id===section?h('span',{'aria-current':'page',children:label}):h('a',{href,children:label});
     }
+    const brandMark=h('span',{className:'ci-brand-mark','aria-hidden':true,children:hs('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.65,strokeLinecap:'round',strokeLinejoin:'round',children:[
+      h('path',{d:'M12 6.2C9.6 4.7 6.5 4.4 3.5 5.3v13.2c3-.9 6.1-.6 8.5.9'}),
+      h('path',{d:'M12 6.2c2.4-1.5 5.5-1.8 8.5-.9v13.2c-3-.9-6.1-.6-8.5.9'}),
+      h('path',{d:'M12 6.2v13.2',stroke:'#ecc287'})
+    ]})});
     return h('header',{className:'ci-header',children:hs('div',{className:'ci-header-inner',children:[
-      hs('a',{className:'ci-brand',href:'../index.html','aria-label':'词间首页',children:[h('img',{src:'./assets/icon-192.png',width:32,height:32,alt:''}),h('span',{children:'词间'})]}),
+      hs('a',{className:'ci-brand',href:'../index.html','aria-label':'词间首页',children:[
+        brandMark,
+        hs('span',{className:'ci-brand-wordmark',children:[
+          h('span',{className:'ci-brand-title',children:'词间'}),
+          h('span',{className:'ci-brand-sub',lang:'en',children:'CIJIAN'})
+        ]})
+      ]}),
       hs('nav',{className:'ci-nav','aria-label':'词间学习导航',children:[
         tab('continuous','./?section=continuous#continuous','单词连播'),
-        tab('study','./?section=study#chapters','逐词学习'),
+        tab('study','./?section=study#preview-word','逐词学习'),
         tab('directory','../vocabulary.html','单词查询'),
         tab('library','./?section=library','词书与数据')
       ]})
     ]})});
   }
-  host.CijianContinuous=Object.freeze({create,selectCoreMeaning,guardEditorBack,createCardPresenter,siteNav});
+  host.CijianContinuous=Object.freeze({create,selectCoreMeaning,glossSegments,guardEditorBack,createCardPresenter,siteNav});
 })(window);

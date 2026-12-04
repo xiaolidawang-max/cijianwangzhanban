@@ -1,0 +1,914 @@
+(() => {
+  'use strict';
+
+  const POS_KEY = 'cijian.app.pos.v1';
+  const PROG_KEY = 'cijian.app.progress.v1';
+  const MASTERY_KEY = 'cijian.app.mastery.v1';
+  const SRS_KEY = 'cijian.app.srs.v1';
+  const ACT_KEY = 'cijian.app.activity.v1';
+  const OPT_KEY = 'cijian.app.opts.v1';
+  const FAV_KEY = 'wordspace.favorites.v1';
+  const LEGACY_NOTE = id => 'cijian-vocabulary-note:' + id;
+  const LEGACY_SENSES = id => 'cijian-vocabulary-senses:' + id;
+
+  const CHAPTER_EN = {
+    geography: 'The Natural World',
+    plants: 'Plants & Ecology',
+    ch03: 'Wildlife & Conservation',
+    ch04: 'Space Exploration',
+    ch05: 'School & Education',
+    ch06: 'Science & Invention',
+    ch07: 'Culture & History',
+    ch08: 'Language & Linguistics',
+    ch09: 'Sports & Leisure',
+    ch10: 'Objects & Materials',
+    ch11: 'Fashion & Trends',
+    ch12: 'Food & Nutrition',
+    ch13: 'Architecture & Places',
+    ch14: 'Travel & Transport',
+    ch15: 'State & Government',
+    ch16: 'Society & Economy',
+    ch17: 'Law & Justice',
+    ch18: 'War & Conflict',
+    ch19: 'Social Roles',
+    ch20: 'Actions & Behaviour',
+    ch21: 'Mind & Body',
+    ch22: 'Time & Chronology'
+  };
+
+  // Intervals in ms for SRS stages 0..5: 10m (again), 12h (vague), 3d / 7d / 15d / 30d (good)
+  const DAY = 86400000;
+  const SRS_INTERVALS = [10 * 60000, 12 * 3600000, 3 * DAY, 7 * DAY, 15 * DAY, 30 * DAY];
+  const SRS_LABELS = ['10分钟', '12小时', '3天', '7天', '15天', '30天'];
+
+  const ls = {
+    get(key, fallback) { try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch (_) { return fallback; } },
+    set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {} }
+  };
+
+  const pad2 = n => String(n).padStart(2, '0');
+  const todayKey = (offsetDays = 0) => {
+    const d = new Date(); d.setDate(d.getDate() - offsetDays);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  };
+
+  const opts = Object.assign({
+    zh: true, gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
+    sidebar: true, rail: true, thumbs: false, dailyGoal: 30,
+    hideWord: false, hideMeaning: false, sfx: true, sfxStyle: 'topre', sfxVolume: 0.75,
+    quizImgShowZh: false,
+    theaterChapters: []
+  }, ls.get(OPT_KEY, {}));
+  const saveOpts = () => ls.set(OPT_KEY, opts);
+
+  let chapters = [], words = [], phrasesMap = {}, imgVersions = {};
+  const byChapter = new Map(), byId = new Map(), chapterName = new Map(), chapterNo = new Map(), chapterEn = new Map();
+  let searchCache = new Map();
+
+  async function loadData() {
+    const [courseRes, phrasesRes, verRes] = await Promise.all([
+      fetch('../v30/course.json'),
+      fetch('./phrases.json').catch(() => null),
+      fetch('./image-versions.json?t=' + Date.now()).catch(() => null)
+    ]);
+    if (!courseRes.ok) throw new Error('词库载入失败（' + courseRes.status + '）');
+    const course = (await courseRes.json()).course;
+    if (phrasesRes && phrasesRes.ok) {
+      try { phrasesMap = await phrasesRes.json(); } catch (_) { phrasesMap = {}; }
+    }
+    if (verRes && verRes.ok) {
+      try { imgVersions = await verRes.json(); } catch (_) { imgVersions = {}; }
+    }
+    chapters = course.chapters;
+    words = course.words;
+    chapters.forEach((c, i) => {
+      byChapter.set(c.id, []);
+      chapterName.set(c.id, c.name);
+      chapterNo.set(c.id, i + 1);
+      chapterEn.set(c.id, c.en || CHAPTER_EN[c.id] || '');
+    });
+    for (const w of words) {
+      byId.set(w.id, w);
+      byChapter.get(w.chapter)?.push(w);
+    }
+    preloadSfx(opts.sfxStyle);
+  }
+
+  // Gloss splitting rules aligned with bundled Chinese audio clips
+  function splitGlosses(text) {
+    const out = []; let depth = 0, start = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if ('（([【'.includes(c)) depth++;
+      else if ('）)]】'.includes(c)) depth = Math.max(0, depth - 1);
+      else if (!depth && '；;'.includes(c)) { out.push(text.slice(start, i)); start = i + 1; }
+    }
+    out.push(text.slice(start));
+    return out;
+  }
+  const coreGlosses = v => splitGlosses(typeof v === 'string' ? v.trim() : '').map(g => g.trim()).filter(Boolean);
+  function selectCoreMeaning(groups, fallback = '') {
+    for (const group of Array.isArray(groups) ? groups : []) {
+      const meanings = [];
+      for (const gloss of Array.isArray(group?.glosses) ? group.glosses : []) {
+        meanings.push(...coreGlosses(typeof gloss === 'string' ? gloss : gloss?.text));
+      }
+      if (meanings.length) return { pos: typeof group.pos === 'string' ? group.pos.trim() : '', meaning: [...new Set(meanings)].join('；') };
+    }
+    return { pos: '', meaning: coreGlosses(fallback).slice(0, 2).join('；') };
+  }
+
+  const meaningStore = () => window.CijianSimpleMeaningsStore;
+  const notesStore = () => window.CijianNotesStore;
+  const personalEdits = () => window.CIJIAN_PERSONAL_EDITS || {};
+  function reviewedOf(w) {
+    const r = window.cijianChapterReview?.[w.id];
+    return r && r.chapter === w.chapter && r.word === w.word ? r : null;
+  }
+
+  // Unified meaning resolution preserving 100% of user's custom meanings & backed-up edits
+  function meaningGroups(w) {
+    const ms = meaningStore();
+    const original = selectCoreMeaning(reviewedOf(w)?.groups || [], w.meaningZh);
+    const fallback = ms?.courseDefault?.(w, original) || original;
+    try {
+      const unifiedGroups = ms?.getGroups?.(w);
+      if (Array.isArray(unifiedGroups) && unifiedGroups.length) {
+        return unifiedGroups.map(g => ({ pos: g.pos || '', text: (g.text || '').trim() })).filter(g => g.text);
+      }
+      const unifiedText = ms?.get?.(w);
+      if (typeof unifiedText === 'string' && unifiedText.trim()) {
+        return [{ pos: fallback.pos || '', text: unifiedText.trim() }];
+      }
+    } catch (_) {}
+    try {
+      const legacy = JSON.parse(localStorage.getItem(LEGACY_SENSES(w.id)));
+      if (Array.isArray(legacy) && legacy.length) {
+        const mapped = legacy.map(s => ({ pos: s?.pos || '', text: (s?.meaning || s?.text || '').trim() })).filter(g => g.text);
+        if (mapped.length) return mapped;
+      }
+    } catch (_) {}
+    const backed = personalEdits()[w.id]?.senses;
+    if (Array.isArray(backed) && backed.length) {
+      const mapped = backed.map(s => ({ pos: s?.pos || '', text: (s?.meaning || s?.text || '').trim() })).filter(g => g.text);
+      if (mapped.length) return mapped;
+    }
+    return fallback.meaning ? [{ pos: fallback.pos || '', text: fallback.meaning }] : [];
+  }
+
+  // Extra POS/senses from chapter-review: exact-token deduplication + merged by identical POS
+  function extraSenses(w) {
+    const rev = reviewedOf(w);
+    if (!rev || !Array.isArray(rev.groups) || rev.groups.length <= 1) return [];
+    const primaryTokens = new Set();
+    for (const g of meaningGroups(w)) {
+      for (const tk of splitGlosses(g.text)) {
+        const clean = tk.trim();
+        if (clean) primaryTokens.add(clean);
+      }
+    }
+    const byPos = new Map();
+    for (const g of rev.groups) {
+      const pos = (g?.pos || '').trim();
+      const raw = Array.isArray(g?.glosses) ? g.glosses : [];
+      for (const item of raw) {
+        const str = typeof item === 'string' ? item : item?.text || '';
+        for (const tk of splitGlosses(str)) {
+          const clean = tk.trim();
+          if (!clean || primaryTokens.has(clean)) continue;
+          if (!byPos.has(pos)) byPos.set(pos, []);
+          const bucket = byPos.get(pos);
+          if (!bucket.includes(clean)) bucket.push(clean);
+        }
+      }
+    }
+    const extras = [];
+    for (const [pos, glosses] of byPos.entries()) {
+      if (glosses.length) extras.push({ pos, text: glosses.join('；') });
+    }
+    return extras;
+  }
+
+  function collocationsOf(w) {
+    const out = [];
+    const seenEn = new Set();
+    const add = (en, zh) => {
+      const k = (en || '').trim().toLowerCase();
+      if (!k || seenEn.has(k)) return;
+      seenEn.add(k);
+      out.push({ en: en.trim(), zh: (zh || '').trim() });
+    };
+    const coursePhr = Array.isArray(w.phrases) ? w.phrases : [];
+    const courseZh = Array.isArray(w.phraseTranslations) ? w.phraseTranslations : [];
+    coursePhr.forEach((p, i) => add(p, courseZh[i] || ''));
+    const p = phrasesMap[w.id];
+    if (Array.isArray(p) && p[0]) add(p[0], p[1] || '');
+    return out;
+  }
+
+  function noteOf(w) {
+    try {
+      const unified = notesStore()?.get(w.id);
+      if (typeof unified === 'string' && unified.trim()) return unified;
+    } catch (_) {}
+    try {
+      const legacy = localStorage.getItem(LEGACY_NOTE(w.id));
+      if (legacy !== null) return legacy;
+    } catch (_) {}
+    return personalEdits()[w.id]?.note || '';
+  }
+
+  async function saveNote(w, text) {
+    const clean = typeof text === 'string' && text.trim() ? text.replace(/\r\n?/g, '\n') : '';
+    try { localStorage.setItem(LEGACY_NOTE(w.id), clean); } catch (_) {}
+    if (notesStore()?.save) await notesStore().save(w.id, clean);
+    searchCache.delete(w.id);
+  }
+
+  async function saveMeanings(w, groups) {
+    const clean = groups.map(g => ({ pos: (g.pos || '').trim(), text: (g.text || '').trim() })).filter(g => g.text);
+    if (!clean.length) throw new Error('请至少填写一条中文释义。');
+    try { localStorage.setItem(LEGACY_SENSES(w.id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); } catch (_) {}
+    if (meaningStore()?.saveGroups) await meaningStore().saveGroups(w, clean);
+    searchCache.delete(w.id);
+  }
+
+  async function resetMeanings(w) {
+    try { localStorage.removeItem(LEGACY_SENSES(w.id)); } catch (_) {}
+    if (meaningStore()?.reset) await meaningStore().reset(w);
+    searchCache.delete(w.id);
+  }
+
+  const spokenMeaning = w => meaningGroups(w).map(g => g.text.trim()).filter(Boolean).join('；');
+  const plainMeaning = w => meaningGroups(w).map(g => (g.pos ? g.pos + ' ' : '') + g.text).join('  ');
+  const plainExtras = w => extraSenses(w).map(g => (g.pos ? g.pos + ' ' : '') + g.text).join('  ');
+  const definitionEn = w => reviewedOf(w)?.definitionEn || w.definitionEn || '';
+  const mediaUrl = u => {
+    if (!u) return '';
+    const base = u.startsWith('/uploads/') ? '../v30' + u : u;
+    const v = imgVersions[u];
+    return v ? base + '?v=' + v : base;
+  };
+
+  function haystack(w) {
+    let s = searchCache.get(w.id);
+    if (s === undefined) {
+      const col = collocationsOf(w).map(c => c.en + ' ' + c.zh).join(' ');
+      s = (w.word + '\n' + plainMeaning(w) + '\n' + plainExtras(w) + '\n' + definitionEn(w) + '\n' + noteOf(w) + '\n' + col).toLowerCase();
+      searchCache.set(w.id, s);
+    }
+    return s;
+  }
+  ['wordspace-simple-meanings-change', 'wordspace-word-notes-change'].forEach(ev => window.addEventListener(ev, () => { searchCache = new Map(); }));
+
+  // ================= favourites, progress, mastery, SRS, activity =================
+  function favSet() {
+    const raw = ls.get(FAV_KEY, []);
+    return new Set(Array.isArray(raw) ? raw.filter(x => typeof x === 'string') : []);
+  }
+  function toggleFav(id) {
+    const set = favSet(); const on = !set.has(id);
+    if (on) set.add(id); else set.delete(id);
+    ls.set(FAV_KEY, [...set]);
+    return on;
+  }
+
+  const progress = () => ls.get(PROG_KEY, {}) || {};
+  function markSeen(chapter, index) {
+    const p = progress();
+    if (!(p[chapter] >= index)) { p[chapter] = index; ls.set(PROG_KEY, p); }
+  }
+  const seenCount = (p, id) => Math.min((p[id] ?? -1) + 1, byChapter.get(id)?.length || 0);
+
+  const masteryMap = () => ls.get(MASTERY_KEY, {}) || {};
+  const srsMap = () => ls.get(SRS_KEY, {}) || {};
+
+  function nextIntervalLabel(id, rating) {
+    if (rating === 'again') return SRS_LABELS[0] + '后';
+    if (rating === 'vague') return SRS_LABELS[1] + '后';
+    const cur = srsMap()[id]?.stage || 0;
+    const next = Math.min(Math.max(2, cur + 1), SRS_INTERVALS.length - 1);
+    return SRS_LABELS[next] + '后';
+  }
+
+  function rateWord(id, rating, toggleOff = true) {
+    const m = masteryMap(), s = srsMap(), now = Date.now();
+    if (toggleOff && m[id] === rating) {
+      delete m[id];
+      ls.set(MASTERY_KEY, m);
+      return { state: '', goalReached: false };
+    }
+    m[id] = rating;
+    const prev = s[id] || { stage: 0, lapses: 0 };
+    if (rating === 'again') {
+      s[id] = { stage: 0, reviewedAt: now, dueAt: now + SRS_INTERVALS[0], lapses: (prev.lapses || 0) + 1 };
+    } else if (rating === 'vague') {
+      s[id] = { stage: 1, reviewedAt: now, dueAt: now + SRS_INTERVALS[1], lapses: prev.lapses || 0 };
+    } else {
+      const stage = Math.min(Math.max(2, (prev.stage || 0) + 1), SRS_INTERVALS.length - 1);
+      s[id] = { stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], lapses: prev.lapses || 0 };
+    }
+    ls.set(MASTERY_KEY, m);
+    ls.set(SRS_KEY, s);
+    const goalReached = bumpActivity();
+    return { state: rating, goalReached };
+  }
+
+  function dueWords() {
+    const m = masteryMap(), s = srsMap(), now = Date.now();
+    return words.filter(w => {
+      const rec = s[w.id], st = m[w.id];
+      if (rec && rec.dueAt <= now) return true;
+      if ((st === 'again' || st === 'vague') && !rec) return true;
+      return false;
+    });
+  }
+
+  function hardWords() {
+    const m = masteryMap();
+    return words.filter(w => m[w.id] === 'again' || m[w.id] === 'vague');
+  }
+
+  function masteredCountIn(chapterId) {
+    const m = masteryMap();
+    return (byChapter.get(chapterId) || []).reduce((acc, w) => acc + (m[w.id] === 'good' ? 1 : 0), 0);
+  }
+  function masteryStats() {
+    const m = masteryMap();
+    let good = 0, vague = 0, again = 0;
+    for (const w of words) {
+      const s = m[w.id];
+      if (s === 'good') good++;
+      else if (s === 'vague') vague++;
+      else if (s === 'again') again++;
+    }
+    return { good, vague, again, fresh: Math.max(0, words.length - good - vague - again), total: words.length };
+  }
+
+  function bumpActivity() {
+    const a = ls.get(ACT_KEY, {}) || {};
+    const k = todayKey(0);
+    const before = a[k] || 0;
+    a[k] = before + 1;
+    ls.set(ACT_KEY, a);
+    return before < opts.dailyGoal && a[k] >= opts.dailyGoal;
+  }
+
+  function todayCount() { return (ls.get(ACT_KEY, {}) || {})[todayKey(0)] || 0; }
+
+  function streakDays() {
+    const a = ls.get(ACT_KEY, {}) || {};
+    let streak = 0;
+    let d = a[todayKey(0)] > 0 ? 0 : 1;
+    while ((a[todayKey(d)] || 0) > 0) { streak++; d++; if (d > 3650) break; }
+    return streak;
+  }
+
+  function countAllNotes() {
+    let n = 0;
+    for (const w of words) if (noteOf(w).trim()) n++;
+    return n;
+  }
+
+  function customMeaningIds() {
+    const set = new Set();
+    try { Object.keys(meaningStore()?.exportData().entries || {}).forEach(id => set.add(id)); } catch (_) {}
+    Object.entries(personalEdits()).forEach(([id, v]) => { if (Array.isArray(v?.senses) && v.senses.length) set.add(id); });
+    return set;
+  }
+  function countCustomMeanings() { return customMeaningIds().size; }
+
+  // ================= audio engine =================
+  const audio = new Audio();
+  let playToken = 0, pendingDone = null, isPlaying = false;
+  const playListeners = new Set();
+  const zhAudio = () => (zhAudio.inst ||= window.CijianChineseAudio?.create({ endpoint: '' }));
+
+  function emitPlayState(on) {
+    if (isPlaying === on) return;
+    isPlaying = on;
+    playListeners.forEach(fn => { try { fn(on); } catch (_) {} });
+  }
+  function onPlayState(fn) { playListeners.add(fn); return () => playListeners.delete(fn); }
+
+  function stopAudio() {
+    playToken++;
+    audio.pause();
+    audio.onended = audio.onerror = null;
+    try { window.speechSynthesis?.cancel(); } catch (_) {}
+    if (pendingDone) { const d = pendingDone; pendingDone = null; d(false); }
+    emitPlayState(false);
+  }
+  function pauseAudio(ms, token) {
+    return new Promise(resolve => {
+      if (token !== playToken) return resolve(false);
+      let timer;
+      const done = ok => { clearTimeout(timer); if (pendingDone === done) pendingDone = null; resolve(ok); };
+      pendingDone = done;
+      timer = setTimeout(() => done(token === playToken), ms);
+    });
+  }
+  function playUrl(url, token) {
+    return new Promise(resolve => {
+      if (!url || token !== playToken) return resolve(false);
+      const done = ok => { if (pendingDone === done) pendingDone = null; audio.onended = audio.onerror = null; resolve(ok); };
+      pendingDone = done;
+      audio.onended = () => done(true);
+      audio.onerror = () => done(false);
+      audio.src = url;
+      audio.playbackRate = opts.rate || 1;
+      audio.play().catch(() => done(false));
+    });
+  }
+  function speakZhFallback(text, token) {
+    return new Promise(resolve => {
+      const clean = (text || '').trim();
+      if (!clean || token !== playToken || typeof window.speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+        return resolve(false);
+      }
+      let timer;
+      const done = ok => { clearTimeout(timer); if (pendingDone === done) pendingDone = null; resolve(ok); };
+      pendingDone = done;
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(clean);
+        u.lang = 'zh-CN';
+        u.rate = Math.min(1.5, Math.max(0.75, opts.rate || 1));
+        u.onend = () => done(true);
+        u.onerror = () => done(false);
+        timer = setTimeout(() => done(true), 6000);
+        window.speechSynthesis.speak(u);
+      } catch (_) { done(false); }
+    });
+  }
+  async function playZhSegment(w, zhP, token) {
+    const zhUrl = await zhP;
+    if (token !== playToken) return false;
+    if (zhUrl) return await playUrl(zhUrl, token);
+    // Smooth browser zh-CN TTS fallback for brand-new custom meanings not in bundled clips
+    await speakZhFallback(spokenMeaning(w), token);
+    return token === playToken;
+  }
+  async function playWord(w, withZh = opts.zh) {
+    stopAudio();
+    const token = playToken;
+    emitPlayState(true);
+    const english = zhAudio()?.englishUrl(w) || mediaUrl(w.audioUrl);
+    const zhP = withZh ? zhAudio()?.prepare(w, spokenMeaning(w)).catch(() => null) : null;
+    let ok = false;
+    try {
+      if (opts.zhFirst && zhP) {
+        if (!(await playZhSegment(w, zhP, token))) return false;
+        if (token !== playToken) return false;
+        if (english) {
+          if (!(await pauseAudio(200, token))) return false;
+          if (!(await playUrl(english, token))) return false;
+        }
+        ok = token === playToken;
+      } else {
+        if (english && !(await playUrl(english, token))) return false;
+        if (token !== playToken) return false;
+        if (zhP) {
+          if (!(await pauseAudio(200, token))) return false;
+          if (!(await playZhSegment(w, zhP, token))) return false;
+        }
+        ok = token === playToken;
+      }
+    } finally {
+      if (token === playToken) emitPlayState(false);
+    }
+    return ok;
+  }
+
+  // ================= backup & exports =================
+  function downloadFile(filename, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportAllBackup() {
+    const notes = {};
+    for (const w of words) { const n = noteOf(w).trim(); if (n) notes[w.id] = n; }
+    let simpleMeanings = null;
+    try { simpleMeanings = meaningStore()?.exportData() || null; } catch (_) {}
+    const payload = {
+      format: 'cijian-unified-backup', version: 2, exportedAt: new Date().toISOString(),
+      favorites: [...favSet()], notes, simpleMeanings,
+      mastery: masteryMap(), srs: srsMap(), progress: progress(),
+      activity: ls.get(ACT_KEY, {}), opts
+    };
+    downloadFile('cijian-backup-' + todayKey(0) + '.json', JSON.stringify(payload, null, 2), 'application/json');
+  }
+
+  async function parseBackupFile(file) {
+    const data = JSON.parse(await file.text());
+    if (!data || typeof data !== 'object') throw new Error('无效的 JSON 备份文件');
+    const summary = {
+      notes: data.notes && typeof data.notes === 'object' ? Object.values(data.notes).filter(t => typeof t === 'string' && t.trim()).length : 0,
+      meanings: data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object' ? Object.keys(data.simpleMeanings.entries).length : 0,
+      favorites: Array.isArray(data.favorites) ? data.favorites.filter(x => typeof x === 'string').length : 0,
+      mastery: data.mastery && typeof data.mastery === 'object' ? Object.keys(data.mastery).length : 0,
+      exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt.slice(0, 10) : ''
+    };
+    return { data, summary };
+  }
+
+  async function applyBackupData(data) {
+    if (!data || typeof data !== 'object') throw new Error('无效的 JSON 文件');
+    if (Array.isArray(data.favorites)) {
+      ls.set(FAV_KEY, [...new Set([...favSet(), ...data.favorites.filter(x => typeof x === 'string')])]);
+    }
+    if (data.notes && typeof data.notes === 'object') {
+      for (const [id, text] of Object.entries(data.notes)) {
+        const w = byId.get(id);
+        if (w && typeof text === 'string' && text.trim()) await saveNote(w, text);
+      }
+    }
+    if (data.simpleMeanings?.entries && meaningStore()?.saveGroups) {
+      for (const [id, entry] of Object.entries(data.simpleMeanings.entries)) {
+        const w = byId.get(id);
+        if (!w) continue;
+        if (Array.isArray(entry?.groups) && entry.groups.length) await saveMeanings(w, entry.groups);
+        else if (typeof entry?.text === 'string' && entry.text.trim()) await saveMeanings(w, [{ pos: '', text: entry.text }]);
+      }
+    }
+    if (data.mastery && typeof data.mastery === 'object') ls.set(MASTERY_KEY, Object.assign(masteryMap(), data.mastery));
+    if (data.srs && typeof data.srs === 'object') ls.set(SRS_KEY, Object.assign(srsMap(), data.srs));
+    if (data.progress && typeof data.progress === 'object') {
+      const p = progress();
+      for (const [ch, idx] of Object.entries(data.progress)) {
+        if (typeof idx === 'number' && !(p[ch] >= idx)) p[ch] = idx;
+      }
+      ls.set(PROG_KEY, p);
+    }
+    if (data.activity && typeof data.activity === 'object') {
+      const a = ls.get(ACT_KEY, {}) || {};
+      for (const [day, cnt] of Object.entries(data.activity)) {
+        if (typeof cnt === 'number') a[day] = Math.max(a[day] || 0, cnt);
+      }
+      ls.set(ACT_KEY, a);
+    }
+    if (data.opts && typeof data.opts === 'object') { Object.assign(opts, data.opts); saveOpts(); }
+  }
+
+  async function importAllBackup(file) {
+    const { data } = await parseBackupFile(file);
+    await applyBackupData(data);
+  }
+
+  function exportNotesMarkdown() {
+    const m = masteryMap(), favs = favSet();
+    const lines = ['# 词间 · 个人笔记与生词本', '', `导出日期：${todayKey(0)}`, ''];
+    for (const c of chapters) {
+      const picked = byChapter.get(c.id).filter(w => noteOf(w).trim() || m[w.id] === 'again' || m[w.id] === 'vague' || favs.has(w.id));
+      if (!picked.length) continue;
+      lines.push(`## ${pad2(chapterNo.get(c.id))} ${c.name}（${picked.length} 词）`, '');
+      for (const w of picked) {
+        const tags = [];
+        if (m[w.id] === 'again') tags.push('不认识');
+        if (m[w.id] === 'vague') tags.push('模糊');
+        if (favs.has(w.id)) tags.push('★');
+        const col = collocationsOf(w)[0];
+        lines.push(`- **${w.word}** ${w.ipa || ''} — ${plainMeaning(w)}${tags.length ? ' `[' + tags.join(' · ') + ']`' : ''}`);
+        if (col) lines.push(`  - 搭配：*${col.en}* ${col.zh}`);
+        const n = noteOf(w).trim();
+        if (n) lines.push(`  - 笔记：${n.replace(/\n+/g, ' / ')}`);
+      }
+      lines.push('');
+    }
+    downloadFile('cijian-notes-' + todayKey(0) + '.md', lines.join('\n'), 'text/markdown;charset=utf-8');
+  }
+
+  function exportAnkiCsv() {
+    const m = masteryMap(), favs = favSet();
+    const picked = words.filter(w => m[w.id] === 'again' || m[w.id] === 'vague' || favs.has(w.id) || noteOf(w).trim());
+    const esc = s => '"' + String(s || '').replace(/"/g, '""') + '"';
+    const rows = ['Word,IPA,Meaning,Definition,Collocation,Note,Chapter'];
+    for (const w of picked) {
+      const col = collocationsOf(w)[0];
+      rows.push([
+        w.word, w.ipa || '', plainMeaning(w), definitionEn(w),
+        col ? col.en + (col.zh ? ' — ' + col.zh : '') : '',
+        noteOf(w).trim().replace(/\n+/g, ' ; '),
+        chapterName.get(w.chapter)
+      ].map(esc).join(','));
+    }
+    downloadFile('cijian-anki-' + todayKey(0) + '.csv', '\uFEFF' + rows.join('\n'), 'text/csv;charset=utf-8');
+    return picked.length;
+  }
+
+  // ================= hybrid Web Audio SFX engine (MIT real multi-sample WAV sprites + Pentatonic + Minimal) =================
+  const SFX_STYLES = [
+    { id: 'topre', name: '静电容', desc: 'Topre 实录多采样' },
+    { id: 'cherry', name: '机械茶轴', desc: 'Cherry MX 实录多采样' },
+    { id: 'pentatonic', name: '五声音阶', desc: 'Monkeytype 音阶漫步' },
+    { id: 'minimal', name: '极简触感', desc: '纯净微音合成' }
+  ];
+  const PENTA_NOTES = [
+    [261.63, 293.66, 329.63, 392.00, 440.00], // Octave 4: C D E G A
+    [523.25, 587.33, 659.25, 783.99, 880.00], // Octave 5
+    [1046.50, 1174.66, 1318.51, 1567.98, 1760.00] // Octave 6
+  ];
+  const pentaState = { oct: 0, dir: 1, last: -1 };
+
+  let sfxCtx = null, sfxOut = null, sfxMaster = null, sfxNoiseBuf = null;
+  let sfxManifest = null, sfxManifestPromise = null;
+  const sfxRawCache = new Map();
+  const sfxRawPending = new Map();
+  const sfxBufCache = new Map();
+  const sfxBufPending = new Map();
+  let lastKeySampleIdx = -1, lastKeyAt = 0;
+
+  function fetchSfxManifest() {
+    if (sfxManifest) return Promise.resolve(sfxManifest);
+    if (!sfxManifestPromise) {
+      sfxManifestPromise = fetch('./sounds/manifest.json')
+        .then(r => r.ok ? r.json() : null)
+        .then(m => { sfxManifest = m; return m; })
+        .catch(() => null);
+    }
+    return sfxManifestPromise;
+  }
+  function fetchRawAudio(relUrl) {
+    if (sfxRawCache.has(relUrl)) return Promise.resolve(sfxRawCache.get(relUrl));
+    if (!sfxRawPending.has(relUrl)) {
+      const p = fetch('./' + relUrl)
+        .then(r => r.ok ? r.arrayBuffer() : null)
+        .then(buf => { if (buf) sfxRawCache.set(relUrl, buf); sfxRawPending.delete(relUrl); return buf; })
+        .catch(() => { sfxRawPending.delete(relUrl); return null; });
+      sfxRawPending.set(relUrl, p);
+    }
+    return sfxRawPending.get(relUrl);
+  }
+  function decodeSprite(relUrl) {
+    if (!sfxCtx) return Promise.resolve(null);
+    if (sfxBufCache.has(relUrl)) return Promise.resolve(sfxBufCache.get(relUrl));
+    if (!sfxBufPending.has(relUrl)) {
+      const p = fetchRawAudio(relUrl)
+        .then(raw => raw ? sfxCtx.decodeAudioData(raw.slice(0)) : null)
+        .then(decoded => { if (decoded) sfxBufCache.set(relUrl, decoded); sfxBufPending.delete(relUrl); return decoded; })
+        .catch(() => { sfxBufPending.delete(relUrl); return null; });
+      sfxBufPending.set(relUrl, p);
+    }
+    return sfxBufPending.get(relUrl);
+  }
+  function preloadSfx(style = opts.sfxStyle) {
+    return fetchSfxManifest().then(m => {
+      if (!m) return;
+      const tasks = [];
+      if (m.ui?.file) tasks.push(sfxCtx ? decodeSprite(m.ui.file) : fetchRawAudio(m.ui.file));
+      const pack = m.packs?.[style];
+      if (pack?.file) tasks.push(sfxCtx ? decodeSprite(pack.file) : fetchRawAudio(pack.file));
+      return Promise.all(tasks);
+    }).catch(() => {});
+  }
+
+  function syncMasterVol() {
+    if (!sfxMaster || !sfxCtx) return;
+    const v = typeof opts.sfxVolume === 'number' ? Math.max(0.05, Math.min(1.2, opts.sfxVolume)) : 0.75;
+    sfxMaster.gain.setTargetAtTime(0.88 * v, sfxCtx.currentTime, 0.015);
+  }
+  function ensureSfx() {
+    if (!sfxCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      sfxCtx = new AC();
+      const comp = sfxCtx.createDynamicsCompressor();
+      comp.threshold.value = -12; comp.knee.value = 18; comp.ratio.value = 4;
+      comp.attack.value = 0.002; comp.release.value = 0.06;
+      sfxMaster = sfxCtx.createGain();
+      const v = typeof opts.sfxVolume === 'number' ? Math.max(0.05, Math.min(1.2, opts.sfxVolume)) : 0.75;
+      sfxMaster.gain.value = 0.88 * v;
+      comp.connect(sfxMaster); sfxMaster.connect(sfxCtx.destination);
+      sfxOut = comp;
+      const len = Math.floor(sfxCtx.sampleRate * 0.045);
+      sfxNoiseBuf = sfxCtx.createBuffer(1, len, sfxCtx.sampleRate);
+      const data = sfxNoiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      preloadSfx(opts.sfxStyle);
+    } else {
+      syncMasterVol();
+    }
+    if (sfxCtx.state === 'suspended') sfxCtx.resume().catch(() => {});
+    return sfxCtx;
+  }
+
+  function playSprite(ctx, buf, slice, t, gain = 0.65, rate = 1.0) {
+    if (!buf || !slice) return false;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.setValueAtTime(rate, t);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gain, t);
+    src.connect(g); g.connect(sfxOut);
+    src.start(t, slice[0], slice[1]);
+    src.onended = () => { try { src.disconnect(); g.disconnect(); } catch (_) {} };
+    return true;
+  }
+  function sfxNoise(ctx, t, dur, freq, q, gain) {
+    const src = ctx.createBufferSource();
+    src.buffer = sfxNoiseBuf;
+    const flt = ctx.createBiquadFilter();
+    flt.type = 'bandpass'; flt.frequency.setValueAtTime(freq, t); flt.Q.setValueAtTime(q, t);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.0015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(flt); flt.connect(g); g.connect(sfxOut);
+    src.start(t); src.stop(t + dur + 0.004);
+  }
+  function sfxTone(ctx, t, dur, f0, f1, gain, type = 'sine', lpFreq = 0) {
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, t);
+    if (f1 && f1 !== f0) osc.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    if (lpFreq > 0) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.setValueAtTime(lpFreq, t);
+      osc.connect(lp); lp.connect(g);
+    } else {
+      osc.connect(g);
+    }
+    g.connect(sfxOut);
+    osc.start(t); osc.stop(t + dur + 0.008);
+  }
+
+  function playPentaStep(ctx, t, gain = 0.14) {
+    if (Math.random() < 0.42) pentaState.oct += pentaState.dir;
+    if (pentaState.oct >= PENTA_NOTES.length - 1) { pentaState.oct = PENTA_NOTES.length - 1; pentaState.dir = -1; }
+    if (pentaState.oct <= 0) { pentaState.oct = 0; pentaState.dir = 1; }
+    const row = PENTA_NOTES[pentaState.oct];
+    let ni = Math.floor(Math.random() * row.length);
+    if (ni === pentaState.last) ni = (ni + 1 + Math.floor(Math.random() * (row.length - 1))) % row.length;
+    pentaState.last = ni;
+    const f = row[ni];
+    sfxTone(ctx, t, 0.24, f, f, gain, 'sine');
+    sfxTone(ctx, t, 0.12, f * 2, f * 2, gain * 0.16, 'sine');
+  }
+
+  function pickRealKeySlice(pack) {
+    const keys = pack?.keys;
+    if (!Array.isArray(keys) || !keys.length) return null;
+    let idx = Math.floor(Math.random() * keys.length);
+    if (keys.length > 1 && idx === lastKeySampleIdx) {
+      idx = (idx + 1 + Math.floor(Math.random() * (keys.length - 1))) % keys.length;
+    }
+    lastKeySampleIdx = idx;
+    return keys[idx];
+  }
+
+  function sfx(kind = 'tap', force = false, styleOverride = null) {
+    if (!force && opts.sfx === false) return;
+    try {
+      const ctx = ensureSfx();
+      if (!ctx) return;
+      const style = styleOverride || opts.sfxStyle || 'topre';
+      const t = ctx.currentTime + 0.001;
+      const uiBuf = sfxManifest?.ui?.file ? sfxBufCache.get(sfxManifest.ui.file) : null;
+      const uiSp = sfxManifest?.ui?.sprites;
+      const pack = sfxManifest?.packs?.[style];
+      const packBuf = pack?.file ? sfxBufCache.get(pack.file) : null;
+      if (pack?.file && !packBuf) decodeSprite(pack.file);
+      if (sfxManifest?.ui?.file && !uiBuf) decodeSprite(sfxManifest.ui.file);
+
+      switch (kind) {
+        case 'tap':
+          if (style !== 'minimal' && uiBuf && uiSp?.woodDown) {
+            playSprite(ctx, uiBuf, uiSp.woodDown, t, 0.30, 0.98 + Math.random() * 0.05);
+          } else {
+            sfxNoise(ctx, t, 0.011, 2400, 1.9, 0.085);
+            sfxTone(ctx, t, 0.022, 290, 145, 0.095, 'sine');
+          }
+          break;
+        case 'toggleOn':
+          if (style !== 'minimal' && uiBuf && uiSp?.woodDown) {
+            playSprite(ctx, uiBuf, uiSp.woodDown, t, 0.28, 1.14);
+          } else {
+            sfxNoise(ctx, t, 0.009, 2600, 2.0, 0.07);
+            sfxTone(ctx, t, 0.036, 350, 540, 0.09, 'sine');
+          }
+          break;
+        case 'toggleOff':
+          if (style !== 'minimal' && uiBuf && uiSp?.woodUp) {
+            playSprite(ctx, uiBuf, uiSp.woodUp, t, 0.26, 0.92);
+          } else {
+            sfxNoise(ctx, t, 0.009, 1850, 1.6, 0.06);
+            sfxTone(ctx, t, 0.036, 470, 290, 0.085, 'sine');
+          }
+          break;
+        case 'flip':
+          if (style !== 'minimal' && uiBuf && uiSp?.woodUp) {
+            playSprite(ctx, uiBuf, uiSp.woodUp, t, 0.24, 1.03);
+            sfxNoise(ctx, t, 0.022, 1600, 1.1, 0.035);
+          } else {
+            sfxNoise(ctx, t, 0.024, 1550, 1.1, 0.055);
+            sfxTone(ctx, t, 0.028, 220, 138, 0.085, 'triangle', 920);
+          }
+          break;
+        case 'key': {
+          const nowMs = performance.now();
+          if (!force && nowMs - lastKeyAt < 22) return;
+          lastKeyAt = nowMs;
+          if (style === 'pentatonic') {
+            playPentaStep(ctx, t, 0.14);
+          } else if (packBuf && pack) {
+            const sl = pickRealKeySlice(pack);
+            const rate = 0.985 + Math.random() * 0.03;
+            playSprite(ctx, packBuf, sl, t, style === 'cherry' ? 0.54 : 0.62, rate);
+          } else {
+            const j = 0.96 + Math.random() * 0.08;
+            sfxNoise(ctx, t, 0.008, 3200 * j, 1.8, 0.13);
+            sfxTone(ctx, t, 0.028, 175 * j, 74 * j, 0.17, 'triangle', 760);
+          }
+          break;
+        }
+        case 'back':
+          if (style === 'pentatonic') {
+            sfxTone(ctx, t, 0.09, 329.63, 261.63, 0.085, 'sine');
+          } else if (packBuf && pack?.back) {
+            playSprite(ctx, packBuf, pack.back, t, style === 'cherry' ? 0.50 : 0.58, 0.97);
+          } else {
+            sfxNoise(ctx, t, 0.009, 1900, 1.5, 0.08);
+            sfxTone(ctx, t, 0.026, 145, 82, 0.11, 'sine');
+          }
+          break;
+        case 'again':
+          sfxTone(ctx, t, 0.095, 246.94, 196.0, 0.11, 'triangle', 820);
+          break;
+        case 'vague':
+          sfxTone(ctx, t, 0.115, 392.0, 392.0, 0.10, 'sine');
+          sfxTone(ctx, t, 0.075, 784.0, 784.0, 0.026, 'sine');
+          break;
+        case 'good':
+          sfxTone(ctx, t, 0.15, 523.25, 523.25, 0.11, 'sine');
+          sfxTone(ctx, t + 0.055, 0.19, 659.25, 659.25, 0.11, 'sine');
+          sfxTone(ctx, t + 0.055, 0.12, 1318.5, 1318.5, 0.022, 'sine');
+          break;
+        case 'error':
+          sfxTone(ctx, t, 0.055, 155, 110, 0.14, 'triangle', 420);
+          sfxTone(ctx, t + 0.06, 0.075, 130, 88, 0.13, 'triangle', 380);
+          break;
+        case 'star':
+          if (style !== 'minimal' && uiBuf && uiSp?.ping) {
+            playSprite(ctx, uiBuf, uiSp.ping, t, 0.22, 1.08);
+          }
+          sfxTone(ctx, t, 0.095, 659.25, 659.25, 0.08, 'sine');
+          sfxTone(ctx, t + 0.045, 0.14, 987.77, 987.77, 0.08, 'sine');
+          break;
+        case 'unstar':
+          sfxTone(ctx, t, 0.065, 523.25, 392.0, 0.07, 'sine');
+          break;
+        case 'celebrate':
+          [523.25, 659.25, 783.99, 1174.66].forEach((f, idx) => {
+            sfxTone(ctx, t + idx * 0.06, 0.34, f, f, idx === 3 ? 0.08 : 0.095, 'sine');
+          });
+          break;
+      }
+    } catch (_) {}
+  }
+
+  async function previewSfx(style = opts.sfxStyle) {
+    try {
+      const ctx = ensureSfx();
+      if (!ctx) return;
+      await preloadSfx(style);
+      const t = ctx.currentTime + 0.005;
+      if (style === 'pentatonic') {
+        [523.25, 587.33, 659.25].forEach((f, idx) => {
+          sfxTone(ctx, t + idx * 0.08, 0.24, f, f, 0.13, 'sine');
+          sfxTone(ctx, t + idx * 0.08, 0.11, f * 2, f * 2, 0.022, 'sine');
+        });
+      } else if (style === 'minimal') {
+        sfx('tap', true, 'minimal');
+        setTimeout(() => sfx('key', true, 'minimal'), 95);
+      } else {
+        sfx('key', true, style);
+        setTimeout(() => sfx('key', true, style), 105);
+      }
+    } catch (_) {}
+  }
+
+  window.CijianStore = Object.freeze({
+    POS_KEY, PROG_KEY, MASTERY_KEY, SRS_KEY, ACT_KEY, OPT_KEY, FAV_KEY, SFX_STYLES,
+    ls, opts, saveOpts, loadData, pad2, todayKey,
+    get chapters() { return chapters; },
+    get words() { return words; },
+    byChapter, byId, chapterName, chapterNo, chapterEn,
+    splitGlosses, meaningGroups, extraSenses, collocationsOf,
+    noteOf, saveNote, saveMeanings, resetMeanings,
+    spokenMeaning, plainMeaning, plainExtras, definitionEn, mediaUrl, haystack,
+    favSet, toggleFav, progress, markSeen, seenCount,
+    masteryMap, srsMap, rateWord, nextIntervalLabel, dueWords, hardWords, masteredCountIn, masteryStats,
+    bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
+    audio, zhAudio, stopAudio, playWord, onPlayState, sfx, previewSfx, preloadSfx,
+    exportAllBackup, parseBackupFile, applyBackupData, importAllBackup, exportNotesMarkdown, exportAnkiCsv
+  });
+})();

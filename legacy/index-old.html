@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f2eb">
+  <meta name="description" content="在词间按章学习雅思词汇，查看配图和精简释义，听单词和中文朗读。">
+  <title>词间 · 雅思词汇真经</title>
+  <link rel="icon" href="./assets/cijian.ico">
+  <link rel="stylesheet" href="./v30/assets/site-design.css?v=editorial-v6">
+  <link rel="stylesheet" href="./home.css?v=editorial-v4">
+  <script src="./v30/assets/cijian-theme.js?v=editorial-v3"></script>
+  <script>if (location.hash === '#/vocabulary') location.replace('./vocabulary.html#/vocabulary');</script>
+  <script defer src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/gsap.min.js"></script>
+  <script defer src="./v30/assets/chapter-review.js?v=1aa8bdda7d0f"></script>
+  <script defer src="./v30/assets/export-personal-meanings.js?v=877af823cbd4"></script>
+  <script defer src="./v30/assets/simple-meanings-store.js?v=2c4e705f31ee"></script>
+  <script defer src="./v30/assets/continuous-mode.js?v=editorial-v3"></script>
+  <script defer src="./v30/assets/chinese-audio-manifest.js?v=c9795a8cfed8"></script>
+  <script defer src="./v30/assets/chinese-audio.js?v=55538d75140b"></script>
+  <script defer src="./home.js?v=editorial-v3"></script>
+  <script defer src="./v30/assets/cijian-motion.js?v=editorial-v3"></script>
+</head>
+<body>
+  <a class="skip-link" href="#reading">跳到当前词卡</a>
+  <header class="ci-header">
+    <div class="ci-header-inner">
+      <a class="ci-brand" href="./index.html" aria-current="page" aria-label="词间首页">
+        <span class="ci-brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 6.2C9.6 4.7 6.5 4.4 3.5 5.3v13.2c3-.9 6.1-.6 8.5.9"/>
+            <path d="M12 6.2c2.4-1.5 5.5-1.8 8.5-.9v13.2c-3-.9-6.1-.6-8.5.9"/>
+            <path d="M12 6.2v13.2" stroke="#ecc287"/>
+          </svg>
+        </span>
+        <span class="ci-brand-wordmark">
+          <span class="ci-brand-title">词间</span>
+          <span class="ci-brand-sub" lang="en">CIJIAN</span>
+        </span>
+      </a>
+      <nav class="ci-nav" aria-label="网站导航">
+        <a data-web-route href="./v30/?section=continuous#continuous">单词连播</a>
+        <a data-web-route href="./v30/?section=study#preview-word">逐词学习</a>
+        <a href="./vocabulary.html">单词查询</a>
+        <a data-web-route href="./v30/?section=library">词书与数据</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="book">
+    <div class="book-layout">
+      <aside class="contents" aria-labelledby="book-name">
+        <div class="book-colophon">
+          <p class="book-eyebrow" lang="en">IELTS Visual Lexicon</p>
+          <h1 id="book-name">雅思词汇真经</h1>
+          <p id="book-total">22 章 · 3,623 词</p>
+        </div>
+        <div class="contents-header">
+          <h2 id="contents-heading">章节目录</h2>
+          <span class="contents-pill" id="contents-count">22 章</span>
+        </div>
+        <select id="chapter-select" aria-labelledby="contents-heading" disabled><option>01 · 自然地理</option></select>
+        <nav id="chapter-list" aria-labelledby="contents-heading">
+          <a href="./vocabulary.html?view=chapters">查看章节目录</a>
+        </nav>
+      </aside>
+
+      <section class="reading" id="reading" aria-labelledby="chapter-title" tabindex="-1">
+        <header class="chapter-heading">
+          <div class="chapter-title-wrap">
+            <span class="chapter-kicker" id="chapter-kicker" lang="en">Chapter 01</span>
+            <h2 id="chapter-title">自然地理</h2>
+            <span id="chapter-total">240 词</span>
+          </div>
+          <a id="chapter-words" href="./vocabulary.html?chapter=geography">
+            <span>本章词表</span>
+            <span class="arrow-glyph" aria-hidden="true">↗</span>
+          </a>
+        </header>
+
+        <article class="entry" aria-labelledby="headword" tabindex="0" aria-keyshortcuts="ArrowLeft ArrowRight Space">
+          <div class="entry-card">
+            <div class="entry-copy">
+              <div class="entry-meta">
+                <span class="entry-plate" id="entry-plate" lang="en">No. 057</span>
+                <span class="entry-chapter-tag" id="entry-chapter-tag">自然地理</span>
+              </div>
+              <div class="word-heading">
+                <h3 id="headword" lang="en">glacier</h3>
+                <p id="phonetic" lang="en">/ˈɡleɪʃər/</p>
+              </div>
+              <div class="glosses">
+                <p id="meaning"><span class="meaning-group"><span class="pos">n.</span> <span class="sense-list"><span class="sense">冰川；</span><span class="sense">冰河</span></span></span></p>
+                <p id="definition" lang="en">A large mass of ice that moves slowly over land.</p>
+              </div>
+            </div>
+            <figure class="art">
+              <img id="word-image" src="./assets/home-glacier.webp" width="1100" height="688" alt="冰川沿山谷延伸" fetchpriority="high">
+              <figcaption id="picture-status" hidden>
+                <span id="picture-message" role="status"></span>
+                <button id="retry-picture" type="button" hidden>重新加载配图</button>
+              </figcaption>
+            </figure>
+          </div>
+
+          <footer class="entry-controls">
+            <div class="entry-primary-actions">
+              <button type="button" id="listen" aria-pressed="false">
+                <span class="listen-symbol" aria-hidden="true"></span>
+                <span class="listen-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="listen-label">中英试听</span>
+              </button>
+              <a class="study-word" id="study-word" data-web-route href="./v30/?section=study&amp;word=glacier#preview-word">
+                <span>精读此词</span>
+                <span class="study-arrow" aria-hidden="true">→</span>
+              </a>
+            </div>
+            <div class="pager" aria-label="本章词卡">
+              <span class="kbd-hint" aria-hidden="true">← / → 切词 · 空格试听</span>
+              <button type="button" id="shuffle-word" class="shuffle-btn" aria-label="偶遇一个单词" title="偶遇一词（R）">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>
+                </svg>
+              </button>
+              <button type="button" id="previous" aria-label="上一个单词" title="上一个单词（←）" disabled><span aria-hidden="true">←</span></button>
+              <div class="pager-position">
+                <output id="word-position" aria-label="本章位置">57 / 240</output>
+                <progress id="chapter-progress" value="57" max="240" aria-hidden="true"></progress>
+              </div>
+              <button type="button" id="next" aria-label="下一个单词" title="下一个单词（→）" disabled><span aria-hidden="true">→</span></button>
+            </div>
+          </footer>
+        </article>
+
+        <nav class="word-ribbon" id="word-ribbon" aria-label="本章相邻词汇" hidden></nav>
+
+        <p id="word-status" role="status"></p>
+        <noscript><p>启用 JavaScript 即可在首页切换词卡。</p><audio controls preload="none" src="./assets/home-glacier-pronunciation.mp3"></audio></noscript>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <span class="footer-brand">词间 · 一词一画，静心识词</span>
+    <a href="https://github.com/xiaolidawang-max/cijianwangzhanban">GitHub ↗</a>
+  </footer>
+</body>
+</html>

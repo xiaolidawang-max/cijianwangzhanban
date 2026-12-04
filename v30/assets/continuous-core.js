@@ -420,6 +420,18 @@
       options=normalize(settings);
       return notify({status:'idle',index:0,displayIndex:0,repetition:0,error:'',chineseUnavailable:false});
     }
+    function updateOptions(settings){
+      if(destroyed)return snapshot();
+      options=normalize(settings);
+      if(current){
+        const isZh=state.language==='chinese';
+        try{
+          applyVolume(current,isZh?options.chineseVolume:options.englishVolume);
+          current.playbackRate=isZh?options.chineseSpeed:options.speed;
+        }catch(_){}
+      }
+      return snapshot();
+    }
     function restart(){
       if(destroyed)return snapshot();
       cancelPending();
@@ -434,7 +446,7 @@
       if(context && context.state!=='closed')context.close().catch(()=>{});
       state={...state,status:'idle',index:state.displayIndex,repetition:0,error:'',chineseUnavailable:false};
     }
-    return Object.freeze({configure,play,pause,seek,next:()=>move(1),previous:()=>move(-1),restart,stop,destroy,getState:snapshot});
+    return Object.freeze({configure,updateOptions,play,pause,seek,next:()=>move(1),previous:()=>move(-1),restart,stop,destroy,getState:snapshot});
   }
   function createNavigation(env){
     const e=env||{},history=e.history||host.history;
@@ -444,7 +456,8 @@
     function read(state){
       const saved=state?.cijianContinuous;
       const screen=['player','directory'].includes(saved?.screen)?saved.screen:'setup';
-      return {screen,overlay:screen==='setup'&&overlays.includes(saved?.overlay)?saved.overlay:null};
+      const playback=screen==='setup'?null:saved?.playback;
+      return {screen,overlay:screen==='setup'&&overlays.includes(saved?.overlay)?saved.overlay:null,...(playback?{playback}:{})};
     }
     let view=read(history.state);
     function snapshot(){return {...view}}
@@ -456,12 +469,20 @@
       e.onChange?.(snapshot(),source);
     }
     const unsubscribe=subscribe(event=>apply(event.state,'pop'));
-    function open(screen,overlay=null){
+    function open(screen,overlay=null,playback){
       if(destroyed||pending||(view.screen===screen&&view.overlay===overlay))return false;
-      const next={screen,overlay};
+      const next={screen,overlay,...(playback?{playback}:{})};
       history.pushState({...history.state,cijianPage:{page:'continuous',basePage:'continuous'},cijianContinuous:next,cijianSettings:false,cijianDirectory:false},'');
       view=next;e.onChange?.(snapshot(),'push');
       return true;
+    }
+    function rememberWord(wordId){
+      if(destroyed||pending||view.screen!=='player'||!wordId||view.playback?.wordId===wordId)return;
+      const current=history.state;
+      if(current?.cijianPage?.page!=='continuous'||current.cijianContinuous?.screen!=='player')return;
+      const next={...view,playback:{...view.playback,wordId}};
+      try{history.replaceState({...current,cijianContinuous:next},'');view=next}
+      catch(_){/* History access cannot interrupt playback. */}
     }
     function back(){
       if(destroyed||pending)return false;
@@ -471,7 +492,7 @@
       return true;
     }
     function destroy(){if(destroyed)return;destroyed=true;unsubscribe?.()}
-    return Object.freeze({showPlayer:()=>open('player'),showDirectory:()=>view.screen==='player'?open('directory'):false,showOverlay:kind=>overlays.includes(kind)?open('setup',kind):false,back,sync:()=>apply(history.state,'sync'),getState:snapshot,destroy});
+    return Object.freeze({showPlayer:playback=>open('player',null,playback),showDirectory:()=>view.screen==='player'?open('directory',null,view.playback):false,showOverlay:kind=>overlays.includes(kind)?open('setup',kind):false,rememberWord,back,sync:()=>apply(history.state,'sync'),getState:snapshot,destroy});
   }
   host.CijianContinuousCore=Object.freeze({KEY,DEFAULTS,WORD_GAP_SECONDS,PICTURE_SIZE,loadSettings,saveSettings,exportSettings,validateSettingsBackup,resolveRange,resolveChapter,selectChapter,resolveChapters,selectChapters,selectedChapterIds,resolveSelection,createPlayer,createNavigation});
 })(typeof window!=='undefined'?window:globalThis);

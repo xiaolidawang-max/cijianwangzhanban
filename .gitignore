@@ -1,0 +1,7 @@
+# Local rejected-image archive (not needed on GitHub Pages)
+legacy/replaced-images/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -7,7 +7,7 @@
 .st-study-topbar .st-topbar-actions{display:flex;align-items:center;gap:4px;margin-left:auto}
 .st-study-topbar .st-topbar-settings{display:flex;width:40px;height:44px;background:transparent;color:#728096!important}
 .st-display-menu{position:relative;flex:none}
-.st-shell .st-display-trigger{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:44px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:#64748b;font-size:13px;font-weight:400}
+.st-shell .st-display-trigger{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:44px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--ci-muted,#52657a);font-size:13px;font-weight:400}
 .st-display-trigger[aria-expanded=true]{color:#3276cc;background:#f2f6fc}
 .st-display-popover{position:absolute;right:0;top:46px;z-index:8;width:184px;padding:10px 12px;border:1px solid #dfe7f1;border-radius:12px;background:#fff;box-shadow:0 8px 24px #20344b14}
 .st-display-popover>p{margin:2px 4px 4px;color:#8b97a7;font-size:11px;line-height:20px}
@@ -24,6 +24,7 @@
 @media(max-width:720px) and (orientation:portrait){
   .st-shell .st-word-card{padding-top:18px}
   .st-shell .st-card-body{margin-top:0}
+  .st-shell .st-card-body > .st-lexeme { align-self: stretch; inline-size: 100%; height: auto; }
   .st-shell .st-lexeme-header{gap:0}
   .st-shell .st-lexeme h2,.st-shell .st-lexeme h2.st-long-word{font-size:34px;line-height:1.2;letter-spacing:-.7px;white-space:normal;overflow-wrap:anywhere}
   .st-shell .st-lexeme h2.st-long-word{font-size:29px}
@@ -42,3 +43,152 @@
   .st-shell .st-image-crop,.st-shell .st-image-open .st-whole-art{border-radius:10px}
 }
 @media(max-width:350px){.st-shell .st-app-header.st-study-topbar{padding-left:12px;padding-right:10px}.st-study-topbar .st-directory-trigger{gap:4px;padding:0 2px}.st-shell .st-display-trigger{padding:0 6px}.st-study-topbar .st-topbar-settings{width:34px}}
+
+.st-illustration,.st-image-view{position:relative}
+.st-shell .st-image-open:disabled,.st-dialog .st-image-view>button:disabled{opacity:1;cursor:default}
+.st-image-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;border-radius:8px;background:var(--ci-bg,#f6f8fb);color:var(--ci-muted,#52657a);font-size:13px}
+.st-image-view:has(.st-image-loading),.st-image-view>.st-image-fallback{min-height:clamp(140px,35dvh,340px)}
+.st-image-view>.st-image-fallback button,.st-illustration>.st-image-fallback button{min-height:40px}
+
+@media (orientation: landscape) and (max-width: 540px) and (max-height: 480px) {
+  .st-shell .st-card-body {
+    grid-template-columns: minmax(min(15rem, 88%), 3fr) minmax(0, 2fr);
+    column-gap: .75rem;
+  }
+}
+
+/* In the tablet layout the card body uses display: contents. Keep its notes
+   and navigation below the word when the parent card orders its children. */
+@media (min-width: 721px) and (max-width: 900px) and (min-height: 481px) {
+  .st-shell .st-card-body > .cn-section { order: 5; }
+  .st-shell .st-card-body > .st-dock { order: 6; }
+}
+
+/* Let the main study scroller reach long notes in the compact landscape grid.
+   The lexeme, picture and usage keep their existing grid positions. */
+@media (orientation: landscape) and (max-width: 720px),
+       (min-width: 721px) and (max-width: 900px) and (max-height: 480px) {
+  .st-shell .st-main { overflow-y: auto; }
+  .st-shell .st-content { height: auto; min-height: 100%; }
+  .st-shell .st-word-card { overflow: visible; }
+  .st-shell .st-card-body {
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    align-content: start;
+  }
+  .st-shell .st-lexeme { height: auto; align-self: start; grid-template-rows: auto auto; }
+  .st-shell .st-meaning-slot { height: auto; overflow: visible; }
+  .st-shell .st-meaning-preview,
+  .st-shell .st-meaning-preview .st-preview-sense > .st-glosses { max-height: none; overflow: visible; }
+  .st-shell .st-illustration { height: min(32dvh, var(--st-picture-size, 300px)); }
+  .st-shell .st-card-body > :is(.cn-section, .st-dock) { grid-column: 1 / -1; grid-row: auto; }
+}
+
+.st-shell .st-study-topbar .st-mobile-count,
+.st-shell .study-sidebar :is(.study-sidebar-header > span, .study-sidebar-section-count, .study-sidebar-word-number),
+.st-shell .st-display-popover > p { color: var(--ci-muted, #52657a); }
+.st-shell .study-sidebar .is-selected .study-sidebar-word-number { color: var(--ci-accent-hover, #1f4d87); }
+
+@media (orientation: landscape) and (min-width: 440px) and (max-width: 900px) and (max-height: 480px) {
+  .desktop-site .sc-page.sc-course-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .desktop-site .sc-page.sc-course-page > :is(.ci-header, .sc-content) { grid-column: 1 / -1; }
+  .desktop-site .sc-page.sc-course-page > .sc-header {
+    min-height: 50px;
+    padding: 2px 0 2px var(--ci-gutter);
+    gap: 4px;
+  }
+  .desktop-site .sc-page.sc-course-page .sc-heading-copy p { margin: 0; font-size: .75rem; }
+  .desktop-site .sc-page.sc-course-page .sc-heading-copy h1 { font-size: 1.25rem; }
+  .desktop-site .sc-page.sc-course-page > .sc-toolbar {
+    min-height: 50px;
+    padding: 2px var(--ci-gutter) 2px .5rem;
+    gap: .5rem;
+  }
+  .desktop-site .st-shell .st-app-header.st-study-topbar { height: calc(44px + env(safe-area-inset-top, 0px)); }
+}
+
+@media (min-width: 901px) {
+  .desktop-site .st-shell .st-main .st-reading-grid { grid-template-rows: max-content 1fr; }
+  .desktop-site .st-shell .st-card-column .st-word-card { padding-top: clamp(22px, 2vw, 32px); }
+  .desktop-site .st-shell .st-word-card .st-card-body {
+    grid-template-rows: max-content max-content max-content auto;
+    align-content: start;
+  }
+  .desktop-site .st-shell .st-word-card .st-card-body .st-illustration { grid-row: 1 / 5; }
+  .desktop-site .st-shell .st-card-body > .cn-section {
+    grid-area: 4 / 1;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    column-gap: .35rem;
+    margin: 1.15rem 0 0;
+    padding: .75rem 1rem;
+    border: 1px solid var(--ci-line, #e4ddd0);
+    border-radius: 12px;
+    background: #f8f5ee;
+  }
+  .st-shell .st-card-body > .cn-section h4 { grid-area: 1 / 1; font-size: 0.76rem; letter-spacing: 0.06em; }
+  .st-shell .st-card-body > .cn-section .cn-pencil { grid-area: 1 / 2; justify-self: start; margin: 0; }
+  .st-shell .st-card-body > .cn-section .cn-text { grid-area: 2 / 1 / auto / -1; margin: .3rem 0 0; }
+  .desktop-site .st-shell .st-card-body > .st-dock { grid-area: 3 / 1; align-self: start; margin-top: 1.25rem; }
+  .desktop-site .st-shell .st-reading-grid > .wc-context { padding-top: 12px; }
+  .desktop-site .st-shell .st-reading-grid > .wc-context > .wc-heading { padding-top: 0; border-top: 0; }
+  .desktop-site .st-shell .wc-context .wc-section-heading { margin-bottom: .4rem; }
+  .desktop-site .st-shell .wc-context .wc-pager button { width: 32px; height: 32px; }
+  .desktop-site .st-shell .wc-context .wc-pager span { font-size: .75rem; }
+  .desktop-site .st-shell .wc-context :is(.wc-translation, .wc-phrases small) { font-size: .875rem; }
+}
+
+@media (min-width: 901px) and (max-height: 800px) {
+  .desktop-site .st-shell .st-word-card .st-card-body .st-illustration {
+    width: min(100%, var(--st-compact-picture-size, 252px));
+  }
+}
+
+.wc-study-match { color: inherit; background: none; }
+
+@media (min-width: 901px) {
+  .desktop-site .st-shell .st-card-body .st-dock .st-dock-inner {
+    max-width: 17rem;
+    margin-inline: 0 auto;
+  }
+  .desktop-site .st-shell .st-dock .st-turner > button:not(.st-dock-directory) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .6em;
+    border-radius: .45rem;
+  }
+  .desktop-site .st-shell .st-dock .st-turner > button > svg {
+    display: inline-block;
+    inline-size: 1em;
+    block-size: 1em;
+    flex: none;
+  }
+  .desktop-site .st-shell .st-pronunciation .st-play {
+    width: 2.1rem;
+    min-height: 2.1rem;
+    border-radius: 50%;
+  }
+  .desktop-site .st-shell .st-pronunciation .st-play:is(:hover, :focus-visible, [aria-pressed="true"]) {
+    background: var(--ci-soft);
+    color: var(--ci-accent-hover);
+  }
+  .desktop-site :is(.wc-example-body, .wc-full-examples blockquote) > p[lang="en"] {
+    max-inline-size: 66ch;
+    font-family: var(--ci-word-font);
+    font-size: 1.125rem;
+    line-height: 1.5;
+  }
+  .desktop-site .wc-study-match {
+    font-weight: 600;
+    color: var(--ci-ink);
+    background: linear-gradient(transparent 60%, rgba(236, 194, 135, 0.48) 60%);
+    padding-inline: 2px;
+    border-radius: 3px;
+  }
+}

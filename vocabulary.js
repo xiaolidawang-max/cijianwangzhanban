@@ -15,6 +15,35 @@
   const directoryToggle = byId('toggle-directory');
   const narrowScreen = window.matchMedia('(max-width: 760px)');
   const search = byId('search');
+  const scopeChapterBtn = byId('scope-chapter');
+  const scopeAllBtn = byId('scope-all');
+  const scopeFavBtn = byId('scope-favorites');
+  let searchScope = 'chapter';
+  const notesStore = window.CijianNotesStore;
+  const meaningsStore = window.CijianSimpleMeaningsStore;
+  const FAVORITES_KEY = 'wordspace.favorites.v1';
+  const wordImages = new Map();
+  if (window.location.protocol !== 'file:') {
+    fetch('./v30/course.json?v=jenny-20261116')
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        for (const w of data?.course?.words || []) {
+          if (w?.id && w.imageUrl) {
+            wordImages.set(w.id, './v30/' + w.imageUrl.replace(/^\//, ''));
+          }
+        }
+        if (detailDialog?.open && detailEntry) updateDetailArt(detailEntry);
+      })
+      .catch(() => {});
+  }
+  function getFavoritesSet() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
+      return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      return new Set();
+    }
+  }
   const words = byId('words');
   const chapterButton = byId('play-chapter');
   const status = byId('audio-status');
@@ -51,6 +80,15 @@
   const storageKey = 'cijian-vocabulary-chapter';
   const playbackKey = 'cijian-vocabulary-detail-playback';
   const pageParameters = new URLSearchParams(window.location.search);
+  // A separate key for each visit keeps Back and Forward independent, even across two visits to the same URL.
+  const viewKey = history.state?.vocabularyViewKey || 'cijian-vocabulary-view:' + Date.now() + '-' + Math.random();
+  if (!history.state?.vocabularyViewKey) history.replaceState({ ...history.state, vocabularyViewKey: viewKey }, '');
+  let savedView;
+  try {
+    savedView = JSON.parse(sessionStorage.getItem(viewKey));
+  } catch {
+    // The chapter link also works without session storage.
+  }
   const playback = { auto: false, repeat: 1, rate: 1 };
   const noteKey = id => 'cijian-vocabulary-note:' + id;
   const sensesKey = id => 'cijian-vocabulary-senses:' + id;
@@ -72,24 +110,35 @@
   let playGeneration = 0;
   let detailEntry = null;
   let detailEntries = [];
-  let detailOrigin = null;
+  let detailOriginId = null;
   let detailScroll = null;
   let cancelDetailEditor = null;
+  let draftChanged = null;
   let activeChapter = dataset.chapters[0].id;
   let desktopDirectoryOpen = true;
   let mobileDirectoryOpen = pageParameters.get('view') === 'chapters';
 
+  const allEntries = [];
+  const chapterMeta = new Map();
+  for (const [index, entry] of dataset.chapters.entries()) {
+    chapterMeta.set(entry.id, {
+      code: String(index + 1).padStart(2, '0'),
+      name: entry.name || ('Chapter ' + (index + 1))
+    });
+  }
   for (const entry of dataset.words) {
     const entries = chapterWords.get(entry.chapter);
     if (!entries) continue;
-    entries.push({ ...entry, number: entries.length + 1 });
+    const item = { ...entry, number: entries.length + 1 };
+    entries.push(item);
+    allEntries.push(item);
   }
 
   byId('site-total').textContent = dataset.chapters.length + ' 章 · '
     + dataset.words.length.toLocaleString('zh-CN') + ' 词';
   byId('directory-total').textContent = dataset.chapters.length + ' 章';
 
-  const linkedChapter = pageParameters.get('chapter');
+  const linkedChapter = savedView?.chapter || pageParameters.get('chapter');
   if (chapterWords.has(linkedChapter)) {
     activeChapter = linkedChapter;
   } else {
@@ -99,6 +148,13 @@
     } catch {
       // Chapter selection still works when storage is unavailable.
     }
+  }
+
+  if (savedView?.chapter === activeChapter) {
+    search.value = savedView.search || '';
+    for (const field of Object.keys(hiddenFields)) hiddenFields[field] = savedView.hiddenFields?.[field] === true;
+    desktopDirectoryOpen = savedView.desktopDirectoryOpen ?? desktopDirectoryOpen;
+    mobileDirectoryOpen = savedView.mobileDirectoryOpen ?? mobileDirectoryOpen;
   }
 
   try {
@@ -119,9 +175,10 @@
   for (const [index, entry] of dataset.chapters.entries()) {
     const button = node('button', 'chapter-item');
     button.type = 'button';
-    const label = node('span', 'chapter-name', 'Chapter' + (index + 1));
-    label.lang = 'en';
-    button.append(label, node('span', 'chapter-word-count', chapterWords.get(entry.id).length + ' 词'));
+    const num = node('span', 'chapter-num', String(index + 1).padStart(2, '0'));
+    const label = node('span', 'chapter-name', entry.name || ('Chapter ' + (index + 1)));
+    button.dataset.chapterCode = 'Chapter ' + String(index + 1).padStart(2, '0');
+    button.append(num, label, node('span', 'chapter-word-count', String(chapterWords.get(entry.id).length)));
     button.addEventListener('click', () => selectChapter(entry.id));
     chapterItems.set(entry.id, button);
     directoryList.append(button);
@@ -236,6 +293,18 @@
 
   function getSenses(entry) {
     try {
+      const unifiedGroups = meaningsStore?.getGroups(entry);
+      if (Array.isArray(unifiedGroups) && unifiedGroups.length) {
+        return unifiedGroups.map(g => ({ pos: g.pos || '', meaning: g.text || '' })).filter(s => s.meaning);
+      }
+      const unifiedText = meaningsStore?.get(entry);
+      if (typeof unifiedText === 'string' && unifiedText.trim()) {
+        return [{ pos: entry.senses?.[0]?.pos || '', meaning: unifiedText.trim() }];
+      }
+    } catch {
+      // Fall back to local vocabulary edits or defaults.
+    }
+    try {
       const saved = JSON.parse(localStorage.getItem(sensesKey(entry.id)));
       if (Array.isArray(saved) && saved.every(sense => typeof sense?.pos === 'string' && typeof sense.meaning === 'string')) {
         return saved;
@@ -244,6 +313,22 @@
       // Use the book's definitions if saved edits cannot be read.
     }
     return dataset.edits?.[entry.id]?.senses ?? entry.senses ?? [];
+  }
+
+  function mayDiscardDraft() {
+    return !draftChanged?.() || window.confirm('放弃尚未保存的修改？');
+  }
+
+  function warnOnLeaving(event) {
+    if (draftChanged?.()) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }
+
+  function clearDraft() {
+    draftChanged = null;
+    window.removeEventListener('beforeunload', warnOnLeaving);
   }
 
   function editorForm(className, fields, saveValue, closeEditor, extraActions = []) {
@@ -262,7 +347,7 @@
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        closeEditor(false);
+        if (mayDiscardDraft()) closeEditor(false);
       } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         form.requestSubmit();
@@ -281,6 +366,10 @@
     });
     controls.append(...extraActions, save, cancel);
     form.append(...fields, error, controls);
+    const values = () => JSON.stringify(Array.from(form.querySelectorAll('input, textarea'), field => field.value));
+    const initialValues = values();
+    draftChanged = () => form.isConnected && values() !== initialValues;
+    window.addEventListener('beforeunload', warnOnLeaving);
     return form;
   }
 
@@ -313,21 +402,33 @@
     return line;
   }
 
+  function refreshEditedRow(entry, redraw) {
+    const selector = redraw === renderNote ? '.note' : '.sense-cell';
+    const row = rowAudio.get(entry.id)?.closest('tr');
+    const keyword = normalize(search.value);
+    if (keyword && Boolean(row) !== matchesSearch(entry, keyword)) {
+      render();
+      return rowAudio.get(entry.id)?.closest('tr')?.querySelector(selector);
+    }
+    const cell = row?.querySelector(selector);
+    if (cell) redraw(cell, entry);
+    return cell;
+  }
+
   function showCellEditor(title, entry, cell, redraw, makeForm) {
     if (detailDialog.contains(cell)) {
       if (cancelDetailEditor) return;
       const otherSection = Array.from(detailBody.children).find(section => !section.contains(cell));
+      const readingPosition = detailBody.scrollTop;
       const close = saved => {
+        clearDraft();
         cancelDetailEditor = null;
         detailBody.classList.remove('editing-detail');
         otherSection.hidden = false;
         redraw(cell, entry);
         cell.scrollTop = 0;
-        if (saved) {
-          const selector = redraw === renderNote ? '.note' : '.sense-cell';
-          const tableCell = rowAudio.get(entry.id)?.closest('tr').querySelector(selector);
-          if (tableCell) redraw(tableCell, entry);
-        }
+        detailBody.scrollTop = readingPosition;
+        if (saved) refreshEditedRow(entry, redraw);
         syncDetailControls();
         cell.querySelector('.cell-edit-trigger')?.focus({ preventScroll: true });
       };
@@ -337,6 +438,7 @@
       cell.replaceChildren(form);
       otherSection.hidden = true;
       detailBody.classList.add('editing-detail');
+      detailBody.scrollTop = 0;
       syncDetailControls();
       form.querySelector('input, textarea')?.focus({ preventScroll: true });
       return;
@@ -345,18 +447,27 @@
     heading.id = 'word-editor-title';
     const word = node('p', 'word-editor-term', wordLabel(entry));
     const form = makeForm(saved => {
+      clearDraft();
       editDialog.close();
-      if (saved) redraw(cell, entry);
-      cell.querySelector('.cell-edit-trigger')?.focus({ preventScroll: true });
+      const tableCell = saved ? refreshEditedRow(entry, redraw) : cell;
+      const editTrigger = tableCell?.querySelector('.cell-edit-trigger');
+      if (editTrigger) editTrigger.focus({ preventScroll: true });
+      else search.focus();
     });
     editDialog.replaceChildren(heading, word, form);
     editDialog.showModal();
   }
 
   function readNote(id) {
+    try {
+      const unified = notesStore?.get(id);
+      if (typeof unified === 'string' && unified.length) return unified;
+    } catch {}
     const backedUpNote = dataset.edits?.[id]?.note ?? '';
     try {
-      return localStorage.getItem(noteKey(id)) ?? backedUpNote;
+      const legacy = localStorage.getItem(noteKey(id));
+      if (legacy !== null) return legacy;
+      return backedUpNote;
     } catch {
       return backedUpNote;
     }
@@ -383,7 +494,9 @@
     input.setAttribute('aria-label', '笔记');
     showCellEditor('编辑笔记', entry, cell, renderNote, close =>
       editorForm('note-editor', [input], () => {
-        localStorage.setItem(noteKey(entry.id), input.value.trim() ? input.value : '');
+        const clean = input.value.trim() ? input.value : '';
+        localStorage.setItem(noteKey(entry.id), clean);
+        notesStore?.save(entry.id, clean).catch(() => {});
       }, close));
   }
 
@@ -403,7 +516,8 @@
 
   function renderSenses(cell, entry) {
     const senses = getSenses(entry);
-    const masked = cell.classList.contains('sense-cell') ? hiddenFields.meaning : hideDetailMeaning.checked;
+    const inDetail = cell.id === 'detail-senses';
+    const masked = inDetail ? hideDetailMeaning.checked : hiddenFields.meaning;
     const list = node('span', 'sense-groups');
     const groups = new Map();
     for (const { pos, meaning } of senses.length ? senses : [{}]) {
@@ -415,14 +529,20 @@
     const edit = masked ? null : pencil(entry, senses.length ? '编辑中文释义' : '添加中文释义', () => openSenseEditor(cell, entry), cell);
     for (const [groupIndex, [pos, meanings]] of [...groups].entries()) {
       const definition = node('span', 'meaning');
+      const items = inDetail ? node('span', 'detail-sense-items') : definition;
+      if (inDetail && pos) definition.append(node('span', 'detail-pos', pos));
       for (const [index, meaning] of meanings.entries()) {
         const item = node('span', 'sense-item');
-        if (pos) item.append(node('span', 'pos', pos));
+        if (index < meanings.length - 1 && !/[；;，,。.!?！？]$/.test(meaning.trim())) {
+          item.classList.add('sense-continues');
+        }
+        if (pos && !inDetail) item.append(node('span', 'pos', pos));
         const text = node('span', 'sense-text', meaning);
         const hasEdit = edit && groupIndex === 0 && index === meanings.length - 1;
         item.append(hasEdit ? textWithPencil(text, edit) : text);
-        definition.append(item);
+        items.append(item);
       }
+      if (inDetail) definition.append(items);
       list.append(definition);
     }
     if (masked) {
@@ -472,6 +592,19 @@
         const saved = draft.map(sense => ({ pos: sense.pos.trim(), meaning: sense.meaning.trim() }))
           .filter(sense => sense.meaning);
         localStorage.setItem(sensesKey(entry.id), JSON.stringify(saved));
+        if (meaningsStore) {
+          if (saved.length) {
+            const grouped = [];
+            for (const s of saved) {
+              const existing = grouped.find(g => g.pos === s.pos);
+              if (existing) existing.text += '；' + s.meaning;
+              else grouped.push({ pos: s.pos, text: s.meaning });
+            }
+            meaningsStore.saveGroups(entry, grouped).catch(() => {});
+          } else {
+            meaningsStore.reset(entry).catch(() => {});
+          }
+        }
       }, close, [add]));
   }
 
@@ -489,7 +622,7 @@
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-controls', 'word-detail');
     if (entry.ipa) button.title = entry.ipa;
-    button.addEventListener('click', () => openDetail(entry, button));
+    button.addEventListener('click', () => openDetail(entry));
     cell.replaceChildren(button);
   }
 
@@ -525,29 +658,63 @@
     }
   }
 
+  function updateDetailArt(entry) {
+    const art = byId('detail-art');
+    const img = byId('detail-image');
+    if (!art || !img) return;
+    const src = wordImages.get(entry.id);
+    if (src) {
+      img.src = src;
+      img.alt = entry.word + ' 插画';
+      art.hidden = false;
+    } else {
+      art.hidden = true;
+      img.removeAttribute('src');
+    }
+  }
+
   function renderDetail(entry) {
     detailEntry = entry;
     renderDetailHeading(entry);
+    const meta = chapterMeta.get(entry.chapter);
+    byId('detail-chapter').textContent = meta ? ('Chapter ' + meta.code + ' · ' + meta.name) : byId('current-chapter').textContent;
+    byId('detail-result-scope').hidden = !normalize(search.value);
     byId('detail-ipa').textContent = entry.ipa || '';
     byId('detail-ipa').hidden = !entry.ipa;
     byId('detail-audio-status').textContent = '';
+    const studyBtn = byId('detail-study-link');
+    if (studyBtn) {
+      const base = window.location.protocol === 'file:'
+        ? 'https://xiaolidawang-max.github.io/cijianwangzhanban/v30/?section=study#preview-word'
+        : './v30/?section=study#preview-word';
+      const url = new URL(base, window.location.href);
+      url.searchParams.set('word', entry.id);
+      studyBtn.href = url.href;
+    }
+    updateDetailArt(entry);
     renderSenses(byId('detail-senses'), entry);
     renderNote(byId('detail-note'), entry);
     syncDetailControls();
     setRowAudio(entry, current?.id === entry.id);
+    detailBody.scrollTop = 0;
     byId('detail-senses').scrollTop = 0;
     byId('detail-note').scrollTop = 0;
   }
 
-  function openDetail(entry, trigger) {
+  function openDetail(entry, restored) {
     stopAudio();
     detailEntries = [...visible];
-    detailOrigin = trigger;
-    detailScroll = { x: window.scrollX, y: window.scrollY };
+    detailOriginId = restored?.originId || entry.id;
+    detailScroll = restored?.pageScroll || { x: window.scrollX, y: window.scrollY };
+    if (restored) {
+      hideDetailWord.checked = restored.hideWord;
+      hideDetailMeaning.checked = restored.hideMeaning;
+    }
     renderDetail(entry);
     document.documentElement.classList.add('word-detail-open');
     detailDialog.showModal();
-    if (playback.auto) playDetailWord();
+    if (restored) detailBody.scrollTop = restored.top;
+    else if (playback.auto) playDetailWord();
   }
 
   function moveDetail(direction) {
@@ -561,6 +728,7 @@
   }
 
   function closeDetail() {
+    if (cancelDetailEditor && !mayDiscardDraft()) return;
     cancelDetailEditor?.();
     detailDialog.close();
   }
@@ -592,21 +760,70 @@
     return row;
   }
 
+  function matchesSearch(entry, keyword) {
+    return normalize(entry.word).includes(keyword)
+      || getSenses(entry).some(sense => normalize(sense.meaning || '').includes(keyword))
+      || normalize(readNote(entry.id)).includes(keyword);
+  }
+
+  function setSearchScope(nextScope) {
+    if (nextScope === searchScope) return;
+    searchScope = nextScope;
+    scopeChapterBtn?.setAttribute('aria-pressed', String(searchScope === 'chapter'));
+    scopeAllBtn?.setAttribute('aria-pressed', String(searchScope === 'all'));
+    scopeFavBtn?.setAttribute('aria-pressed', String(searchScope === 'favorites'));
+    search.placeholder = searchScope === 'all'
+      ? '搜索全书 3,623 词、释义或笔记'
+      : searchScope === 'favorites'
+        ? '在我的收藏中搜索'
+        : '搜索本章单词、释义或笔记';
+    render();
+    tableScroller.scrollTop = 0;
+  }
+
   function render() {
-    const entries = chapterWords.get(activeChapter);
     const keyword = normalize(search.value);
-    visible = keyword ? entries.filter(entry => normalize(entry.word).includes(keyword)
-      || getSenses(entry).some(sense => normalize(sense.meaning || '').includes(keyword))) : entries;
-    byId('current-chapter').textContent = chapterItems.get(activeChapter).querySelector('.chapter-name').textContent;
-    byId('chapter-status').textContent = (keyword ? '找到 ' : '') + visible.length + ' 词';
-    chapterButton.disabled = !entries.length;
+    const inAll = searchScope === 'all';
+    const inFav = searchScope === 'favorites';
+    const favSet = inFav ? getFavoritesSet() : null;
+    const source = inAll
+      ? allEntries
+      : inFav
+        ? allEntries.filter(entry => favSet.has(entry.id))
+        : chapterWords.get(activeChapter);
+    const matched = keyword ? source.filter(entry => matchesSearch(entry, keyword)) : source;
+    const capped = inAll && !keyword ? matched.slice(0, 200) : matched;
+    visible = capped;
+    const activeBtn = chapterItems.get(activeChapter);
+    byId('current-chapter').textContent = inAll
+      ? '全书词库'
+      : inFav
+        ? '我的收藏'
+        : (activeBtn.dataset.chapterCode ? activeBtn.dataset.chapterCode + ' · ' : '')
+          + activeBtn.querySelector('.chapter-name').textContent;
+    byId('chapter-status').textContent = inAll && !keyword
+      ? '显示前 200 / ' + matched.length.toLocaleString('zh-CN') + ' 词 · 输入关键词检索全书'
+      : (keyword ? '找到 ' : '') + matched.length.toLocaleString('zh-CN') + ' 词';
+    chapterButton.disabled = !visible.length;
     rowAudio.clear();
     const fragment = document.createDocumentFragment();
     if (visible.length) {
-      for (const entry of visible) fragment.append(renderRow(entry));
+      for (const entry of visible) {
+        const row = renderRow(entry);
+        if (inAll || inFav) {
+          const meta = chapterMeta.get(entry.chapter);
+          if (meta) {
+            const numCell = row.querySelector('.number');
+            if (numCell) numCell.textContent = meta.code;
+          }
+        }
+        fragment.append(row);
+      }
     } else {
       const row = node('tr');
-      const empty = node('td', 'empty', '本章没有匹配的单词');
+      const empty = node('td', 'empty', inFav
+        ? (keyword ? '收藏中没有匹配的单词' : '还没有收藏的单词，可在「逐词学习」中点星标收藏')
+        : inAll ? '全书没有匹配的单词' : '本章没有匹配的单词');
       empty.colSpan = 5;
       row.append(empty);
       fragment.append(row);
@@ -639,8 +856,33 @@
     else directoryToggle.focus({ preventScroll: true });
   }
 
+  function saveView() {
+    const view = {
+      chapter: activeChapter, search: search.value, hiddenFields, desktopDirectoryOpen, mobileDirectoryOpen,
+      top: tableScroller.scrollTop, left: tableScroller.scrollLeft
+    };
+    if (detailDialog.open && detailEntry) {
+      view.detail = {
+        id: detailEntry.id, originId: detailOriginId, pageScroll: detailScroll, top: detailBody.scrollTop,
+        hideWord: hideDetailWord.checked, hideMeaning: hideDetailMeaning.checked
+      };
+    }
+    try {
+      sessionStorage.setItem(viewKey, JSON.stringify(view));
+    } catch {
+      // Storage can be unavailable when opening the standalone file.
+    }
+  }
+
   function selectChapter(chapterId) {
+    if (searchScope !== 'chapter') {
+      searchScope = 'chapter';
+      scopeChapterBtn?.setAttribute('aria-pressed', 'true');
+      scopeAllBtn?.setAttribute('aria-pressed', 'false');
+      scopeFavBtn?.setAttribute('aria-pressed', 'false');
+    }
     if (chapterId === activeChapter) {
+      render();
       if (narrowScreen.matches) setDirectoryOpen(false);
       return;
     }
@@ -655,9 +897,16 @@
     stopAudio();
     search.value = '';
     tableScroller.scrollLeft = 0;
+    tableScroller.scrollTop = 0;
     render();
     if (narrowScreen.matches) setDirectoryOpen(false);
     window.scrollTo(0, 0);
+    const url = new URL(location.href);
+    if (url.protocol !== 'file:') {
+      url.searchParams.set('chapter', activeChapter);
+      url.searchParams.delete('view');
+    }
+    history.replaceState(history.state, '', url);
   }
 
   directoryToggle.addEventListener('click', () => setDirectoryOpen(directory.hidden));
@@ -667,7 +916,26 @@
   });
   narrowScreen.addEventListener('change', syncDirectory);
   syncDirectory();
-  search.addEventListener('input', render);
+  search.addEventListener('input', () => {
+    render();
+    tableScroller.scrollTop = 0;
+  });
+  scopeChapterBtn?.addEventListener('click', () => setSearchScope('chapter'));
+  scopeAllBtn?.addEventListener('click', () => {
+    setSearchScope('all');
+    search.focus();
+  });
+  scopeFavBtn?.addEventListener('click', () => setSearchScope('favorites'));
+  document.addEventListener('keydown', event => {
+    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !detailDialog.open && !editDialog.open) {
+      const tag = event.target?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+        event.preventDefault();
+        search.focus();
+        search.select();
+      }
+    }
+  });
   document.addEventListener('click', event => {
     if (event.pointerType !== 'touch' && !hoverless.matches) return;
     const row = event.composedPath().find(target => target instanceof HTMLTableRowElement && target.parentElement === words) ?? null;
@@ -675,6 +943,10 @@
     if (row === revealed) return;
     revealed?.classList.remove('pencils-revealed');
     row?.classList.add('pencils-revealed');
+  });
+  editDialog.addEventListener('cancel', event => {
+    if (!mayDiscardDraft()) event.preventDefault();
+    else clearDraft();
   });
   editDialog.addEventListener('close', () => {
     if (!editDialog.open) editDialog.replaceChildren();
@@ -725,15 +997,7 @@
     if (!detailActions.contains(event.target)) setDetailMenu(null);
     detailBackdropPressed = false;
   });
-  detailDialog.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
-      || event.shiftKey || cancelDetailEditor || detailActions.contains(event.target)) return;
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault();
-      moveDetail(event.key === 'ArrowLeft' ? -1 : 1);
-    }
-  });
-  detailDialog.addEventListener('cancel', event => {
+  function dismissDetailLayer(event) {
     const openMenu = detailActionButtons.find(button => button.getAttribute('aria-expanded') === 'true');
     if (openMenu) {
       event.preventDefault();
@@ -741,9 +1005,22 @@
       openMenu.focus();
     } else if (cancelDetailEditor) {
       event.preventDefault();
-      cancelDetailEditor();
+      if (mayDiscardDraft()) cancelDetailEditor();
+    }
+  }
+  detailDialog.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
+      dismissDetailLayer(event);
+      return;
+    }
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
+      || event.shiftKey || cancelDetailEditor || detailActions.contains(event.target)) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      moveDetail(event.key === 'ArrowLeft' ? -1 : 1);
     }
   });
+  detailDialog.addEventListener('cancel', dismissDetailLayer);
   detailDialog.addEventListener('close', () => {
     setDetailMenu(null);
     stopAudio();
@@ -751,19 +1028,27 @@
     detailEntry = null;
     detailEntries = [];
     document.documentElement.classList.remove('word-detail-open');
-    detailOrigin?.focus({ preventScroll: true });
-    if (detailScroll) window.scrollTo(detailScroll.x, detailScroll.y);
-    detailOrigin = null;
+    const origin = rowAudio.get(detailOriginId)?.closest('tr')?.querySelector('.word-text');
+    if (origin) {
+      origin.focus({ preventScroll: true });
+      if (detailScroll) window.scrollTo(detailScroll.x, detailScroll.y);
+    } else search.focus();
+    detailOriginId = null;
     detailScroll = null;
   });
   for (const { field, label, button, selector, redraw } of columnToggles) {
-    button.addEventListener('click', () => {
-      const hidden = hiddenFields[field] = !hiddenFields[field];
+    function showColumnState() {
+      const hidden = hiddenFields[field];
       const action = hidden ? '显示全部' : '隐藏';
       button.setAttribute('aria-pressed', String(hidden));
       button.setAttribute('aria-label', action + label);
       button.title = action + label;
       button.querySelector('use').setAttribute('href', hidden ? '#icon-eye-off' : '#icon-eye');
+    }
+    showColumnState();
+    button.addEventListener('click', () => {
+      hiddenFields[field] = !hiddenFields[field];
+      showColumnState();
       for (const entry of visible) {
         const row = rowAudio.get(entry.id).closest('tr');
         redraw(row.querySelector(selector), entry);
@@ -774,4 +1059,13 @@
   }
   setChapterPlaying(false);
   render();
+  if (savedView?.chapter === activeChapter) {
+    tableScroller.scrollTo(savedView.left || 0, savedView.top || 0);
+    const entry = savedView.detail && visible.find(item => item.id === savedView.detail.id);
+    if (entry) openDetail(entry, savedView.detail);
+  }
+  window.addEventListener('pagehide', () => {
+    saveView();
+    stopAudio();
+  });
 })();

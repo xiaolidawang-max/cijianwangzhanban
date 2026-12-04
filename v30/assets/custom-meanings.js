@@ -63,7 +63,7 @@
           close();
         } catch (error) { setMessage(error.message || '未能保存修改，请重试。'); setBusy(false); }
       }
-      return h(Dialog, { title: '编辑中文 · ' + word.word, close: cancel, className: 'cm-editor', children: hs('div', { className: 'cm-body', children: [
+      return h(Dialog, { title: '编辑中文 · ' + word.word, close: cancel, dirty, className: 'cm-editor', children: hs('div', { className: 'cm-body', children: [
         h('p', { className: 'cm-help', children: '修改会保存在这台设备，下次打开继续使用。' }),
         hs('details', { className: 'cm-default', children: [h('summary', { children: '查看默认词义' }), ...original.map((group, index) => hs('p', { children: [h('em', { children: group.pos }), ' ', group.glosses.join('；')] }, index))] }),
         h('p', { className: 'cm-help', children: '每行一组词义，多个意思用“；”分隔。' }),
@@ -79,13 +79,25 @@
         h(TransferPanel, { disabled: dirty || busy, onApplied: () => { const fresh = draftOf(store().get(word.id)?.groups || original); setGroups(fresh); initial.current = JSON.stringify(fresh); setReset(false); setAskClose(false); } })
       ] }) });
     }
-    function TransferPanel({ disabled = false, onApplied } = {}) {
+    function TransferPanel({ disabled = false, onApplied, revealFeedback = false } = {}) {
       const input = useRef(null);
+      const importButton = useRef(null);
+      const previewPanel = useRef(null);
+      const status = useRef(null);
       const [text, setText] = useState('');
       const [preview, setPreview] = useState(null);
       const [overwrite, setOverwrite] = useState(false);
       const [busy, setBusy] = useState(false);
       const [message, setMessage] = useState('');
+      useEffect(() => {
+        if (!revealFeedback) return;
+        if (message) {
+          status.current?.scrollIntoView({ block: 'nearest' });
+        } else if (preview) {
+          previewPanel.current?.focus({ preventScroll: true });
+          previewPanel.current?.scrollIntoView({ block: 'nearest' });
+        }
+      }, [revealFeedback, preview, message]);
       async function choose(file) {
         setPreview(null); setText(''); setMessage(''); setOverwrite(false);
         if (!file) return;
@@ -119,9 +131,21 @@
       return hs('details', { className: 'st-backup cm-transfer', children: [h('summary', { children: '自定义中文词义' }), hs('div', { className: 'st-backup-body', children: [
         h('p', { children: '可以导入审校表的已确认修改，也可以导出备份、转移到其他设备。' }),
         disabled && h('p', { className: 'cm-help', children: '先保存当前编辑，再导入或导出记录。' }),
-        hs('div', { className: 'cm-actions', children: [h('button', { type: 'button', disabled: busy || disabled, onClick: exportFile, children: '导出词义修改' }), h('button', { type: 'button', disabled: busy || disabled, onClick: () => input.current?.click(), children: '导入词义 / 审校记录' }), h('input', { ref: input, type: 'file', accept: '.json,application/json', hidden: true, onChange: event => choose(event.target.files?.[0]) })] }),
-        preview && hs('div', { className: 'cm-confirm', children: [h('p', { children: '可导入 ' + preview.confirmedChineseChanges + ' 条中文修改；跳过 ' + preview.skippedUnconfirmed + ' 条未确认记录。' }), h('p', { children: preview.conflicts ? '其中 ' + preview.conflicts + ' 条与本机已有修改不同。默认保留本机修改。' : '没有与本机修改冲突的条目。' }), preview.conflicts > 0 && hs('label', { className: 'cm-overwrite', children: [h('input', { type: 'checkbox', disabled: busy || disabled, checked: overwrite, onChange: event => setOverwrite(event.target.checked) }), '使用导入文件替换冲突的词义'] }), hs('div', { className: 'cm-actions', children: [h('button', { className: 'cm-primary', disabled: busy || disabled, onClick: importFile, children: busy ? '正在导入…' : '确认导入' }), h('button', { disabled: busy, onClick: () => { setPreview(null); setText(''); }, children: '取消' })] })] }),
-        message && h('p', { className: 'cm-message', role: 'status', children: message })
+        hs('div', { className: 'cm-actions', children: [
+          h('button', { type: 'button', disabled: busy || disabled, onClick: exportFile, children: '导出词义修改' }),
+          h('button', { ref: importButton, type: 'button', disabled: busy || disabled, onClick: () => input.current?.click(), children: '导入词义 / 审校记录' }),
+          h('input', { ref: input, type: 'file', accept: '.json,application/json', hidden: true, onChange: event => choose(event.target.files?.[0]) })
+        ] }),
+        preview && hs('div', { className: 'cm-confirm', ref: previewPanel, tabIndex: -1, role: 'group', 'aria-label': '词义导入预览', children: [
+          h('p', { children: '可导入 ' + preview.confirmedChineseChanges + ' 条中文修改；跳过 ' + preview.skippedUnconfirmed + ' 条未确认记录。' }),
+          h('p', { children: preview.conflicts ? '其中 ' + preview.conflicts + ' 条与本机已有修改不同。默认保留本机修改。' : '没有与本机修改冲突的条目。' }),
+          preview.conflicts > 0 && hs('label', { className: 'cm-overwrite', children: [h('input', { type: 'checkbox', disabled: busy || disabled, checked: overwrite, onChange: event => setOverwrite(event.target.checked) }), '使用导入文件替换冲突的词义'] }),
+          hs('div', { className: 'cm-actions', children: [
+            h('button', { className: 'cm-primary', disabled: busy || disabled, onClick: importFile, children: busy ? '正在导入…' : '确认导入' }),
+            h('button', { disabled: busy, onClick: () => { setPreview(null); setText(''); importButton.current?.focus(); }, children: '取消' })
+          ] })
+        ] }),
+        message && h('p', { ref: status, className: 'cm-message', role: 'status', children: message })
       ] })] });
     }
     return { useRevision, Editor, TransferPanel };
