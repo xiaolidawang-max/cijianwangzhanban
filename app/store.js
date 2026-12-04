@@ -380,7 +380,8 @@
 
   // ================= audio engine =================
   const audio = new Audio();
-  let playToken = 0, pendingDone = null, isPlaying = false;
+  audio.preload = 'auto';
+  let playToken = 0, pendingDone = null, isPlaying = false, lastAudioError = '';
   const playListeners = new Set();
   const zhAudio = () => (zhAudio.inst ||= window.CijianChineseAudio?.create({ endpoint: '' }));
 
@@ -413,12 +414,30 @@
       if (!url || token !== playToken) return resolve(false);
       const done = ok => { if (pendingDone === done) pendingDone = null; audio.onended = audio.onerror = null; resolve(ok); };
       pendingDone = done;
-      audio.onended = () => done(true);
-      audio.onerror = () => done(false);
+      audio.onended = () => { lastAudioError = ''; done(true); };
+      audio.onerror = () => { lastAudioError = 'MEDIA_ERROR'; done(false); };
+      audio.muted = false;
+      audio.volume = 1;
       audio.src = url;
       audio.playbackRate = opts.rate || 1;
-      audio.play().catch(() => done(false));
+      audio.play().catch(err => {
+        lastAudioError = err?.name || 'PLAY_FAILED';
+        done(false);
+      });
     });
+  }
+  async function playEnglishSegment(w, token) {
+    const candidates = [...new Set([
+      zhAudio()?.englishUrl(w),
+      mediaUrl(w.audioUrl),
+      w?.id ? '../audio/' + encodeURIComponent(w.id) + '.mp3' : ''
+    ].filter(Boolean))];
+    for (const url of candidates) {
+      if (token !== playToken) return false;
+      if (await playUrl(url, token)) return true;
+      if (lastAudioError === 'NotAllowedError') return false;
+    }
+    return false;
   }
   function speakZhFallback(text, token) {
     return new Promise(resolve => {
@@ -444,35 +463,35 @@
   async function playZhSegment(w, zhP, token) {
     const zhUrl = await zhP;
     if (token !== playToken) return false;
-    if (zhUrl) return await playUrl(zhUrl, token);
+    if (zhUrl && await playUrl(zhUrl, token)) return true;
+    if (token !== playToken || lastAudioError === 'NotAllowedError') return false;
     // Smooth browser zh-CN TTS fallback for brand-new custom meanings not in bundled clips
     await speakZhFallback(spokenMeaning(w), token);
     return token === playToken;
   }
   async function playWord(w, withZh = opts.zh) {
     stopAudio();
+    lastAudioError = '';
     const token = playToken;
     emitPlayState(true);
-    const english = zhAudio()?.englishUrl(w) || mediaUrl(w.audioUrl);
     const zhP = withZh ? zhAudio()?.prepare(w, spokenMeaning(w)).catch(() => null) : null;
     let ok = false;
     try {
       if (opts.zhFirst && zhP) {
-        if (!(await playZhSegment(w, zhP, token))) return false;
+        const zhOk = await playZhSegment(w, zhP, token);
         if (token !== playToken) return false;
-        if (english) {
-          if (!(await pauseAudio(200, token))) return false;
-          if (!(await playUrl(english, token))) return false;
-        }
-        ok = token === playToken;
+        if (zhOk && !(await pauseAudio(200, token))) return false;
+        const enOk = await playEnglishSegment(w, token);
+        ok = token === playToken && (zhOk || enOk);
       } else {
-        if (english && !(await playUrl(english, token))) return false;
+        const enOk = await playEnglishSegment(w, token);
         if (token !== playToken) return false;
-        if (zhP) {
-          if (!(await pauseAudio(200, token))) return false;
-          if (!(await playZhSegment(w, zhP, token))) return false;
+        let zhOk = false;
+        if (zhP && lastAudioError !== 'NotAllowedError') {
+          if (enOk && !(await pauseAudio(200, token))) return false;
+          zhOk = await playZhSegment(w, zhP, token);
         }
-        ok = token === playToken;
+        ok = token === playToken && (enOk || zhOk);
       }
     } finally {
       if (token === playToken) emitPlayState(false);
@@ -770,110 +789,122 @@
     try {
       const ctx = ensureSfx();
       if (!ctx) return;
-      const style = styleOverride || opts.sfxStyle || 'topre';
-      const t = ctx.currentTime + 0.001;
-      const uiBuf = sfxManifest?.ui?.file ? sfxBufCache.get(sfxManifest.ui.file) : null;
-      const uiSp = sfxManifest?.ui?.sprites;
-      const pack = sfxManifest?.packs?.[style];
-      const packBuf = pack?.file ? sfxBufCache.get(pack.file) : null;
-      if (pack?.file && !packBuf) decodeSprite(pack.file);
-      if (sfxManifest?.ui?.file && !uiBuf) decodeSprite(sfxManifest.ui.file);
+      const fire = () => {
+        const style = styleOverride || opts.sfxStyle || 'topre';
+        const t = ctx.currentTime + 0.001;
+        const uiBuf = sfxManifest?.ui?.file ? sfxBufCache.get(sfxManifest.ui.file) : null;
+        const uiSp = sfxManifest?.ui?.sprites;
+        const pack = sfxManifest?.packs?.[style];
+        const packBuf = pack?.file ? sfxBufCache.get(pack.file) : null;
+        if (pack?.file && !packBuf) decodeSprite(pack.file);
+        if (sfxManifest?.ui?.file && !uiBuf) decodeSprite(sfxManifest.ui.file);
 
-      switch (kind) {
-        case 'tap':
-          if (style !== 'minimal' && uiBuf && uiSp?.woodDown) {
-            playSprite(ctx, uiBuf, uiSp.woodDown, t, 0.30, 0.98 + Math.random() * 0.05);
-          } else {
-            sfxNoise(ctx, t, 0.011, 2400, 1.9, 0.085);
-            sfxTone(ctx, t, 0.022, 290, 145, 0.095, 'sine');
+        switch (kind) {
+          case 'tap':
+            if (style !== 'minimal' && uiBuf && uiSp?.woodDown) {
+              playSprite(ctx, uiBuf, uiSp.woodDown, t, 0.42, 0.98 + Math.random() * 0.05);
+            } else {
+              sfxNoise(ctx, t, 0.011, 2400, 1.9, 0.11);
+              sfxTone(ctx, t, 0.022, 290, 145, 0.12, 'sine');
+            }
+            break;
+          case 'toggleOn':
+            if (style !== 'minimal' && uiBuf && uiSp?.woodDown) {
+              playSprite(ctx, uiBuf, uiSp.woodDown, t, 0.38, 1.14);
+            } else {
+              sfxNoise(ctx, t, 0.009, 2600, 2.0, 0.09);
+              sfxTone(ctx, t, 0.036, 350, 540, 0.11, 'sine');
+            }
+            break;
+          case 'toggleOff':
+            if (style !== 'minimal' && uiBuf && uiSp?.woodUp) {
+              playSprite(ctx, uiBuf, uiSp.woodUp, t, 0.36, 0.92);
+            } else {
+              sfxNoise(ctx, t, 0.009, 1850, 1.6, 0.08);
+              sfxTone(ctx, t, 0.036, 470, 290, 0.105, 'sine');
+            }
+            break;
+          case 'flip':
+            if (style !== 'minimal' && uiBuf && uiSp?.woodUp) {
+              playSprite(ctx, uiBuf, uiSp.woodUp, t, 0.34, 1.03);
+              sfxNoise(ctx, t, 0.022, 1600, 1.1, 0.045);
+            } else {
+              sfxNoise(ctx, t, 0.024, 1550, 1.1, 0.07);
+              sfxTone(ctx, t, 0.028, 220, 138, 0.105, 'triangle', 920);
+            }
+            break;
+          case 'key': {
+            const nowMs = performance.now();
+            if (!force && nowMs - lastKeyAt < 22) return;
+            lastKeyAt = nowMs;
+            if (style === 'pentatonic') {
+              playPentaStep(ctx, t, 0.17);
+            } else if (packBuf && pack) {
+              const sl = pickRealKeySlice(pack);
+              const rate = 0.985 + Math.random() * 0.03;
+              playSprite(ctx, packBuf, sl, t, style === 'cherry' ? 0.64 : 0.72, rate);
+            } else {
+              const j = 0.96 + Math.random() * 0.08;
+              sfxNoise(ctx, t, 0.008, 3200 * j, 1.8, 0.15);
+              sfxTone(ctx, t, 0.028, 175 * j, 74 * j, 0.19, 'triangle', 760);
+            }
+            break;
           }
-          break;
-        case 'toggleOn':
-          if (style !== 'minimal' && uiBuf && uiSp?.woodDown) {
-            playSprite(ctx, uiBuf, uiSp.woodDown, t, 0.28, 1.14);
-          } else {
-            sfxNoise(ctx, t, 0.009, 2600, 2.0, 0.07);
-            sfxTone(ctx, t, 0.036, 350, 540, 0.09, 'sine');
-          }
-          break;
-        case 'toggleOff':
-          if (style !== 'minimal' && uiBuf && uiSp?.woodUp) {
-            playSprite(ctx, uiBuf, uiSp.woodUp, t, 0.26, 0.92);
-          } else {
-            sfxNoise(ctx, t, 0.009, 1850, 1.6, 0.06);
-            sfxTone(ctx, t, 0.036, 470, 290, 0.085, 'sine');
-          }
-          break;
-        case 'flip':
-          if (style !== 'minimal' && uiBuf && uiSp?.woodUp) {
-            playSprite(ctx, uiBuf, uiSp.woodUp, t, 0.24, 1.03);
-            sfxNoise(ctx, t, 0.022, 1600, 1.1, 0.035);
-          } else {
-            sfxNoise(ctx, t, 0.024, 1550, 1.1, 0.055);
-            sfxTone(ctx, t, 0.028, 220, 138, 0.085, 'triangle', 920);
-          }
-          break;
-        case 'key': {
-          const nowMs = performance.now();
-          if (!force && nowMs - lastKeyAt < 22) return;
-          lastKeyAt = nowMs;
-          if (style === 'pentatonic') {
-            playPentaStep(ctx, t, 0.14);
-          } else if (packBuf && pack) {
-            const sl = pickRealKeySlice(pack);
-            const rate = 0.985 + Math.random() * 0.03;
-            playSprite(ctx, packBuf, sl, t, style === 'cherry' ? 0.54 : 0.62, rate);
-          } else {
-            const j = 0.96 + Math.random() * 0.08;
-            sfxNoise(ctx, t, 0.008, 3200 * j, 1.8, 0.13);
-            sfxTone(ctx, t, 0.028, 175 * j, 74 * j, 0.17, 'triangle', 760);
-          }
-          break;
+          case 'back':
+            if (style === 'pentatonic') {
+              sfxTone(ctx, t, 0.09, 329.63, 261.63, 0.10, 'sine');
+            } else if (packBuf && pack?.back) {
+              playSprite(ctx, packBuf, pack.back, t, style === 'cherry' ? 0.58 : 0.66, 0.97);
+            } else {
+              sfxNoise(ctx, t, 0.009, 1900, 1.5, 0.10);
+              sfxTone(ctx, t, 0.026, 145, 82, 0.13, 'sine');
+            }
+            break;
+          case 'again':
+            sfxTone(ctx, t, 0.095, 246.94, 196.0, 0.13, 'triangle', 820);
+            break;
+          case 'vague':
+            sfxTone(ctx, t, 0.115, 392.0, 392.0, 0.12, 'sine');
+            sfxTone(ctx, t, 0.075, 784.0, 784.0, 0.032, 'sine');
+            break;
+          case 'good':
+            sfxTone(ctx, t, 0.15, 523.25, 523.25, 0.13, 'sine');
+            sfxTone(ctx, t + 0.055, 0.19, 659.25, 659.25, 0.13, 'sine');
+            sfxTone(ctx, t + 0.055, 0.12, 1318.5, 1318.5, 0.028, 'sine');
+            break;
+          case 'error':
+            sfxTone(ctx, t, 0.055, 155, 110, 0.16, 'triangle', 420);
+            sfxTone(ctx, t + 0.06, 0.075, 130, 88, 0.15, 'triangle', 380);
+            break;
+          case 'star':
+            if (style !== 'minimal' && uiBuf && uiSp?.ping) {
+              playSprite(ctx, uiBuf, uiSp.ping, t, 0.30, 1.08);
+            }
+            sfxTone(ctx, t, 0.095, 659.25, 659.25, 0.10, 'sine');
+            sfxTone(ctx, t + 0.045, 0.14, 987.77, 987.77, 0.10, 'sine');
+            break;
+          case 'unstar':
+            sfxTone(ctx, t, 0.065, 523.25, 392.0, 0.09, 'sine');
+            break;
+          case 'celebrate':
+            [523.25, 659.25, 783.99, 1174.66].forEach((f, idx) => {
+              sfxTone(ctx, t + idx * 0.06, 0.34, f, f, idx === 3 ? 0.10 : 0.115, 'sine');
+            });
+            break;
         }
-        case 'back':
-          if (style === 'pentatonic') {
-            sfxTone(ctx, t, 0.09, 329.63, 261.63, 0.085, 'sine');
-          } else if (packBuf && pack?.back) {
-            playSprite(ctx, packBuf, pack.back, t, style === 'cherry' ? 0.50 : 0.58, 0.97);
-          } else {
-            sfxNoise(ctx, t, 0.009, 1900, 1.5, 0.08);
-            sfxTone(ctx, t, 0.026, 145, 82, 0.11, 'sine');
-          }
-          break;
-        case 'again':
-          sfxTone(ctx, t, 0.095, 246.94, 196.0, 0.11, 'triangle', 820);
-          break;
-        case 'vague':
-          sfxTone(ctx, t, 0.115, 392.0, 392.0, 0.10, 'sine');
-          sfxTone(ctx, t, 0.075, 784.0, 784.0, 0.026, 'sine');
-          break;
-        case 'good':
-          sfxTone(ctx, t, 0.15, 523.25, 523.25, 0.11, 'sine');
-          sfxTone(ctx, t + 0.055, 0.19, 659.25, 659.25, 0.11, 'sine');
-          sfxTone(ctx, t + 0.055, 0.12, 1318.5, 1318.5, 0.022, 'sine');
-          break;
-        case 'error':
-          sfxTone(ctx, t, 0.055, 155, 110, 0.14, 'triangle', 420);
-          sfxTone(ctx, t + 0.06, 0.075, 130, 88, 0.13, 'triangle', 380);
-          break;
-        case 'star':
-          if (style !== 'minimal' && uiBuf && uiSp?.ping) {
-            playSprite(ctx, uiBuf, uiSp.ping, t, 0.22, 1.08);
-          }
-          sfxTone(ctx, t, 0.095, 659.25, 659.25, 0.08, 'sine');
-          sfxTone(ctx, t + 0.045, 0.14, 987.77, 987.77, 0.08, 'sine');
-          break;
-        case 'unstar':
-          sfxTone(ctx, t, 0.065, 523.25, 392.0, 0.07, 'sine');
-          break;
-        case 'celebrate':
-          [523.25, 659.25, 783.99, 1174.66].forEach((f, idx) => {
-            sfxTone(ctx, t + idx * 0.06, 0.34, f, f, idx === 3 ? 0.08 : 0.095, 'sine');
-          });
-          break;
+      };
+      if (ctx.state === 'suspended') {
+        ctx.resume().then(fire).catch(() => {});
+      } else {
+        fire();
       }
     } catch (_) {}
   }
+
+  // Warm & unlock Web Audio on first pointer/key interaction so even the very first click uses decoded real samples
+  const unlockSfxOnce = () => { try { ensureSfx(); } catch (_) {} };
+  window.addEventListener('pointerdown', unlockSfxOnce, { once: true, passive: true, capture: true });
+  window.addEventListener('keydown', unlockSfxOnce, { once: true, passive: true, capture: true });
 
   async function previewSfx(style = opts.sfxStyle) {
     try {
@@ -908,7 +939,7 @@
     favSet, toggleFav, progress, markSeen, seenCount,
     masteryMap, srsMap, rateWord, nextIntervalLabel, dueWords, hardWords, masteredCountIn, masteryStats,
     bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
-    audio, zhAudio, stopAudio, playWord, onPlayState, sfx, previewSfx, preloadSfx,
+    audio, zhAudio, stopAudio, playWord, onPlayState, get lastAudioError() { return lastAudioError; }, sfx, previewSfx, preloadSfx,
     exportAllBackup, parseBackupFile, applyBackupData, importAllBackup, exportNotesMarkdown, exportAnkiCsv
   });
 })();

@@ -358,7 +358,6 @@
     if (!img) return;
     lbWord = w;
     const col = S.collocationsOf(w)[0];
-    const extras = S.extraSenses(w);
     lightboxDlg.replaceChildren(
       h('div', { class: 'lb-wrap' },
         h('img', { src: img, alt: w.word + ' 高清配图' }),
@@ -370,7 +369,6 @@
               w.ipa ? h('span', { class: 'ipa', lang: 'en' }, w.ipa) : null,
               h('button', { type: 'button', class: 'lb-spk', 'data-sfx': 'none', 'aria-label': '试听发音（Space）', title: '试听发音（Space）', onclick: () => S.playWord(w, false) }, icon('speaker', 'xs'))),
             h('p', null, S.plainMeaning(w)),
-            extras.length ? h('p', { class: 'lb-extras' }, extras.map(g => (g.pos ? g.pos + ' ' : '') + g.text).join('　')) : null,
             S.definitionEn(w) ? h('p', { class: 'def', lang: 'en' }, S.definitionEn(w)) : null),
           h('div', { class: 'lb-cap-side' },
             col ? [h('b', { class: 'lb-cap-col', lang: 'en' }, col.en), col.zh ? h('p', { class: 'lb-cap-colzh' }, col.zh) : null] : null,
@@ -629,7 +627,6 @@
       if (w) anchorWordId = w.id;
       const img = w ? S.mediaUrl(w.imageUrl) : '';
       const col = w ? S.collocationsOf(w)[0] : null;
-      const extras = w ? S.extraSenses(w) : [];
       const mState = w ? (S.masteryMap()[w.id] || '') : '';
       const isFav = w ? S.favSet().has(w.id) : false;
       const scopeText = specialDeck === 'hard' ? '生词本' : specialDeck === 'fav' ? '我的收藏' : selectedChs.size === 1 ? S.chapterName.get([...selectedChs][0]) : '已选 ' + selectedChs.size + ' 章';
@@ -682,7 +679,6 @@
             h('h2', { class: 'th-word', lang: 'en' }, w.word),
             h('p', { class: 'th-ipa', lang: 'en' }, w.ipa || ''),
             h('p', { class: 'th-meaning' }, S.plainMeaning(w)),
-            extras.length ? h('p', { class: 'th-extras' }, extras.map((g, k) => [k ? '　' : '', g.pos ? h('span', { class: 'pos' }, g.pos) : null, g.text])) : null,
             col ? h('div', { class: 'th-colloc' }, h('b', { lang: 'en' }, blurW ? blankWord(col.en, w.word) : col.en), col.zh ? h('span', null, col.zh) : null) : null))
           : h('div', { style: 'display:grid;place-items:center;gap:.8rem;color:rgba(244,243,239,.72);z-index:2;text-align:center' },
               h('div', null, '当前范围没有可连播的单词'),
@@ -1017,7 +1013,9 @@
       setListening(true);
       const ok = await S.playWord(current());
       if (!auto) setListening(false);
-      if (!ok && !auto && !listening && S.audio.error) toast('录音暂时无法播放');
+      if (!ok && !auto && !listening && S.lastAudioError) {
+        toast(S.lastAudioError === 'NotAllowedError' ? '音频被浏览器策略拦截，请用 Chrome / Edge 打开或点击重试' : '录音暂时无法播放');
+      }
     }
     async function runAuto() {
       if (!current()) return;
@@ -1288,7 +1286,6 @@
       const w = current(), note = S.noteOf(w).trim(), mState = S.masteryMap()[w.id] || '';
       const img = S.mediaUrl(w.imageUrl);
       const collocs = S.collocationsOf(w);
-      const extras = S.extraSenses(w);
       const maskEn = mode === 'typing' || (mode === 'card' && S.opts.hideWord);
 
       // Right Pure Museum-Framed 1:1 Gallery Plate
@@ -1368,30 +1365,24 @@
       const def = S.definitionEn(w);
       const stateLabel = mState === 'again' ? '不认识' : mState === 'vague' ? '模糊' : mState === 'good' ? '已掌握' : '';
       const plateJumpBtn = h('button', { type: 'button', class: 'plate num', title: '点击输入序号跳转', onclick: () => inlineJump(plateJumpBtn, index + 1, total, n => go(n - 1)) }, 'No. ' + pad3(index + 1) + ' / ' + total);
-      const copyMain = h('div', { class: 'copy-main' },
+      let copyMain;
+      const exampleJumpBtn = w.exampleEn ? h('button', { type: 'button', class: 'plate', title: '滚动查看双语例句', onclick: () => copyMain?.scrollTo({ top: copyMain.scrollHeight, behavior: 'smooth' }) }, '例句 ↓') : null;
+      copyMain = h('div', { class: 'copy-main' },
         h('div', { class: 'entry-meta' },
           plateJumpBtn,
           deck ? h('span', { class: 'plate' }, S.chapterName.get(w.chapter)) : null,
           stateLabel ? h('span', { class: 'plate st-' + mState }, stateLabel) : null,
+          exampleJumpBtn,
           mode === 'card' ? h('button', { type: 'button', class: 'copy-mini', 'data-sfx': 'none', 'aria-label': '复制单词', title: '复制单词', onclick: () => copyText(w.word, '已复制') }, icon('copy', 'xs')) : null),
         headBlock,
         h('div', { class: 'pron' }, w.ipa ? h('span', { class: 'ipa', lang: 'en' }, w.ipa) : null, speakerButton(w, '只听英文发音')),
         h('div', { class: 'meaning-row' }, meaningNode(w), editMeaningBtn),
-        extras.length ? h('p', { class: 'extra-senses' }, extras.map((g, k) => [k ? '　' : '', g.pos ? h('span', { class: 'pos' }, g.pos) : null, g.text])) : null,
         def ? h('p', { class: 'def', lang: 'en' }, maskEn ? blankWord(def, w.word) : def) : null,
         collocEl,
         w.exampleEn ? [h('hr', { class: 'rule' }), h('p', { class: 'label' }, '例句'),
           h('blockquote', { class: 'example' }, h('p', { class: 'en', lang: 'en' }, maskEn ? blankWord(w.exampleEn, w.word) : w.exampleEn), w.exampleZh ? h('p', { class: 'zh' }, w.exampleZh) : null)] : null);
 
-      const scrollCueBtn = h('button', { type: 'button', class: 'scroll-cue', title: '向下滚动查看更多内容',
-        onclick: () => copyMain.scrollBy({ top: 180, behavior: 'smooth' }) }, icon('down', 'xs'), w.exampleEn ? '下方有例句' : '向下查看更多');
-      const copyScrollWrap = h('div', { class: 'copy-scroll-wrap' }, copyMain, scrollCueBtn);
-      const syncScrollCue = () => {
-        const more = copyMain.scrollHeight - copyMain.scrollTop - copyMain.clientHeight > 8;
-        copyScrollWrap.classList.toggle('has-more', more);
-      };
-      copyMain.addEventListener('scroll', syncScrollCue, { passive: true });
-      const copy = h('div', { class: 'copy' }, copyScrollWrap, noteEl);
+      const copy = h('div', { class: 'copy' }, copyMain, noteEl);
 
       // Single Unified Card Footer (Audio Left + Tactile Keyboard-Badged SRS Right)
       playBtn = h('button', { type: 'button', class: 'btn primary play', 'data-sfx': 'none', onclick: e => { e.currentTarget.blur(); listen(); } }, icon('play', 'sm'), h('span', { class: 'lbl' }, ''));
@@ -1450,7 +1441,6 @@
         h('div', { class: 'peer-center' }, posBtn, keysHint),
         nextBtn);
       stage.replaceChildren(card, peerNav);
-      requestAnimationFrame(syncScrollCue);
 
       const next = list()[index + 1];
       if (next?.imageUrl) { const pre = new Image(); pre.decoding = 'async'; pre.src = S.mediaUrl(next.imageUrl); }
@@ -1706,7 +1696,7 @@
   }
   function renderDetail() {
     noteDirty = false;
-    const w = ctx.list[ctx.i], total = ctx.list.length, img = S.mediaUrl(w.imageUrl), def = S.definitionEn(w), collocs = S.collocationsOf(w), extras = S.extraSenses(w);
+    const w = ctx.list[ctx.i], total = ctx.list.length, img = S.mediaUrl(w.imageUrl), def = S.definitionEn(w), collocs = S.collocationsOf(w);
     const mState = S.masteryMap()[w.id] || '';
     const noteBox = h('textarea', { class: 'note-box', 'aria-label': '我的笔记', maxlength: '5000', placeholder: '写下联想、搭配或易错点…（Ctrl+Enter 立刻保存，离开自动保存）' });
     noteBox.value = S.noteOf(w);
@@ -1743,7 +1733,6 @@
         h('div', { class: 'pron' }, w.ipa ? h('span', { class: 'ipa', lang: 'en' }, w.ipa) : null,
           h('button', { type: 'button', class: 'btn primary', 'data-sfx': 'none', style: 'height:32px;padding:0 .85rem;margin-left:.3rem', onclick: () => S.playWord(w) }, icon('play', 'sm'), '中英试听')),
         h('div', { class: 'meaning-row' }, meaningNode(w), editMeaningBtn),
-        extras.length ? h('p', { class: 'extra-senses' }, extras.map((g, k) => [k ? '　' : '', g.pos ? h('span', { class: 'pos' }, g.pos) : null, g.text])) : null,
         def ? h('p', { class: 'def', lang: 'en' }, def) : null,
         collocs.length ? h('div', { class: 'colloc-inline' },
           h('p', { class: 'label' }, '雅思高频搭配'),
