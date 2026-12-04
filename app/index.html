@@ -7,21 +7,22 @@
   <meta name="description" content="词间 · 雅思词汇真经：一词一画、双语发音、拼写听写、间隔复习与沉浸连播剧场。">
   <title>词间 · 雅思词汇真经</title>
   <link rel="icon" href="../assets/cijian.ico">
-  <link rel="preload" href="./fonts/newsreader-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./app.css?v=27">
+  <link rel="preload" href="./fonts/inter-italic-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/cijian-ipa.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./app.css?v=31">
   <script>
     try { if (localStorage.getItem('cijian.theme.v1') === 'dark') { document.documentElement.dataset.theme = 'dark'; document.querySelector('meta[name=theme-color]').content = '#0e0e0d'; } } catch (_) {}
   </script>
-  <script defer src="../v30/assets/chapter-review.js"></script>
-  <script defer src="../v30/assets/export-personal-meanings.js"></script>
-  <script defer src="../v30/assets/word-notes-store.js"></script>
-  <script defer src="../v30/assets/simple-meanings-store.js"></script>
-  <script defer src="./personal-edits.js"></script>
-  <script defer src="../v30/assets/chinese-audio-manifest.js"></script>
-  <script defer src="../v30/assets/chinese-audio.js"></script>
-  <script defer src="./store.js?v=27"></script>
-  <script defer src="./app.js?v=27"></script>
+  <script defer src="../v30/assets/chapter-review.js?v=31"></script>
+  <script defer src="../v30/assets/export-personal-meanings.js?v=31"></script>
+  <script defer src="../v30/assets/word-notes-store.js?v=31"></script>
+  <script defer src="../v30/assets/simple-meanings-store.js?v=31"></script>
+  <script defer src="./personal-edits.js?v=31"></script>
+  <script defer src="../v30/assets/chinese-audio-manifest.js?v=31"></script>
+  <script defer src="../v30/assets/chinese-audio.js?v=31"></script>
+  <script defer src="./store.js?v=31"></script>
+  <script defer src="./app.js?v=31"></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -74,7 +75,7 @@
   <div class="shell">
     <aside class="sidebar" aria-label="主侧栏">
       <div class="side-top">
-        <a class="brand" href="#/study" aria-label="词间 · 返回学习首页" title="返回学习首页">
+        <a class="brand" href="#/study" aria-label="词间 · 词卡学习" title="返回词卡学习">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 6.2C9.6 4.7 6.5 4.4 3.5 5.3v13.2c3-.9 6.1-.6 8.5.9"/>
@@ -108,9 +109,9 @@
       </div>
 
       <nav class="side-nav" aria-label="主导航">
-        <a href="#/study" data-route="study" aria-label="学习首页">
-          <svg class="i sm" aria-hidden="true"><use href="#i-home"/></svg>
-          <span>学习首页</span>
+        <a href="#/study" data-route="study" aria-label="词卡学习">
+          <svg class="i sm" aria-hidden="true"><use href="#i-book"/></svg>
+          <span>词卡学习</span>
         </a>
         <a href="#/study?deck=due" data-route="review" id="nav-review">
           <svg class="i sm" aria-hidden="true"><use href="#i-spark"/></svg>
@@ -121,6 +122,11 @@
           <svg class="i sm" aria-hidden="true"><use href="#i-bookmark"/></svg>
           <span>生词本</span>
           <small class="nav-badge num" id="nav-hard"></small>
+        </a>
+        <a href="#/study?deck=fav" data-route="fav" id="nav-fav-link">
+          <svg class="i sm" aria-hidden="true"><use href="#i-star"/></svg>
+          <span>我的收藏</span>
+          <small class="nav-badge num" id="nav-fav"></small>
         </a>
         <a href="#/lookup" data-route="lookup">
           <svg class="i sm" aria-hidden="true"><use href="#i-list"/></svg>
@@ -133,7 +139,9 @@
         </a>
       </nav>
 
-      <div class="side-goal" id="side-goal" title="今日学习目标，可在「我的数据」调整"></div>
+      <div class="side-goal-wrap">
+        <div class="side-goal" id="side-goal" title="今日已学（精读、听读、拼写、测验或标记均自动计入），可在「我的数据」调整目标"></div>
+      </div>
 
       <div class="side-section-head">
         <span>章节目录</span>
@@ -160,7 +168,7 @@
   <dialog id="lightbox" class="lightbox-dialog" aria-label="高清配图预览"></dialog>
   <dialog id="theater" class="theater-dialog" aria-label="沉浸连播剧场"></dialog>
   <dialog id="shortcuts" class="editor-dialog shortcuts-dialog" aria-label="快捷键指南"></dialog>
-  <p id="toast" role="status" aria-live="polite" hidden></p>
+  <p id="toast" role="status" aria-live="polite" popover="manual" hidden></p>
   <noscript><p class="boot">需要启用 JavaScript 才能使用词间。</p></noscript>
 </body>
 </html>

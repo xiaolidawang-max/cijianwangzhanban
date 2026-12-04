@@ -8,7 +8,14 @@
   }
   const normalizeText=value=>typeof value==='string'?value.normalize('NFC').trim().replace(/\s+/g,' '):'';
   // Parentheses are display punctuation; keep their contents in continuous speech.
-  const speechText=value=>normalizeText(normalizeText(value).replace(/[()（）]/g,''));
+  // Also normalize stray comma-before-semicolon punctuation and ellipsis length (… vs ……).
+  const speechText=value=>normalizeText(normalizeText(value).replace(/[()（）]/g,'').replace(/[，,]\s*[；;]/g,'；').replace(/…+/g,'…'));
+  const ENGLISH_BALANCED_VERSION='jenny-20261205';
+  const PACKAGED_CLIP_FALLBACKS=Object.freeze({
+    'ielts-00043|烟气；有害气体；生气':'烟气；有害气体',
+    'ielts-00053|景观；风景；形势':'风景；地貌',
+    'ielts-00795|余数；剩余部分':'余数'
+  });
   function create(env={}){
     const manifest=env.manifest||host.CijianChineseAudioManifest||{};
     const fetcher=env.fetch||host.fetch?.bind(host);
@@ -51,13 +58,22 @@
       });
     }
     function hasChinese(word){return chapters.has(word?.chapter)}
-    function englishUrl(word){return mediaUrl(manifest.english?.[word.id]||word.audioUrl)}
+    function englishUrl(word){
+      const raw=manifest.english?.[word.id]||word.audioUrl;
+      const resolved=mediaUrl(raw);
+      if(raw&&raw.includes('/pronunciation-jenny-balanced/')&&!resolved.includes('?')){
+        return resolved+'?v='+ENGLISH_BALANCED_VERSION;
+      }
+      return resolved;
+    }
     function prepare(word,value){
       if(destroyed)return Promise.reject(new Error('Chinese audio session closed'));
       if(!hasChinese(word))return Promise.resolve(null);
       const text=speechText(value);
       if(!text)return Promise.reject(new Error('当前中文释义为空，请先补充释义。'));
       if(bundled.has(text))return Promise.resolve(bundled.get(text));
+      const fallbackKey=word?.id?PACKAGED_CLIP_FALLBACKS[word.id+'|'+text]:null;
+      if(fallbackKey&&bundled.has(speechText(fallbackKey)))return Promise.resolve(bundled.get(speechText(fallbackKey)));
       if(memory.has(text))return Promise.resolve(memory.get(text));
       if(inflight.has(text))return inflight.get(text);
       const pending=(async()=>{

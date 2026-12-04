@@ -24,7 +24,7 @@
   const FAVORITES_KEY = 'wordspace.favorites.v1';
   const wordImages = new Map();
   if (window.location.protocol !== 'file:') {
-    fetch('./v30/course.json?v=jenny-20261116')
+    fetch('./v30/course.json?v=jenny-20261204')
       .then(res => res.ok ? res.json() : null)
       .then(data => {
         for (const w of data?.course?.words || []) {

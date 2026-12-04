@@ -441,7 +441,7 @@
     const request = new AbortController();
     const timeout = window.setTimeout(() => request.abort(), 10000);
     try {
-      const response = await fetch(new URL('course.json?v=jenny-20261116', app), { signal: request.signal });
+      const response = await fetch(new URL('course.json?v=jenny-20261204', app), { signal: request.signal });
       if (!response.ok) throw new Error('词库未能载入');
       const data = await response.json();
       loadChapters(data.course);

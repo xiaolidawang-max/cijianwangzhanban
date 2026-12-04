@@ -1,4 +1,13 @@
-@import url("https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..600&family=Noto+Serif+SC:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap");
+/* Self-hosted offline-first Inter v4.1 typography (5+B) — zero external CDN dependency */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap;
+  src: url("fonts/inter-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+03B8, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+2713, U+FEFF, U+FFFD; }
+@font-face { font-family: "Inter"; font-style: italic; font-weight: 400 600; font-display: swap;
+  src: url("fonts/inter-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Cijian IPA"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("fonts/cijian-ipa.woff2") format("woff2");
+  unicode-range: U+0020, U+0027-0029, U+002C-002F, U+003A-003B, U+005B, U+005D, U+0061-007A, U+007E, U+00B7, U+00E6-00E7, U+00F0, U+00F8, U+014B, U+0153, U+0250-02AF, U+02B0, U+02B2, U+02B7, U+02BC, U+02C8, U+02CC, U+02D0-02D1, U+02DE, U+0303, U+0329, U+032F, U+0361, U+03B2, U+03B8, U+03C7, U+2013-2014; }
 
 :root {
   /* Archival Warm Paper & Botanical Pine Design System */
@@ -38,9 +47,10 @@
   --ci-max: 88rem;
   --ci-radius: 16px;
   --ci-radius-sm: 10px;
-  --ci-ui-font: "Plus Jakarta Sans", "Cijian Latin", "Cijian Han", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --ci-serif-cn: "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
-  --ci-word-font: "Newsreader", Georgia, "Times New Roman", serif;
+  --ci-ui-font: "Inter", "Cijian Latin", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Cijian Han", sans-serif;
+  --ci-serif-cn: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", Georgia, serif;
+  --ci-word-font: "Inter", "Cijian Latin", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --ci-ipa-font: "Cijian IPA", "Inter", "Cijian Latin", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --ci-title-size: clamp(1.65rem, 2.8vw, 2.35rem);
   --ci-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }

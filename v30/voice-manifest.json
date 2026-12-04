@@ -2,7 +2,7 @@
   "version": 1,
   "voice": "en-US-JennyNeural",
   "label": "Jenny 美式女声",
-  "revision": "jenny-20261116",
+  "revision": "jenny-20261204",
   "removedAudioPrefixes": [
     "uploads/pronunciation-eric-normalized/"
   ],
@@ -594,9 +594,9 @@
     {
       "id": "ielts-00074",
       "word": "upgrade",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00074-80a46db9f3d8ab1194f3.mp3",
-      "sha256": "80a46db9f3d8ab1194f303e7842ef7eea8c7bb88e99c01b8536fe063fca7416b",
-      "seconds": 0.7,
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00074-422736f5037d1d4f480c.mp3",
+      "sha256": "422736f5037d1d4f480c9763fd06322ec0baf9c9b871c94d6e5167d4c83ce73c",
+      "seconds": 0.718,
       "bytes": 4844
     },
     {
@@ -1682,10 +1682,10 @@
     {
       "id": "ielts-00210",
       "word": "precipitate",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00210-7e4b9ac9c88d19477c73.mp3",
-      "sha256": "7e4b9ac9c88d19477c73aba6678a61d89ef7370fe9d2d90129412b4316cc9cd9",
-      "seconds": 0.978,
-      "bytes": 6428
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00210-0e079f7fff2cb3b4823d.mp3",
+      "sha256": "0e079f7fff2cb3b4823d7a93c1287d1b6e1c6de5950ea7ac739028d66466b801",
+      "seconds": 0.988,
+      "bytes": 6572
     },
     {
       "id": "ielts-00211",
@@ -2114,10 +2114,10 @@
     {
       "id": "sow",
       "word": "sow",
-      "audioUrl": "/uploads/pronunciation-jenny/sow-5a600ca3bed856bba63d.mp3",
-      "sha256": "5a600ca3bed856bba63d2a30afdcccc55b2fe8e6a01eb549163476d5268ad5c2",
-      "seconds": 0.623,
-      "bytes": 4268
+      "audioUrl": "/uploads/pronunciation-jenny/sow-2f3c0945367610c9e023.mp3",
+      "sha256": "2f3c0945367610c9e023eb62db8a94916b9b5ac405c35abfb477eaa51eee3f75",
+      "seconds": 0.674,
+      "bytes": 4700
     },
     {
       "id": "harvest",
@@ -4154,9 +4154,9 @@
     {
       "id": "ielts-00519",
       "word": "alternate",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00519-9397ef95177b5b7586e7.mp3",
-      "sha256": "9397ef95177b5b7586e77f253b3ec33e052af459a8317819271541d6168f071a",
-      "seconds": 0.815,
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00519-b8d218000a97a93723c7.mp3",
+      "sha256": "b8d218000a97a93723c734812687b8f64d37c434e0689e959d4b1009a2ab9f85",
+      "seconds": 0.81,
       "bytes": 5420
     },
     {
@@ -5002,10 +5002,10 @@
     {
       "id": "ielts-00625",
       "word": "numerate",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00625-fcc44923c8d25db40c10.mp3",
-      "sha256": "fcc44923c8d25db40c100d4ef9ff9309bc57d423103a64a468233ff3dc60fdee",
-      "seconds": 0.82,
-      "bytes": 5564
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00625-37bdc03f91c9bceb9582.mp3",
+      "sha256": "37bdc03f91c9bceb9582e8d08afda3370a9a5c9885163a055e8adfb27c5cee91",
+      "seconds": 0.761,
+      "bytes": 5132
     },
     {
       "id": "ielts-00626",
@@ -5170,9 +5170,9 @@
     {
       "id": "ielts-00646",
       "word": "abuse",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00646-e31ae8f09b29856cff5b.mp3",
-      "sha256": "e31ae8f09b29856cff5b7b6a609cb544c4c23aa83a475ca02395d0e43e1ff68e",
-      "seconds": 0.763,
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00646-30a783ee37b34a4680fc.mp3",
+      "sha256": "30a783ee37b34a4680fc78e1e1c9819aee8322faa4ffbd82c04a44922b3f5c8d",
+      "seconds": 0.76,
       "bytes": 5132
     },
     {
@@ -5618,10 +5618,10 @@
     {
       "id": "ielts-00702",
       "word": "alumni",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00702-cbd92e90ce779b3d868c.mp3",
-      "sha256": "cbd92e90ce779b3d868ca2c5ebf9f60fb6179635890b0c50a4eda3f0572e0764",
-      "seconds": 0.764,
-      "bytes": 5132
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00702-c1a6c333922e94e413bc.mp3",
+      "sha256": "c1a6c333922e94e413bc19fe7697df39c9f6e0c936b089da77087f86e0ea96ea",
+      "seconds": 0.836,
+      "bytes": 5564
     },
     {
       "id": "ielts-00703",
@@ -6826,10 +6826,10 @@
     {
       "id": "ielts-00853",
       "word": "ferment",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00853-7398d1447d3e89475551.mp3",
-      "sha256": "7398d1447d3e89475551fa5d5b003cb43fc194b7caef9a1395be8b8f09379fa4",
-      "seconds": 0.795,
-      "bytes": 5420
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00853-d453c1a803c5e9cec8a8.mp3",
+      "sha256": "d453c1a803c5e9cec8a8e82beedaeeb3057f58c9a3aec57c8fb0a8c02ef4c22c",
+      "seconds": 0.725,
+      "bytes": 4988
     },
     {
       "id": "ielts-00854",
@@ -7682,10 +7682,10 @@
     {
       "id": "ielts-00960",
       "word": "overlap",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-00960-2d18de450fcbddc38770.mp3",
-      "sha256": "2d18de450fcbddc3877091a83b687bec6770be3c8ffaf989842fa78ff112f3eb",
-      "seconds": 0.79,
-      "bytes": 5276
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-00960-fe120bd81c4bdfe3661a.mp3",
+      "sha256": "fe120bd81c4bdfe3661abd5cef11f6bff83bf54ca3af8c450d147f277a304537",
+      "seconds": 0.818,
+      "bytes": 5564
     },
     {
       "id": "ielts-00961",
@@ -8362,10 +8362,10 @@
     {
       "id": "ielts-01045",
       "word": "estimate",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-01045-a7cf146fcbb0d44d1113.mp3",
-      "sha256": "a7cf146fcbb0d44d11131178d2cc6219c06e80b30fa121e8f27add129b8c7ae0",
-      "seconds": 0.845,
-      "bytes": 5708
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-01045-0d213ed1fd78a4f88c0e.mp3",
+      "sha256": "0d213ed1fd78a4f88c0e1c3626da9e91e5b6e023dfe3fb14442aa235b13ff0e2",
+      "seconds": 0.797,
+      "bytes": 5420
     },
     {
       "id": "ielts-01046",
@@ -12514,10 +12514,10 @@
     {
       "id": "ielts-01564",
       "word": "lead",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-01564-c55fdf4198f679c652fe.mp3",
-      "sha256": "c55fdf4198f679c652fe2954fda369b2e111ec7f7c0dcdbfd493b0fc83f01e4d",
-      "seconds": 0.593,
-      "bytes": 4124
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-01564-284a95c7e2ba77d61002.mp3",
+      "sha256": "284a95c7e2ba77d61002332ccd0ec0ddb1babf8e2408da5729852c6f4d786538",
+      "seconds": 0.614,
+      "bytes": 4268
     },
     {
       "id": "ielts-01565",
@@ -14882,10 +14882,10 @@
     {
       "id": "ielts-01860",
       "word": "digest",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-01860-13a391816dac0db97be5.mp3",
-      "sha256": "13a391816dac0db97be537a72d154a4d79e34443f4089647619f65c3a45711e8",
-      "seconds": 0.835,
-      "bytes": 5564
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-01860-6f29f344de216885260c.mp3",
+      "sha256": "6f29f344de216885260ce687972d628250cec0bf3edcf36450c5cca851483fd8",
+      "seconds": 0.847,
+      "bytes": 5708
     },
     {
       "id": "ielts-01861",
@@ -17042,10 +17042,10 @@
     {
       "id": "ielts-02130",
       "word": "transfer",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02130-d1ee586bed2e9b038b50.mp3",
-      "sha256": "d1ee586bed2e9b038b50427aedf109c32e2fc485b63b666a119a7b29392ef201",
-      "seconds": 0.821,
-      "bytes": 5564
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02130-8cf5c338b2a17fc57602.mp3",
+      "sha256": "8cf5c338b2a17fc576028ac54243889d9e47ddbc513b1c667dab282616f851fe",
+      "seconds": 0.78,
+      "bytes": 5276
     },
     {
       "id": "ielts-02131",
@@ -18106,9 +18106,9 @@
     {
       "id": "ielts-02263",
       "word": "implement",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02263-c7e1dca8a0ad13f4f66c.mp3",
-      "sha256": "c7e1dca8a0ad13f4f66c10b8e304a2db4e576c5d8f6ae46292abde601cc57b6f",
-      "seconds": 0.837,
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02263-754831c0554a781b04b3.mp3",
+      "sha256": "754831c0554a781b04b3a69c7ac8adf8f9b752470ce0e686ea44dfc5db24dadc",
+      "seconds": 0.818,
       "bytes": 5564
     },
     {
@@ -18666,10 +18666,10 @@
     {
       "id": "ielts-02333",
       "word": "decrease",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02333-b1bdfd305cb28853e4a4.mp3",
-      "sha256": "b1bdfd305cb28853e4a406d2aa64486903bbee2ca1d08dae2e6e6fcbc411f09e",
-      "seconds": 0.833,
-      "bytes": 5564
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02333-c432c4ae4c2de6ddfef6.mp3",
+      "sha256": "c432c4ae4c2de6ddfef6d9f9c2f0593bd6c719804cb760dc779af19b9db03c8a",
+      "seconds": 0.79,
+      "bytes": 5276
     },
     {
       "id": "ielts-02334",
@@ -18706,10 +18706,10 @@
     {
       "id": "ielts-02338",
       "word": "increase",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02338-2c5ce7a031c3a2b9ae79.mp3",
-      "sha256": "2c5ce7a031c3a2b9ae791b232bc2d5e3e132b591477c54510567bd69d630265c",
-      "seconds": 0.817,
-      "bytes": 5564
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02338-3c3b3f6b508e50c8f2d2.mp3",
+      "sha256": "3c3b3f6b508e50c8f2d2861a80c872e56e42289e282f44faf4d90db026b8a047",
+      "seconds": 0.806,
+      "bytes": 5420
     },
     {
       "id": "ielts-02339",
@@ -19018,18 +19018,18 @@
     {
       "id": "ielts-02377",
       "word": "export",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02377-466cf8c14541a176b228.mp3",
-      "sha256": "466cf8c14541a176b2280c1202c2886291f94013c10a9116c95a4d95fad796aa",
-      "seconds": 0.855,
-      "bytes": 5708
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02377-d0b6eecbfa686eee468a.mp3",
+      "sha256": "d0b6eecbfa686eee468aed0515fdf10b49ed2caa487cf9993c0d5c3a83db6a27",
+      "seconds": 0.823,
+      "bytes": 5564
     },
     {
       "id": "ielts-02378",
       "word": "import",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02378-b3f5e2a44d11d1d61209.mp3",
-      "sha256": "b3f5e2a44d11d1d61209ee91487c4735a1254a4f9eac6eb08b50b8cb07ecf5b4",
-      "seconds": 0.763,
-      "bytes": 5132
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02378-867acc2e01a0e469f482.mp3",
+      "sha256": "867acc2e01a0e469f48275ecd4c5a047d6934cdeed34fc836baecb28a94aceca",
+      "seconds": 0.742,
+      "bytes": 4988
     },
     {
       "id": "ielts-02379",
@@ -19458,10 +19458,10 @@
     {
       "id": "ielts-02432",
       "word": "discharge",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02432-9d1f8e84588120555e9b.mp3",
-      "sha256": "9d1f8e84588120555e9ba09c60b39666f2bc8f86ad192ccf0750df5653d9d062",
-      "seconds": 0.915,
-      "bytes": 6140
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02432-319f60eaaa63047ce116.mp3",
+      "sha256": "319f60eaaa63047ce11680c6133bc9c965c91c4b07bc40b4c9de20e6225f97f6",
+      "seconds": 0.907,
+      "bytes": 5996
     },
     {
       "id": "ielts-02433",
@@ -21210,8 +21210,8 @@
     {
       "id": "ielts-02651",
       "word": "rebel",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02651-b67b9b7b50cf419cee6a.mp3",
-      "sha256": "b67b9b7b50cf419cee6a659bd84fbeeac7da70bc1c04f9a3d0d16bb6c3ab8f31",
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02651-1b07054c8057efa219c8.mp3",
+      "sha256": "1b07054c8057efa219c8b08bd5c67c1ef6d6fa0c77d8065eb0fa92cb95d875fb",
       "seconds": 0.598,
       "bytes": 4124
     },
@@ -22002,10 +22002,10 @@
     {
       "id": "ielts-02750",
       "word": "discard",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02750-37afd8218251e80486c4.mp3",
-      "sha256": "37afd8218251e80486c460584b3611cdd075000d3bc651163371d67f88a05aa9",
-      "seconds": 0.749,
-      "bytes": 5132
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02750-1f3c10d3bc2f24f5c9a0.mp3",
+      "sha256": "1f3c10d3bc2f24f5c9a0b76e2a94c872e4dd8946b6150079243b73b78bd86440",
+      "seconds": 0.719,
+      "bytes": 4844
     },
     {
       "id": "ielts-02751",
@@ -22770,10 +22770,10 @@
     {
       "id": "ielts-02846",
       "word": "separate",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02846-5b5fb9fbcbc593bac189.mp3",
-      "sha256": "5b5fb9fbcbc593bac1890971db11d11c1beb5a59c5dcc3372ceff4b31338465b",
-      "seconds": 0.796,
-      "bytes": 5420
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02846-32ac6b8d03a6ac51b4e8.mp3",
+      "sha256": "32ac6b8d03a6ac51b4e808b03ff28745a5ac47f06b973df517e4f096aec7d67a",
+      "seconds": 0.778,
+      "bytes": 5276
     },
     {
       "id": "ielts-02847",
@@ -23858,9 +23858,9 @@
     {
       "id": "ielts-02982",
       "word": "insert",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-02982-0e2794b9bfd47f52dd02.mp3",
-      "sha256": "0e2794b9bfd47f52dd02a177194c87171d559f588188655de68bf767c8e7fbba",
-      "seconds": 0.739,
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-02982-8469feb583ed99e67cae.mp3",
+      "sha256": "8469feb583ed99e67caef32a35a940bd171fb203acc76d92f636dfab24236a4e",
+      "seconds": 0.723,
       "bytes": 4988
     },
     {
@@ -24170,10 +24170,10 @@
     {
       "id": "ielts-03021",
       "word": "convict",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03021-280ed9e010dac751a6e2.mp3",
-      "sha256": "280ed9e010dac751a6e22b187d4eb6c0922ab0aae343e9243a8665ca1f6678de",
-      "seconds": 0.811,
-      "bytes": 5420
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03021-7aa3aac7b7705f839977.mp3",
+      "sha256": "7aa3aac7b7705f839977c14f3feff9c16c8c2650baa3ae3e34485f8f18a0cbfb",
+      "seconds": 0.722,
+      "bytes": 4988
     },
     {
       "id": "ielts-03022",
@@ -24490,10 +24490,10 @@
     {
       "id": "ielts-03061",
       "word": "exploit",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03061-9892e1c006086791666e.mp3",
-      "sha256": "9892e1c006086791666ef94f14477c2448ede4d333c2994486e24aadc97eeaeb",
-      "seconds": 0.868,
-      "bytes": 5852
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03061-96914e710efcb72ab663.mp3",
+      "sha256": "96914e710efcb72ab663c58d0af8f1e9eefb2092054671d3e2bda7b10a6f4208",
+      "seconds": 0.843,
+      "bytes": 5708
     },
     {
       "id": "ielts-03062",
@@ -24538,10 +24538,10 @@
     {
       "id": "ielts-03067",
       "word": "conduct",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03067-cbe25c84a115ef4fa13d.mp3",
-      "sha256": "cbe25c84a115ef4fa13dc975b8c0ab82a049da66548bd482c35a531b95a769ce",
-      "seconds": 0.791,
-      "bytes": 5276
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03067-b1045611ea7fa68300b2.mp3",
+      "sha256": "b1045611ea7fa68300b2f9bd11669eb9d167aa4be657b3450cb7ca158b4e5a9a",
+      "seconds": 0.76,
+      "bytes": 5132
     },
     {
       "id": "ielts-03068",
@@ -24634,10 +24634,10 @@
     {
       "id": "ielts-03079",
       "word": "offset",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03079-2b6acd9314128e6c6238.mp3",
-      "sha256": "2b6acd9314128e6c623890475c2c93606cdd219b17f1ad3909f3090259865311",
-      "seconds": 0.774,
-      "bytes": 5276
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03079-a48cf6caec99588aeb6d.mp3",
+      "sha256": "a48cf6caec99588aeb6dcd4591a7373e91ac4b6a15300483c3f4b41207b07b9e",
+      "seconds": 0.803,
+      "bytes": 5420
     },
     {
       "id": "ielts-03080",
@@ -24762,10 +24762,10 @@
     {
       "id": "ielts-03095",
       "word": "update",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03095-b6836131fd7cbe062267.mp3",
-      "sha256": "b6836131fd7cbe06226738f6359c49e08cf52d4e891dbe2e8ef0a2439db30b8f",
-      "seconds": 0.738,
-      "bytes": 4988
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03095-16c64a57b5b032d082e5.mp3",
+      "sha256": "16c64a57b5b032d082e5a36d3d0b23731c4cd0af0d133e5093b7d23019db4090",
+      "seconds": 0.675,
+      "bytes": 4700
     },
     {
       "id": "ielts-03096",
@@ -24834,9 +24834,9 @@
     {
       "id": "ielts-03104",
       "word": "excuse",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03104-28c127dc19b4ba871e32.mp3",
-      "sha256": "28c127dc19b4ba871e326cabf838b98b68809fb96230328c1af1857327dc0d7a",
-      "seconds": 0.882,
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03104-ec74337e270c8bbacbe4.mp3",
+      "sha256": "ec74337e270c8bbacbe43f1c6a3fe16aec1f162c3c86b3d012acf4dcad55e0ca",
+      "seconds": 0.866,
       "bytes": 5852
     },
     {
@@ -24890,10 +24890,10 @@
     {
       "id": "ielts-03111",
       "word": "sake",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03111-6dd73c9dfcdcb07d220e.mp3",
-      "sha256": "6dd73c9dfcdcb07d220e666676179a441600497c1ff4d5adb5412870e177673d",
-      "seconds": 0.777,
-      "bytes": 5276
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03111-735181bfbdd3989ca778.mp3",
+      "sha256": "735181bfbdd3989ca778b79fe77fd6a720efb0b9766be0b31880fdcf1cf8c9dc",
+      "seconds": 0.674,
+      "bytes": 4700
     },
     {
       "id": "ielts-03112",
@@ -25130,18 +25130,18 @@
     {
       "id": "ielts-03141",
       "word": "attribute",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03141-3c4420acd069f16ddd65.mp3",
-      "sha256": "3c4420acd069f16ddd6562a9544c882e269baef18c648db7d9b1d7e17fcb2187",
-      "seconds": 0.884,
-      "bytes": 5852
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03141-0c8c4250386a4c5a3d92.mp3",
+      "sha256": "0c8c4250386a4c5a3d92ce50b028eba140e0edcdb9fd48a42c6a1ba7a7dda2d0",
+      "seconds": 0.854,
+      "bytes": 5708
     },
     {
       "id": "ielts-03142",
       "word": "recall",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03142-3019aa2a24cfca3f968d.mp3",
-      "sha256": "3019aa2a24cfca3f968d01c20832c7b43a63a3bc8b72c2bb2bbd34ce1352faa2",
-      "seconds": 0.706,
-      "bytes": 4844
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03142-69bd357634afe2d45e5a.mp3",
+      "sha256": "69bd357634afe2d45e5a02e5710b71177736e681c7afab1a217b0404e7a1521c",
+      "seconds": 0.689,
+      "bytes": 4700
     },
     {
       "id": "ielts-03143",
@@ -25250,10 +25250,10 @@
     {
       "id": "ielts-03156",
       "word": "incline",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03156-d1eaee1448502c49d2db.mp3",
-      "sha256": "d1eaee1448502c49d2dbdd4b521da03eab2b642de064194efc1e21949d6b46a1",
-      "seconds": 0.837,
-      "bytes": 5564
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03156-c7aebaa37c1202fb99b1.mp3",
+      "sha256": "c7aebaa37c1202fb99b1604961762748aed94b8d58f49aa225ec9eefcfa62999",
+      "seconds": 0.794,
+      "bytes": 5420
     },
     {
       "id": "ielts-03157",
@@ -26714,9 +26714,9 @@
     {
       "id": "ielts-03339",
       "word": "transplant",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03339-78e625cbb8230067387f.mp3",
-      "sha256": "78e625cbb8230067387fe7dcd74bed349a44797518698661b4f6237a115fd3d6",
-      "seconds": 0.948,
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03339-a4ba7680c9d49a91991e.mp3",
+      "sha256": "a4ba7680c9d49a91991e7cb59b70ad516905e2535a00c24e7b40f071ec376b4a",
+      "seconds": 0.96,
       "bytes": 6284
     },
     {
@@ -26898,10 +26898,10 @@
     {
       "id": "ielts-03362",
       "word": "resume",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03362-6f5b4b48ae66eb90ffe1.mp3",
-      "sha256": "6f5b4b48ae66eb90ffe15e12128305b176e8215252af078c3331ad5bae0fa436",
-      "seconds": 0.792,
-      "bytes": 5276
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03362-632afe479e968115c17e.mp3",
+      "sha256": "632afe479e968115c17e580a5c2e54549f836271c97ddc47a43ba2e9c6349960",
+      "seconds": 0.743,
+      "bytes": 4988
     },
     {
       "id": "ielts-03363",
@@ -28242,8 +28242,8 @@
     {
       "id": "ielts-03530",
       "word": "insult",
-      "audioUrl": "/uploads/pronunciation-jenny/ielts-03530-7512ad8594ae13789f6c.mp3",
-      "sha256": "7512ad8594ae13789f6cb940f592cf2adbb2213e0148f90a6b4be67396116e58",
+      "audioUrl": "/uploads/pronunciation-jenny/ielts-03530-6f79e9f232b9da9c750e.mp3",
+      "sha256": "6f79e9f232b9da9c750e3c7748eb12d4599b2939cf2a7b705b9e76ed51386ead",
       "seconds": 0.764,
       "bytes": 5132
     },

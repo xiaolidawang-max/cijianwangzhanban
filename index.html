@@ -9,7 +9,14 @@
   <link rel="icon" href="./assets/cijian.ico">
   <script>
     (function () {
-      try { if (localStorage.getItem('cijian.theme.v1') === 'dark') document.documentElement.style.background = '#141412'; } catch (_) {}
+      try {
+        if (localStorage.getItem('cijian.theme.v1') === 'dark') {
+          document.documentElement.dataset.theme = 'dark';
+          document.documentElement.style.background = '#0e0e0d';
+          var mc = document.querySelector('meta[name="theme-color"]');
+          if (mc) mc.content = '#0e0e0d';
+        }
+      } catch (_) {}
       var hash = location.hash === '#/vocabulary' ? '#/lookup' : location.hash;
       var target = './app/index.html' + location.search + hash;
       location.replace(target);
@@ -19,6 +26,8 @@
   <style>
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f3efe6; color: #171f1b; font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
     a { color: #1b5949; font-weight: 600; }
+    html[data-theme="dark"] body { background: #0e0e0d; color: #f3f2ee; }
+    html[data-theme="dark"] a { color: #4ec49e; }
   </style>
 </head>
 <body>

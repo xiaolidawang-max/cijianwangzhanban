@@ -346,7 +346,7 @@
   line-height: 1.12;
   overflow-wrap: anywhere;
 }
-.desktop-site .st-shell .st-pronunciation > span { color: var(--ci-muted); }
+.desktop-site .st-shell .st-pronunciation > span { color: var(--ci-muted); font-family: var(--ci-ipa-font); letter-spacing: 0.02em; }
 .desktop-site .st-shell .st-pronunciation .st-play { color: var(--ci-accent) !important; }
 .desktop-site .st-shell .st-meaning-preview { color: var(--ci-ink); }
 .desktop-site .st-shell .st-preview-sense em {
@@ -811,7 +811,7 @@
     overflow-wrap: anywhere;
   }
   .cc-web-workspace .cw-card-panel .cc-word-block .cc-long-word { font-size: clamp(1.7rem, 2.3vw, 2.25rem); }
-  .cc-web-workspace .cw-card-panel .cc-ipa { margin-top: 8px !important; color: var(--ci-muted); font-size: 15px; }
+  .cc-web-workspace .cw-card-panel .cc-ipa { margin-top: 8px !important; color: var(--ci-muted); font-family: var(--ci-ipa-font) !important; font-size: 15px; letter-spacing: 0.02em; }
   .cc-web-workspace .cw-card-panel .cc-english {
     height: auto;
     max-height: none;

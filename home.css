@@ -330,9 +330,10 @@ button:disabled { cursor: default; }
 
 #phonetic {
   margin-top: 10px;
-  font-size: 1.05rem;
+  font-family: var(--ci-ipa-font);
+  font-size: 0.98rem;
   color: var(--ci-stage-muted);
-  letter-spacing: 0.015em;
+  letter-spacing: 0.02em;
   overflow-wrap: anywhere;
 }
 

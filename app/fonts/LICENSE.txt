@@ -1,3 +1,3 @@
-Newsreader (Production Type) and Inter (Rasmus Andersson) are licensed under the SIL Open Font License 1.1.
+Inter (Rasmus Andersson — subsetted as inter-latin.woff2, inter-italic-latin.woff2, inter-latin-ext.woff2, and cijian-ipa.woff2) is licensed under the SIL Open Font License 1.1.
 https://openfontlicense.org
-Subsets downloaded from Google Fonts and self-hosted so the site does not depend on an external CDN.
+Subsets built from official Google Fonts sources and self-hosted so the site does not depend on an external CDN.

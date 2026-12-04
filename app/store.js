@@ -3,12 +3,16 @@
 
   const POS_KEY = 'cijian.app.pos.v1';
   const PROG_KEY = 'cijian.app.progress.v1';
+  const SEEN_KEY = 'cijian.app.seen.v2';
   const MASTERY_KEY = 'cijian.app.mastery.v1';
   const SRS_KEY = 'cijian.app.srs.v1';
   const ACT_KEY = 'cijian.app.activity.v1';
   const ACT_WORDS_KEY = 'cijian.app.actwords.v1';
   const OPT_KEY = 'cijian.app.opts.v1';
   const FAV_KEY = 'wordspace.favorites.v1';
+  const THEME_KEY = 'cijian.theme.v1';
+  const RESET_SENSES_KEY = 'cijian.app.reset-senses.v1';
+  const CLEARED_NOTES_KEY = 'cijian.app.cleared-notes.v1';
   const LEGACY_NOTE = id => 'cijian-vocabulary-note:' + id;
   const LEGACY_SENSES = id => 'cijian-vocabulary-senses:' + id;
 
@@ -57,7 +61,6 @@
     zh: true, autoSpeak: 'en', gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
     sidebar: true, rail: true, thumbs: false, dailyGoal: 30,
     hideWord: false, hideMeaning: false, sfx: true, sfxStyle: 'topre', sfxVolume: 0.75,
-    quizImgShowZh: false,
     theaterChapters: []
   }, ls.get(OPT_KEY, {}));
   const saveOpts = () => ls.set(OPT_KEY, opts);
@@ -65,13 +68,22 @@
   let chapters = [], words = [], phrasesMap = {}, imgVersions = {};
   const byChapter = new Map(), byId = new Map(), chapterName = new Map(), chapterNo = new Map(), chapterEn = new Map();
   let searchCache = new Map();
+  let seenCache = null;
 
   async function loadData() {
-    const [courseRes, phrasesRes, verRes] = await Promise.all([
-      fetch('../v30/course.json'),
-      fetch('./phrases.json').catch(() => null),
-      fetch('./image-versions.json?t=' + Date.now()).catch(() => null)
-    ]);
+    let courseRes, phrasesRes, verRes;
+    try {
+      [courseRes, phrasesRes, verRes] = await Promise.all([
+        fetch('../v30/course.json?v=31'),
+        fetch('./phrases.json?v=31').catch(() => null),
+        fetch('./image-versions.json?t=' + Date.now()).catch(() => null)
+      ]);
+    } catch (_) {
+      if (location.protocol === 'file:') {
+        throw new Error('当前以本地文件（file://）直接打开，浏览器会拦截词库 JSON 读取。请启动本地服务（如 python -m http.server）或改用离线单页词表 vocabulary.html');
+      }
+      throw new Error('词库网络连接失败，请刷新重试');
+    }
     if (!courseRes.ok) throw new Error('词库载入失败（' + courseRes.status + '）');
     const course = (await courseRes.json()).course;
     if (phrasesRes && phrasesRes.ok) {
@@ -92,12 +104,21 @@
       byId.set(w.id, w);
       byChapter.get(w.chapter)?.push(w);
     }
-    // One-time non-destructive typo fix for returning profiles that already cached the 2 seeded note typos
+    // Migrate legacy max-index progress (PROG_KEY) once into accurate per-word SEEN_KEY
+    initSeenCache();
+    // One-time non-destructive typo fix for returning profiles that already cached earlier seeded note typos
     try {
-      const n1 = noteOf({ id: 'ielts-00001' });
-      if (n1 && n1.includes('create a realxed atmosphere')) saveNote({ id: 'ielts-00001' }, n1.replace('create a realxed atmosphere', 'create a relaxed atmosphere'));
-      const n2 = noteOf({ id: 'volcano' });
-      if (n2 && n2.includes('the volcano crator')) saveNote({ id: 'volcano' }, n2.replace('the volcano crator', 'the volcano crater'));
+      const fixes = [
+        ['ielts-00001', 'create a realxed atmosphere', 'create a relaxed atmosphere'],
+        ['volcano', 'the volcano crator', 'the volcano crater'],
+        ['ielts-00015', 'an economic disaster经济灾难', 'an economic disaster 经济灾难'],
+        ['ielts-00031', 'a gust of  strong wind', 'a gust of strong wind'],
+        ['ielts-00051', '突然大量的....', '突然大量的……']
+      ];
+      for (const [id, bad, good] of fixes) {
+        const cur = noteOf({ id });
+        if (cur && cur.includes(bad)) saveNote({ id }, cur.replace(bad, good));
+      }
     } catch (_) {}
     preloadSfx(opts.sfxStyle);
   }
@@ -129,12 +150,17 @@
   const meaningStore = () => window.CijianSimpleMeaningsStore;
   const notesStore = () => window.CijianNotesStore;
   const personalEdits = () => window.CIJIAN_PERSONAL_EDITS || {};
+  const resetSensesSet = () => new Set(ls.get(RESET_SENSES_KEY, []) || []);
+  const saveResetSenses = set => ls.set(RESET_SENSES_KEY, [...set]);
+  const clearedNotesSet = () => new Set(ls.get(CLEARED_NOTES_KEY, []) || []);
+  const saveClearedNotes = set => ls.set(CLEARED_NOTES_KEY, [...set]);
   function reviewedOf(w) {
     const r = window.cijianChapterReview?.[w.id];
     return r && r.chapter === w.chapter && r.word === w.word ? r : null;
   }
 
-  // Unified meaning resolution preserving 100% of user's custom meanings & backed-up edits
+  // Unified meaning resolution preserving 100% of user's custom meanings & backed-up edits,
+  // while allowing true "reset to default" even for pre-seeded personal-edits entries.
   function meaningGroups(w) {
     const ms = meaningStore();
     const original = selectCoreMeaning(reviewedOf(w)?.groups || [], w.meaningZh);
@@ -156,10 +182,12 @@
         if (mapped.length) return mapped;
       }
     } catch (_) {}
-    const backed = personalEdits()[w.id]?.senses;
-    if (Array.isArray(backed) && backed.length) {
-      const mapped = backed.map(s => ({ pos: s?.pos || '', text: (s?.meaning || s?.text || '').trim() })).filter(g => g.text);
-      if (mapped.length) return mapped;
+    if (!resetSensesSet().has(w.id)) {
+      const backed = personalEdits()[w.id]?.senses;
+      if (Array.isArray(backed) && backed.length) {
+        const mapped = backed.map(s => ({ pos: s?.pos || '', text: (s?.meaning || s?.text || '').trim() })).filter(g => g.text);
+        if (mapped.length) return mapped;
+      }
     }
     return fallback.meaning ? [{ pos: fallback.pos || '', text: fallback.meaning }] : [];
   }
@@ -223,11 +251,15 @@
       const legacy = localStorage.getItem(LEGACY_NOTE(w.id));
       if (legacy !== null) return legacy;
     } catch (_) {}
+    if (clearedNotesSet().has(w.id)) return '';
     return personalEdits()[w.id]?.note || '';
   }
 
   async function saveNote(w, text) {
     const clean = typeof text === 'string' && text.trim() ? text.replace(/\r\n?/g, '\n') : '';
+    const cleared = clearedNotesSet();
+    if (!clean && personalEdits()[w.id]?.note) { cleared.add(w.id); saveClearedNotes(cleared); }
+    else if (clean && cleared.has(w.id)) { cleared.delete(w.id); saveClearedNotes(cleared); }
     try { localStorage.setItem(LEGACY_NOTE(w.id), clean); } catch (_) {}
     if (notesStore()?.save) await notesStore().save(w.id, clean);
     searchCache.delete(w.id);
@@ -236,6 +268,8 @@
   async function saveMeanings(w, groups) {
     const clean = groups.map(g => ({ pos: (g.pos || '').trim(), text: (g.text || '').trim() })).filter(g => g.text);
     if (!clean.length) throw new Error('请至少填写一条中文释义。');
+    const rs = resetSensesSet();
+    if (rs.has(w.id)) { rs.delete(w.id); saveResetSenses(rs); }
     try { localStorage.setItem(LEGACY_SENSES(w.id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); } catch (_) {}
     if (meaningStore()?.saveGroups) await meaningStore().saveGroups(w, clean);
     searchCache.delete(w.id);
@@ -243,6 +277,11 @@
 
   async function resetMeanings(w) {
     try { localStorage.removeItem(LEGACY_SENSES(w.id)); } catch (_) {}
+    if (personalEdits()[w.id]?.senses) {
+      const rs = resetSensesSet();
+      rs.add(w.id);
+      saveResetSenses(rs);
+    }
     if (meaningStore()?.reset) await meaningStore().reset(w);
     searchCache.delete(w.id);
   }
@@ -262,7 +301,7 @@
     let s = searchCache.get(w.id);
     if (s === undefined) {
       const col = collocationsOf(w).map(c => c.en + ' ' + c.zh).join(' ');
-      s = (w.word + '\n' + plainMeaning(w) + '\n' + definitionEn(w) + '\n' + noteOf(w) + '\n' + col).toLowerCase();
+      s = (w.word + '\n' + plainMeaning(w) + '\n' + plainExtras(w) + '\n' + definitionEn(w) + '\n' + noteOf(w) + '\n' + col).toLowerCase();
       searchCache.set(w.id, s);
     }
     return s;
@@ -281,47 +320,122 @@
     return on;
   }
 
-  const progress = () => ls.get(PROG_KEY, {}) || {};
-  function markSeen(chapter, index) {
-    const p = progress();
-    if (!(p[chapter] >= index)) { p[chapter] = index; ls.set(PROG_KEY, p); }
+  function initSeenCache() {
+    seenCache = new Map();
+    const raw = ls.get(SEEN_KEY, null);
+    if (raw && typeof raw === 'object') {
+      for (const [ch, ids] of Object.entries(raw)) {
+        if (Array.isArray(ids)) seenCache.set(ch, new Set(ids.filter(id => byId.has(id))));
+      }
+      return;
+    }
+    // One-time migration from legacy max-index PROG_KEY for returning profiles
+    const legacy = ls.get(PROG_KEY, null);
+    if (legacy && typeof legacy === 'object') {
+      for (const [ch, maxIdx] of Object.entries(legacy)) {
+        const list = byChapter.get(ch);
+        if (list && typeof maxIdx === 'number' && maxIdx >= 0) {
+          const cap = Math.min(maxIdx + 1, list.length);
+          seenCache.set(ch, new Set(list.slice(0, cap).map(w => w.id)));
+        }
+      }
+      saveSeenCache();
+    }
   }
-  const seenCount = (p, id) => Math.min((p[id] ?? -1) + 1, byChapter.get(id)?.length || 0);
+  function saveSeenCache() {
+    if (!seenCache) return;
+    const obj = {};
+    for (const [ch, set] of seenCache.entries()) {
+      if (set.size) obj[ch] = [...set];
+    }
+    ls.set(SEEN_KEY, obj);
+  }
+  const progress = () => {
+    if (!seenCache) initSeenCache();
+    const obj = {};
+    for (const [ch, set] of seenCache.entries()) obj[ch] = set;
+    return obj;
+  };
+  function markSeenWord(wOrId) {
+    const w = typeof wOrId === 'string' ? byId.get(wOrId) : wOrId;
+    if (!w || !w.chapter || !byChapter.has(w.chapter)) return;
+    if (!seenCache) initSeenCache();
+    let set = seenCache.get(w.chapter);
+    if (!set) { set = new Set(); seenCache.set(w.chapter, set); }
+    if (!set.has(w.id)) { set.add(w.id); saveSeenCache(); }
+  }
+  function markSeen(chapter, index) {
+    const w = byChapter.get(chapter)?.[index];
+    if (w) markSeenWord(w);
+  }
+  const seenCount = (p, id) => {
+    const list = byChapter.get(id) || [];
+    if (!list.length) return 0;
+    const m = masteryMap();
+    const set = (p && p[id] instanceof Set) ? p[id] : (seenCache?.get(id) || new Set());
+    let n = 0;
+    for (const w of list) {
+      if (set.has(w.id) || m[w.id]) n++;
+    }
+    return n;
+  };
 
   const masteryMap = () => ls.get(MASTERY_KEY, {}) || {};
   const srsMap = () => ls.get(SRS_KEY, {}) || {};
 
+  function computeGoodStage(id, now = Date.now()) {
+    const m = masteryMap(), prev = srsMap()[id];
+    // Prevent accidental rapid double-clicks (<10m) from inflating SRS intervals (3d -> 7d -> 15d -> 30d)
+    if (m[id] === 'good' && prev?.reviewedAt && (now - prev.reviewedAt) < 10 * 60000 && prev.stage >= 2) {
+      return Math.min(prev.stage, SRS_INTERVALS.length - 1);
+    }
+    return Math.min(Math.max(2, (prev?.stage || 0) + 1), SRS_INTERVALS.length - 1);
+  }
+
   function nextIntervalLabel(id, rating) {
     if (rating === 'again') return SRS_LABELS[0] + '后';
     if (rating === 'vague') return SRS_LABELS[1] + '后';
-    const cur = srsMap()[id]?.stage || 0;
-    const next = Math.min(Math.max(2, cur + 1), SRS_INTERVALS.length - 1);
+    const next = computeGoodStage(id);
     return SRS_LABELS[next] + '后';
   }
 
-  function rateWord(id, rating, toggleOff = true) {
+  function clearWordRating(id) {
+    const m = masteryMap(), s = srsMap();
+    if (!m[id] && !s[id]) return false;
+    delete m[id];
+    delete s[id];
+    ls.set(MASTERY_KEY, m);
+    ls.set(SRS_KEY, s);
+    return true;
+  }
+
+  function rateWord(id, rating, toggleOff = false) {
     const m = masteryMap(), s = srsMap(), now = Date.now();
     if (toggleOff && m[id] === rating) {
       delete m[id];
       delete s[id];
       ls.set(MASTERY_KEY, m);
       ls.set(SRS_KEY, s);
-      return { state: '', goalReached: false };
+      return { state: '', goalReached: false, intervalLabel: '' };
     }
-    m[id] = rating;
     const prev = s[id] || { stage: 0, lapses: 0 };
+    let stage = 0;
     if (rating === 'again') {
+      stage = 0;
       s[id] = { stage: 0, reviewedAt: now, dueAt: now + SRS_INTERVALS[0], lapses: (prev.lapses || 0) + 1 };
     } else if (rating === 'vague') {
+      stage = 1;
       s[id] = { stage: 1, reviewedAt: now, dueAt: now + SRS_INTERVALS[1], lapses: prev.lapses || 0 };
     } else {
-      const stage = Math.min(Math.max(2, (prev.stage || 0) + 1), SRS_INTERVALS.length - 1);
+      stage = computeGoodStage(id, now);
       s[id] = { stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], lapses: prev.lapses || 0 };
     }
+    m[id] = rating;
     ls.set(MASTERY_KEY, m);
     ls.set(SRS_KEY, s);
+    markSeenWord(id);
     const goalReached = bumpActivity(id);
-    return { state: rating, goalReached };
+    return { state: rating, goalReached, intervalLabel: SRS_LABELS[stage] + '后' };
   }
 
   function dueWords() {
@@ -405,8 +519,14 @@
 
   function customMeaningIds() {
     const set = new Set();
-    try { Object.keys(meaningStore()?.exportData().entries || {}).forEach(id => set.add(id)); } catch (_) {}
-    Object.entries(personalEdits()).forEach(([id, v]) => { if (Array.isArray(v?.senses) && v.senses.length) set.add(id); });
+    try {
+      const entries = meaningStore()?.exportData().entries || {};
+      for (const [id, entry] of Object.entries(entries)) {
+        // Only count actual user-edited meanings; untouched packaged defaults stay in the curated default layer
+        if (window.CijianPackagedMeanings?.matches?.(id, entry)) continue;
+        set.add(id);
+      }
+    } catch (_) {}
     return set;
   }
   function countCustomMeanings() { return customMeaningIds().size; }
@@ -547,11 +667,25 @@
     for (const w of words) { const n = noteOf(w).trim(); if (n) notes[w.id] = n; }
     let simpleMeanings = null;
     try { simpleMeanings = meaningStore()?.exportData() || null; } catch (_) {}
+    if (!seenCache) initSeenCache();
+    const seen = {};
+    for (const [ch, set] of seenCache.entries()) if (set.size) seen[ch] = [...set];
+    let theme = '';
+    try { theme = localStorage.getItem(THEME_KEY) || ''; } catch (_) {}
     const payload = {
-      format: 'cijian-unified-backup', version: 2, exportedAt: new Date().toISOString(),
-      favorites: [...favSet()], notes, simpleMeanings,
-      mastery: masteryMap(), srs: srsMap(), progress: progress(),
-      activity: ls.get(ACT_KEY, {}), opts
+      format: 'cijian-unified-backup', version: 3, exportedAt: new Date().toISOString(),
+      favorites: [...favSet()],
+      notes,
+      clearedNotes: [...clearedNotesSet()],
+      resetSenses: [...resetSensesSet()],
+      simpleMeanings,
+      mastery: masteryMap(),
+      srs: srsMap(),
+      seen,
+      pos: ls.get(POS_KEY, null),
+      theme,
+      activity: ls.get(ACT_KEY, {}),
+      opts
     };
     downloadFile('cijian-backup-' + todayKey(0) + '.json', JSON.stringify(payload, null, 2), 'application/json');
   }
@@ -559,9 +693,15 @@
   async function parseBackupFile(file) {
     const data = JSON.parse(await file.text());
     if (!data || typeof data !== 'object') throw new Error('无效的 JSON 备份文件');
+    let customCount = 0;
+    if (data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object') {
+      for (const [id, entry] of Object.entries(data.simpleMeanings.entries)) {
+        if (!window.CijianPackagedMeanings?.matches?.(id, entry)) customCount++;
+      }
+    }
     const summary = {
       notes: data.notes && typeof data.notes === 'object' ? Object.values(data.notes).filter(t => typeof t === 'string' && t.trim()).length : 0,
-      meanings: data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object' ? Object.keys(data.simpleMeanings.entries).length : 0,
+      meanings: customCount,
       favorites: Array.isArray(data.favorites) ? data.favorites.filter(x => typeof x === 'string').length : 0,
       mastery: data.mastery && typeof data.mastery === 'object' ? Object.keys(data.mastery).length : 0,
       exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt.slice(0, 10) : ''
@@ -574,28 +714,96 @@
     if (Array.isArray(data.favorites)) {
       ls.set(FAV_KEY, [...new Set([...favSet(), ...data.favorites.filter(x => typeof x === 'string')])]);
     }
-    if (data.notes && typeof data.notes === 'object') {
-      for (const [id, text] of Object.entries(data.notes)) {
-        const w = byId.get(id);
-        if (w && typeof text === 'string' && text.trim()) await saveNote(w, text);
+    if (Array.isArray(data.clearedNotes)) {
+      const cleared = clearedNotesSet();
+      data.clearedNotes.forEach(id => { if (typeof id === 'string') cleared.add(id); });
+      saveClearedNotes(cleared);
+      for (const id of data.clearedNotes) {
+        if (typeof id === 'string') { try { localStorage.setItem(LEGACY_NOTE(id), ''); } catch (_) {} }
       }
     }
-    if (data.simpleMeanings?.entries && meaningStore()?.saveGroups) {
+    if (Array.isArray(data.resetSenses)) {
+      const rs = resetSensesSet();
+      data.resetSenses.forEach(id => { if (typeof id === 'string') rs.add(id); });
+      saveResetSenses(rs);
+    }
+    if (data.notes && typeof data.notes === 'object') {
+      const cleared = clearedNotesSet();
+      const batch = [];
+      for (const [id, text] of Object.entries(data.notes)) {
+        const w = byId.get(id);
+        if (!w || typeof text !== 'string' || !text.trim()) continue;
+        const clean = text.replace(/\r\n?/g, '\n');
+        cleared.delete(id);
+        try { localStorage.setItem(LEGACY_NOTE(id), clean); } catch (_) {}
+        batch.push({ id, text: clean });
+      }
+      saveClearedNotes(cleared);
+      if (batch.length) {
+        if (notesStore()?.saveBatch) await notesStore().saveBatch(batch);
+        else for (const it of batch) await notesStore()?.save?.(it.id, it.text);
+      }
+    }
+    if (data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object') {
+      const rs = resetSensesSet();
+      const batch = [];
       for (const [id, entry] of Object.entries(data.simpleMeanings.entries)) {
         const w = byId.get(id);
         if (!w) continue;
-        if (Array.isArray(entry?.groups) && entry.groups.length) await saveMeanings(w, entry.groups);
-        else if (typeof entry?.text === 'string' && entry.text.trim()) await saveMeanings(w, [{ pos: '', text: entry.text }]);
+        if (window.CijianPackagedMeanings?.matches?.(id, entry)) continue;
+        if (Array.isArray(entry?.groups) && entry.groups.length) {
+          const clean = entry.groups.map(g => ({ pos: (g?.pos || '').trim(), text: (g?.text || '').trim() })).filter(g => g.text);
+          if (!clean.length) continue;
+          rs.delete(id);
+          try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); } catch (_) {}
+          batch.push({ word: w, groups: clean, updatedAt: entry.updatedAt });
+        } else if (typeof entry?.text === 'string' && entry.text.trim()) {
+          rs.delete(id);
+          try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify([{ pos: '', meaning: entry.text.trim() }])); } catch (_) {}
+          batch.push({ word: w, text: entry.text.trim(), updatedAt: entry.updatedAt });
+        }
+      }
+      saveResetSenses(rs);
+      if (batch.length) {
+        if (meaningStore()?.saveBatch) await meaningStore().saveBatch(batch);
+        else for (const it of batch) await saveMeanings(it.word, it.groups || [{ pos: '', text: it.text }]);
       }
     }
+    searchCache = new Map();
     if (data.mastery && typeof data.mastery === 'object') ls.set(MASTERY_KEY, Object.assign(masteryMap(), data.mastery));
     if (data.srs && typeof data.srs === 'object') ls.set(SRS_KEY, Object.assign(srsMap(), data.srs));
-    if (data.progress && typeof data.progress === 'object') {
-      const p = progress();
-      for (const [ch, idx] of Object.entries(data.progress)) {
-        if (typeof idx === 'number' && !(p[ch] >= idx)) p[ch] = idx;
+    if (!seenCache) initSeenCache();
+    let seenChanged = false;
+    if (data.seen && typeof data.seen === 'object') {
+      for (const [ch, ids] of Object.entries(data.seen)) {
+        if (!byChapter.has(ch) || !Array.isArray(ids)) continue;
+        let set = seenCache.get(ch);
+        if (!set) { set = new Set(); seenCache.set(ch, set); }
+        for (const id of ids) {
+          if (byId.has(id) && !set.has(id)) { set.add(id); seenChanged = true; }
+        }
       }
-      ls.set(PROG_KEY, p);
+    }
+    if (data.progress && typeof data.progress === 'object') {
+      for (const [ch, idx] of Object.entries(data.progress)) {
+        const list = byChapter.get(ch);
+        if (!list || typeof idx !== 'number' || idx < 0) continue;
+        let set = seenCache.get(ch);
+        if (!set) { set = new Set(); seenCache.set(ch, set); }
+        const cap = Math.min(idx + 1, list.length);
+        for (let i = 0; i < cap; i++) {
+          if (!set.has(list[i].id)) { set.add(list[i].id); seenChanged = true; }
+        }
+      }
+    }
+    if (seenChanged) saveSeenCache();
+    if (data.pos && typeof data.pos === 'object' && data.pos.chapter && byChapter.has(data.pos.chapter)) {
+      ls.set(POS_KEY, data.pos);
+    }
+    if (data.theme === 'dark' || data.theme === 'light') {
+      try { localStorage.setItem(THEME_KEY, data.theme); } catch (_) {}
+      document.documentElement.dataset.theme = data.theme;
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', data.theme === 'dark' ? '#0e0e0d' : '#f7f6f2');
     }
     if (data.activity && typeof data.activity === 'object') {
       const a = ls.get(ACT_KEY, {}) || {};
@@ -626,9 +834,9 @@
         if (m[w.id] === 'again') tags.push('不认识');
         if (m[w.id] === 'vague') tags.push('模糊');
         if (favs.has(w.id)) tags.push('★');
-        const col = collocationsOf(w)[0];
+        const cols = collocationsOf(w);
         lines.push(`- **${w.word}** ${w.ipa || ''} — ${plainMeaning(w)}${tags.length ? ' `[' + tags.join(' · ') + ']`' : ''}`);
-        if (col) lines.push(`  - 搭配：*${col.en}* ${col.zh}`);
+        if (cols.length) lines.push(`  - 搭配：${cols.map(col => `*${col.en}*` + (col.zh ? ' ' + col.zh : '')).join('；')}`);
         const n = noteOf(w).trim();
         if (n) lines.push(`  - 笔记：${n.replace(/\n+/g, ' / ')}`);
       }
@@ -646,10 +854,10 @@
     const esc = s => '"' + String(s || '').replace(/"/g, '""') + '"';
     const rows = ['Word,IPA,Meaning,Definition,Collocation,Note,Chapter'];
     for (const w of picked) {
-      const col = collocationsOf(w)[0];
+      const cols = collocationsOf(w);
       rows.push([
         w.word, w.ipa || '', plainMeaning(w), definitionEn(w),
-        col ? col.en + (col.zh ? ' — ' + col.zh : '') : '',
+        cols.map(col => col.en + (col.zh ? ' — ' + col.zh : '')).join(' ; '),
         noteOf(w).trim().replace(/\n+/g, ' ; '),
         chapterName.get(w.chapter)
       ].map(esc).join(','));
@@ -966,7 +1174,7 @@
   }
 
   window.CijianStore = Object.freeze({
-    POS_KEY, PROG_KEY, MASTERY_KEY, SRS_KEY, ACT_KEY, OPT_KEY, FAV_KEY, SFX_STYLES,
+    POS_KEY, PROG_KEY, SEEN_KEY, MASTERY_KEY, SRS_KEY, ACT_KEY, OPT_KEY, FAV_KEY, SFX_STYLES,
     ls, opts, saveOpts, loadData, pad2, todayKey,
     get chapters() { return chapters; },
     get words() { return words; },
@@ -974,10 +1182,10 @@
     splitGlosses, meaningGroups, extraSenses, collocationsOf,
     noteOf, saveNote, saveMeanings, resetMeanings,
     spokenMeaning, plainMeaning, plainExtras, definitionEn, mediaUrl, haystack,
-    favSet, toggleFav, progress, markSeen, seenCount,
-    masteryMap, srsMap, rateWord, nextIntervalLabel, dueWords, nextDueInfo, hardWords, masteredCountIn, masteryStats,
+    favSet, toggleFav, progress, markSeen, markSeenWord, seenCount,
+    masteryMap, srsMap, rateWord, clearWordRating, nextIntervalLabel, dueWords, nextDueInfo, hardWords, masteredCountIn, masteryStats,
     bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
-    audio, zhAudio, stopAudio, playWord, onPlayState, get lastAudioError() { return lastAudioError; }, sfx, previewSfx, preloadSfx,
+    audio, zhAudio, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx, preloadSfx,
     exportAllBackup, parseBackupFile, applyBackupData, importAllBackup, exportNotesMarkdown, exportAnkiCsv
   });
 })();

@@ -736,7 +736,7 @@ thead .visibility-heading { padding-block: 0.45rem; }
   line-height: 1.12;
 }
 .detail-title-line .audio { flex: none; }
-#detail-ipa { margin: 0.35rem 0 0; color: var(--muted); font-size: 1rem; overflow-wrap: anywhere; }
+#detail-ipa { margin: 0.35rem 0 0; color: var(--muted); font-family: var(--ci-ipa-font); font-size: 0.96rem; letter-spacing: 0.02em; overflow-wrap: anywhere; }
 .detail-word-cover { min-inline-size: 2.5rem; }
 .detail-word-cover[aria-pressed="false"]::before { block-size: 0.85em; }
 .detail-header:has(.detail-word-cover[aria-pressed="false"]) #detail-ipa { visibility: hidden; user-select: none; }

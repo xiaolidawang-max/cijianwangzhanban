@@ -30,7 +30,7 @@
     const entries = Object.create(null);
     for (const [id, entry] of Object.entries(value.entries)) {
       const word = known(id);
-      if (!isObject(entry) || entry.word !== word || typeof entry.updatedAt !== 'string' || !Number.isFinite(Date.parse(entry.updatedAt))) throw new Error('笔记与词条不匹配：' + id);
+      if (!isObject(entry) || typeof entry.word !== 'string' || entry.word.toLowerCase() !== word.toLowerCase() || typeof entry.updatedAt !== 'string' || !Number.isFinite(Date.parse(entry.updatedAt))) throw new Error('笔记与词条不匹配：' + id);
       const text = normalizeText(entry.text);
       if (text) entries[id] = { word, text, updatedAt: entry.updatedAt };
     }
@@ -77,13 +77,39 @@
       return text;
     });
   }
+  async function saveBatch(items) {
+    if (!Array.isArray(items) || !items.length) return 0;
+    const prepared = [];
+    for (const item of items) {
+      try {
+        const word = known(item.id);
+        const text = normalizeText(item.text);
+        prepared.push({ id: item.id, word, text });
+      } catch (_) {}
+    }
+    if (!prepared.length) return 0;
+    return withLock(() => {
+      const entries = Object.assign(Object.create(null), readStrict().entries);
+      const ts = now();
+      for (const { id, word, text } of prepared) {
+        if (text) entries[id] = { word, text, updatedAt: ts };
+        else delete entries[id];
+      }
+      const updated = envelope(entries), raw = JSON.stringify(updated);
+      try { host.localStorage.setItem(KEY, raw); }
+      catch (_) { throw new Error('笔记保存失败，原笔记未被更改。请检查设备存储空间后重试。'); }
+      cachedRaw = raw; cachedState = updated; lastError = null;
+      notifyChange();
+      return prepared.length;
+    });
+  }
   function subscribe(listener) {
     const external = event => { if (event.key === null || event.key === KEY) listener(); };
     host.addEventListener(EVENT, listener); host.addEventListener('storage', external);
     return () => { host.removeEventListener(EVENT, listener); host.removeEventListener('storage', external); };
   }
   host.CijianNotesStore = Object.freeze({
-    KEY, EVENT, MAX_LENGTH, get, save, subscribe, validateBackup, notifyChange,
+    KEY, EVENT, MAX_LENGTH, get, save, saveBatch, subscribe, validateBackup, notifyChange,
     exportData: () => envelope(clone(readStrict().entries)),
     getLastError: () => { readSafe(); return lastError; }
   });
