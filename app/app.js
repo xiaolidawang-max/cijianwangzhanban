@@ -560,6 +560,12 @@
         idleTimer = setTimeout(() => { if (playing && !drawerOpen) theaterDlg.classList.add('th-idle'); }, 3200);
       }
     }
+    function speakTheaterOnce(w) {
+      if (!w || playing) return;
+      const pref = S.opts.autoSpeak ?? 'en';
+      if (pref === 'en') S.playWord(w, false);
+      else if (pref === 'both') S.playWord(w, true);
+    }
     function stopPlay() { playing = false; runId++; S.stopAudio(); clearTimeout(idleTimer); theaterDlg.classList.remove('th-idle'); }
     async function startPlay() {
       const q = queue();
@@ -577,6 +583,11 @@
         for (let r = 0; r < reps; r++) {
           ok = await S.playWord(w);
           if (!playing || run !== runId) return;
+          if (!ok && S.lastAudioError === 'NotAllowedError') {
+            stopPlay(); render();
+            toast('音频被浏览器拦截，请点击页面或用 Chrome / Edge 打开');
+            return;
+          }
           if (r < reps - 1) await sleep(350);
           if (!playing || run !== runId) return;
         }
@@ -600,6 +611,7 @@
       S.sfx('flip');
       render();
       if (was) startPlay();
+      else speakTheaterOnce(list[idx]);
     }
 
     function rateInTheater(r) {
@@ -677,7 +689,10 @@
           h('div', { class: 'th-copy' },
             h('p', { class: 'th-ch' }, 'Chapter ' + pad2(S.chapterNo.get(w.chapter)) + ' · ' + S.chapterName.get(w.chapter)),
             h('h2', { class: 'th-word', lang: 'en' }, w.word),
-            h('p', { class: 'th-ipa', lang: 'en' }, w.ipa || ''),
+            h('div', { class: 'th-ipa-row' },
+              w.ipa ? h('p', { class: 'th-ipa', lang: 'en' }, w.ipa) : null,
+              h('button', { type: 'button', class: 'th-spk', 'data-sfx': 'none', 'aria-label': '朗读 ' + w.word, title: '试听当前词发音',
+                onclick: () => { if (playing) { stopPlay(); render(); } S.playWord(w); } }, icon('speaker', 'sm'))),
             h('p', { class: 'th-meaning' }, S.plainMeaning(w)),
             col ? h('div', { class: 'th-colloc' }, h('b', { lang: 'en' }, blurW ? blankWord(col.en, w.word) : col.en), col.zh ? h('span', null, col.zh) : null) : null))
           : h('div', { style: 'display:grid;place-items:center;gap:.8rem;color:rgba(244,243,239,.72);z-index:2;text-align:center' },
@@ -700,6 +715,7 @@
 
       const next = list[idx + 1];
       if (next?.imageUrl) { const im = new Image(); im.src = S.mediaUrl(next.imageUrl); }
+      S.zhAudio()?.warm?.(list, idx, S.spokenMeaning);
     }
 
     const onClickOutside = e => {
@@ -734,6 +750,7 @@
     theaterDlg.setAttribute('tabindex', '-1');
     theaterDlg.showModal();
     theaterDlg.focus({ preventScroll: true });
+    if (q0[idx]) speakTheaterOnce(q0[idx]);
   }
 
   // ================= ROUTING =================

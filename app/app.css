@@ -1187,7 +1187,16 @@ html[data-theme="dark"] .sp-thumb { background: #1e1e1b; border-color: rgba(255,
 .th-ch { font-size: .75rem; letter-spacing: .15em; text-transform: uppercase; color: #6fd8b6; font-weight: 600; margin-bottom: .7rem; }
 .th-word-row { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
 .th-word { margin: 0; font: 500 clamp(3.1rem, 5.4vw, 5.2rem)/1.02 var(--serif); letter-spacing: -.028em; color: #fff; transition: color .22s, text-shadow .22s; }
-.th-ipa { margin: .55rem 0 1.2rem; font: 400 1.35rem var(--serif); color: rgba(244,243,239,.62); transition: color .22s, text-shadow .22s; }
+.th-ipa-row { display: flex; align-items: center; gap: .6rem; margin: .55rem 0 1.2rem; }
+.th-ipa { margin: 0; font: 400 1.35rem var(--serif); color: rgba(244,243,239,.62); transition: color .22s, text-shadow .22s; }
+.th-spk {
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.07);
+  color: rgba(244,243,239,.88); display: inline-grid; place-items: center; flex: none;
+  transition: background .14s, border-color .14s, transform .1s;
+}
+.th-spk:hover { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.32); color: #fff; }
+.th-spk:active { transform: scale(.94); }
 .th-meaning { margin: 0; font-size: clamp(1.45rem, 2.1vw, 1.95rem); font-weight: 600; color: #eab670; line-height: 1.45; transition: color .22s, text-shadow .22s; }
 .th-extras { margin: .42rem 0 0; font-size: clamp(1.02rem, 1.3vw, 1.18rem); color: rgba(244,243,239,.82); line-height: 1.5; transition: color .22s, text-shadow .22s; }
 .th-extras .pos { font: italic 500 .96rem var(--serif); color: rgba(244,243,239,.48); margin-right: .32rem; }
