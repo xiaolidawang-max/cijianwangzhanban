@@ -340,6 +340,8 @@ html[data-theme="dark"] .mini-ring .t, html[data-theme="dark"] .ring .track { st
 .crumb-sub { color: var(--muted); font-size: .82rem; white-space: nowrap; }
 .top-actions { display: flex; align-items: center; justify-content: flex-end; gap: .25rem; flex: none; }
 .top-sep { width: 1px; height: 16px; background: var(--line-2); margin: 0 .25rem; flex: none; }
+.btn.top-mask { height: 30px; padding: 0 .54rem; font-size: .78rem; gap: .28rem; }
+.btn.top-mask[aria-pressed="true"] { font-weight: 600; }
 
 /* ================= CONTROLS: BUTTONS & SHADCN TABS ================= */
 .btn {
@@ -679,17 +681,17 @@ html[data-theme="dark"] .art { background: #10100f; }
 .srs-chip[aria-pressed="true"] small, .srs-chip[aria-pressed="true"] kbd { color: inherit; opacity: .78; border-color: currentColor; background: transparent; }
 
 .play-settings {
-  display: grid; gap: .52rem;
-  padding: .62rem clamp(1rem, 2vw, 2.2rem);
+  display: grid; gap: .44rem;
+  padding: .56rem clamp(1rem, 2vw, 2.2rem);
   border-top: 1px solid var(--line); background: var(--paper);
   font-size: .78rem; color: var(--muted);
 }
-.ps-row { display: flex; flex-wrap: wrap; align-items: center; gap: .42rem .58rem; }
-.ps-row + .ps-row { padding-top: .52rem; border-top: 1px dashed var(--line); }
+.ps-row { display: flex; flex-wrap: wrap; align-items: center; gap: .38rem .72rem; }
+.ps-row + .ps-row { padding-top: .44rem; border-top: 1px dashed var(--line); }
 .ps-group { display: inline-flex; align-items: center; gap: .28rem; transition: opacity .15s; }
 .ps-group.ps-dim { opacity: .48; }
 .ps-group > span { font-weight: 600; color: var(--faint); font-size: .7rem; white-space: nowrap; }
-.play-settings .seg.compact button { padding: 0 .38rem; height: 25px; font-size: .73rem; }
+.play-settings .seg.compact button { padding: 0 .42rem; height: 24px; font-size: .73rem; }
 
 /* Inline Number Jump Input (replaces ugly native window.prompt!) */
 .pos-jump-form { display: inline-flex; align-items: center; gap: .28rem; height: 28px; padding: 0 .42rem; border-radius: var(--r-sm); border: 1px solid var(--accent); background: var(--paper); box-shadow: 0 0 0 3px var(--soft); font-size: .78rem; color: var(--muted); }

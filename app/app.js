@@ -811,10 +811,10 @@
           e.currentTarget.blur(); switchMode(k);
         } }, icon(ic, 'sm'), lbl))));
 
-    const blurWBtn = h('button', { type: 'button', class: 'icon-btn bare', 'data-sfx': 'none', 'aria-pressed': String(S.opts.hideWord), 'aria-label': '遮住英文单词（H）', title: '遮住英文（H）',
-      onclick: () => { S.opts.hideWord = !S.opts.hideWord; S.saveOpts(); S.sfx(S.opts.hideWord ? 'toggleOn' : 'toggleOff'); syncTopActions(); syncLayout(); renderStage(); } }, icon('eye-off'));
-    const blurMBtn = h('button', { type: 'button', class: 'icon-btn bare', 'data-sfx': 'none', 'aria-pressed': String(S.opts.hideMeaning), 'aria-label': '遮住中文释义', title: '遮住中文释义',
-      onclick: () => { S.opts.hideMeaning = !S.opts.hideMeaning; S.saveOpts(); S.sfx(S.opts.hideMeaning ? 'toggleOn' : 'toggleOff'); syncTopActions(); syncLayout(); renderStage(); } }, icon('eye'));
+    const blurWBtn = h('button', { type: 'button', class: 'btn quiet top-mask', 'data-sfx': 'none', 'aria-pressed': String(S.opts.hideWord), 'aria-label': '遮住英文单词', title: '遮住英文单词（快捷键 H 循环切换）',
+      onclick: () => { S.opts.hideWord = !S.opts.hideWord; S.saveOpts(); S.sfx(S.opts.hideWord ? 'toggleOn' : 'toggleOff'); syncTopActions(); syncLayout(); renderStage(); } }, icon('eye-off', 'sm'), '遮英文');
+    const blurMBtn = h('button', { type: 'button', class: 'btn quiet top-mask', 'data-sfx': 'none', 'aria-pressed': String(S.opts.hideMeaning), 'aria-label': '遮住中文释义', title: '遮住中文释义（快捷键 H 循环切换）',
+      onclick: () => { S.opts.hideMeaning = !S.opts.hideMeaning; S.saveOpts(); S.sfx(S.opts.hideMeaning ? 'toggleOn' : 'toggleOff'); syncTopActions(); syncLayout(); renderStage(); } }, icon('eye-off', 'sm'), '遮中文');
     const theaterBtn = h('button', { type: 'button', class: 'btn', title: '沉浸连播剧场（F）', onclick: () => openTheater(chapter, current()?.id) }, icon('cinema', 'sm'), '沉浸剧场');
     const shuffleBtn = h('button', { type: 'button', class: 'icon-btn bare', 'data-sfx': 'none', 'aria-label': '随机一词', title: '随机一词（R）', onclick: () => shuffle() }, icon('shuffle'));
     const railToggle = h('button', { type: 'button', class: 'icon-btn bare rail-toggle', 'data-sfx': 'none', 'aria-pressed': String(S.opts.rail), 'aria-label': '展开或收起词列', title: '展开/收起词列（]）',
@@ -940,6 +940,16 @@
     }
     onSidebarChapterPick = selectChapter;
 
+    function autoSpeakCurrent() {
+      const w = current();
+      if (!w || auto) return;
+      if (mode === 'typing') { S.playWord(w, false); return; }
+      if (mode !== 'card') return;
+      const pref = S.opts.autoSpeak ?? 'en';
+      if (pref === 'en') S.playWord(w, false);
+      else if (pref === 'both') S.playWord(w, true);
+    }
+
     function go(i, keepAuto) {
       const items = list();
       if (i < 0 || i >= items.length || i === index) return;
@@ -948,7 +958,7 @@
       const dir = i > index ? 'next' : 'prev';
       index = i; typed = ''; showHint = false; wordWrong = 0;
       renderStage(dir); renderRail(); persist(); if (!deck) syncSidebar();
-      if (mode === 'typing' && !keepAuto && current()) S.playWord(current(), false);
+      if (!keepAuto) autoSpeakCurrent();
     }
     function shuffle() {
       if (list().length < 2) return;
@@ -969,6 +979,7 @@
           sessionQueue.splice(index, 1);
           if (index >= sessionQueue.length) index = Math.max(0, sessionQueue.length - 1);
           syncTopActions(); syncLayout(); renderCrumb(); renderStage('next'); renderRail();
+          if (sessionQueue.length) setTimeout(autoSpeakCurrent, 180);
           return;
         }
         if (r === 'again') {
@@ -979,6 +990,7 @@
           if (index >= sessionQueue.length) index = 0;
           toast('已标为不认识，稍后本轮再复习');
           renderCrumb(); renderStage('next'); renderRail();
+          if (sessionQueue.length > 1) setTimeout(autoSpeakCurrent, 180);
           return;
         }
         // vague: keep in session and advance smoothly if more remain
@@ -1241,11 +1253,14 @@
       const sfxToggle = h('input', { type: 'checkbox', 'data-sfx-switch': '1', checked: sfxOn, onchange: e => { S.opts.sfx = e.target.checked; S.saveOpts(); syncSfxBtn(); if (S.opts.sfx) S.sfx('toggleOn', true); renderStage(); } });
       const curStyle = S.opts.sfxStyle || 'topre';
       const curVol = typeof S.opts.sfxVolume === 'number' ? S.opts.sfxVolume : 0.75;
+      const curAutoSpeak = S.opts.autoSpeak ?? 'en';
       return h('div', { class: 'play-settings', role: 'region', 'aria-label': '播放与音效设置' },
         h('div', { class: 'ps-row' },
-          h('label', { class: 'switch', 'data-sfx': 'none' }, zhToggle, '中文朗读'),
-          h('div', { class: 'ps-group' }, h('span', null, '语速'), segOf([[0.75, '0.75×'], [1, '1.0×'], [1.25, '1.25×'], [1.5, '1.5×']], S.opts.rate, v => { S.opts.rate = v; })),
-          h('div', { class: 'ps-group' }, h('span', null, '重复'), segOf([[1, '1遍'], [2, '2遍'], [3, '3遍']], S.opts.repeats, v => { S.opts.repeats = v; })),
+          h('div', { class: 'ps-group' }, h('span', null, '切词自动读'), segOf([['off', '关'], ['en', '读英文'], ['both', '读中英']], curAutoSpeak, v => { S.opts.autoSpeak = v; })),
+          h('label', { class: 'switch', 'data-sfx': 'none' }, zhToggle, '试听中文'),
+          h('div', { class: 'ps-group' }, h('span', null, '语速'), segOf([[0.75, '0.75×'], [1, '1.0×'], [1.25, '1.25×'], [1.5, '1.5×']], S.opts.rate, v => { S.opts.rate = v; }))),
+        h('div', { class: 'ps-row' },
+          h('div', { class: 'ps-group' }, h('span', null, '连播重复'), segOf([[1, '1遍'], [2, '2遍'], [3, '3遍']], S.opts.repeats, v => { S.opts.repeats = v; })),
           h('div', { class: 'ps-group' }, h('span', null, '顺序'), segOf([[false, '英→中'], [true, '中→英']], S.opts.zhFirst, v => { S.opts.zhFirst = v; })),
           h('div', { class: 'ps-group' }, h('span', null, '停顿'), segOf([[0.2, '0.2s'], [0.6, '0.6s'], [1, '1s'], [2, '2s']], S.opts.gap, v => { S.opts.gap = v; }))),
         h('div', { class: 'ps-row' },
@@ -1894,6 +1909,7 @@
             h('h2', { style: 'margin-top:1.3rem' }, '学习与播放设置'),
             h('div', { class: 'settings' },
               h('div', { class: 'setting' }, h('span', null, '每日学习目标', h('small', null, '侧栏实时追踪完成度')), segOf([[15, '15 词'], [30, '30 词'], [50, '50 词'], [100, '100 词']], S.opts.dailyGoal, v => { S.opts.dailyGoal = v; })),
+              h('div', { class: 'setting' }, h('span', null, '切词自动朗读', h('small', null, '切到下一词时自动播放发音')), segOf([['off', '关'], ['en', '读英文'], ['both', '读中英']], S.opts.autoSpeak ?? 'en', v => { S.opts.autoSpeak = v; })),
               h('label', { class: 'setting', 'data-sfx': 'none' }, h('span', null, '试听时朗读中文', h('small', null, '先读英文，再读中文释义')), h('span', { class: 'switch' }, zhSwitch)),
               h('label', { class: 'setting', 'data-sfx': 'none' }, h('span', null, '点击与按键音效', h('small', null, 'MIT 实录多采样与五声音阶混合引擎')), h('span', { class: 'switch' }, sfxSwitch)),
               h('div', { class: 'setting' }, h('span', null, '交互音色', h('small', null, '点击即试听')), segOf(S.SFX_STYLES.map(s => [s.id, s.name, s.desc]), S.opts.sfxStyle || 'topre', v => { S.opts.sfxStyle = v; S.opts.sfx = true; syncSfxBtn(); S.previewSfx(v); }, true)),

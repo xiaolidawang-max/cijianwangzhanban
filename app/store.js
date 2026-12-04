@@ -53,7 +53,7 @@
   };
 
   const opts = Object.assign({
-    zh: true, gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
+    zh: true, autoSpeak: 'en', gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
     sidebar: true, rail: true, thumbs: false, dailyGoal: 30,
     hideWord: false, hideMeaning: false, sfx: true, sfxStyle: 'topre', sfxVolume: 0.75,
     quizImgShowZh: false,
