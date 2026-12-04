@@ -178,13 +178,6 @@
     return out;
   }
 
-  function extraSensesNode(w, cls = 'extra-senses') {
-    const extras = S.extraSenses(w);
-    if (!extras.length) return null;
-    return h('div', { class: cls }, extras.map(g =>
-      h('span', { class: 'mgroup' }, g.pos ? h('span', { class: 'pos' }, g.pos) : null, h('span', null, g.text))));
-  }
-
   function favButton(w, extraCls = '', onToggle, btnOpts = {}) {
     const on = S.favSet().has(w.id);
     const maskWord = Boolean(btnOpts?.maskWord);
@@ -470,7 +463,6 @@
               !maskWord ? ipaNodes(w, 'ipa', 'th-uk-ipa') : null,
               h('button', { type: 'button', class: 'lb-spk', 'data-sfx': 'none', 'aria-label': '试听发音（Space）', title: '试听发音（Space）', onclick: () => S.playWord(w, false) }, icon('speaker', 'xs'))),
             h('p', null, maskMeaning ? '中文释义已隐藏' : S.plainMeaning(w)),
-            !maskMeaning ? extraSensesNode(w, 'lb-extras') : null,
             !maskWord && S.definitionEn(w) ? h('p', { class: 'def', lang: 'en' }, S.definitionEn(w)) : null),
           h('div', { class: 'lb-cap-side' },
             col ? [h('b', { class: 'lb-cap-col', lang: 'en' }, maskWord ? blankWord(col.en, w.word) : col.en), !maskMeaning && col.zh ? h('p', { class: 'lb-cap-colzh' }, col.zh) : null] : null,
@@ -819,7 +811,6 @@
             h('button', { type: 'button', class: 'th-spk', 'data-sfx': 'none', 'aria-label': blurW ? '朗读当前词' : '朗读 ' + w.word, title: '试听当前词发音',
               onclick: () => { if (playing) { stopPlay(); render(); } S.playWord(w); } }, icon('speaker', 'sm'))),
           h('p', { class: 'th-meaning' }, S.plainMeaning(w)),
-          extraSensesNode(w, 'th-extras'),
           col ? h('div', { class: 'th-colloc' }, h('b', { lang: 'en' }, blurW ? blankWord(col.en, w.word) : col.en), col.zh ? h('span', null, col.zh) : null) : null))
         : h('div', { style: 'display:grid;place-items:center;gap:.8rem;color:rgba(244,243,239,.72);z-index:2;text-align:center' },
             h('div', null, '当前范围没有可连播的单词'),
@@ -828,7 +819,7 @@
       if (w && (blurW || blurM)) {
         thStage.addEventListener('click', e => {
           if (e.target.closest('button, a')) return;
-          const target = e.target.closest('.th-word, .th-ipa, .th-uk-ipa, .th-meaning, .th-extras, .th-colloc');
+          const target = e.target.closest('.th-word, .th-ipa, .th-uk-ipa, .th-meaning, .th-colloc');
           if (target) target.classList.toggle('is-peek');
         });
       }
@@ -1159,7 +1150,9 @@
         const found = curId ? sessionQueue.findIndex(x => x.id === curId) : -1;
         index = found >= 0 ? found : Math.min(index, Math.max(0, sessionQueue.length - 1));
       }
-      syncTopActions(); syncLayout(); renderCrumb(); renderStage(); renderRail();
+      syncTopActions(); syncLayout(); renderCrumb();
+      if (mode === 'quiz') renderQuiz(); else renderStage();
+      renderRail();
     };
 
     function autoSpeakCurrent() {
@@ -1209,7 +1202,9 @@
         sessionQueue = snapshotDeck(deck);
         if (index >= sessionQueue.length) index = Math.max(0, sessionQueue.length - 1);
       }
-      syncTopActions(); syncLayout(); renderCrumb(); renderStage(); renderRail();
+      syncTopActions(); syncLayout(); renderCrumb();
+      if (mode === 'quiz') renderQuiz(); else renderStage();
+      renderRail();
       toast('已清除熟悉度标记');
     }
     function rateCurrent(r) {
@@ -1579,7 +1574,7 @@
         const cls = 'quiz-opt' + (quizPicked !== null ? (isCorrect ? ' ok' : isPicked ? ' bad' : '') : '');
         return h('button', { type: 'button', class: cls, 'data-sfx': 'none', disabled: quizPicked !== null, onclick: () => answerQuiz(opt) },
           h('span', { class: 'qk num' }, String(idx + 1)),
-          h('span', { lang: quizType === 'img2en' ? 'en' : 'zh-CN', style: quizType === 'img2en' ? 'font-family:var(--serif);font-size:1.12rem' : '' },
+          h('span', { lang: quizType === 'img2en' ? 'en' : 'zh-CN', style: quizType === 'img2en' ? 'font-family:var(--display);font-size:1.12rem' : '' },
             quizType === 'en2zh' ? S.plainMeaning(opt) : opt.word));
       }));
       const showZhNow = quizPeekZh || quizPicked !== null;
@@ -1695,7 +1690,6 @@
       const w = current(), note = S.noteOf(w).trim(), mState = S.masteryMap()[w.id] || '';
       const img = S.mediaUrl(w.imageUrl);
       const collocs = S.collocationsOf(w);
-      const extras = S.extraSenses(w);
       const maskEn = mode === 'typing' || (mode === 'card' && S.opts.hideWord);
       const maskZh = mode === 'card' && S.opts.hideMeaning;
 
@@ -1786,7 +1780,6 @@
       const plateJumpBtn = h('button', { type: 'button', class: 'plate num', title: '点击输入序号跳转', onclick: () => inlineJump(plateJumpBtn, index + 1, total, n => go(n - 1)) }, 'No. ' + pad3(index + 1) + ' / ' + total);
       let copyMain;
       const exampleJumpBtn = w.exampleEn ? h('button', { type: 'button', class: 'plate', title: '滚动查看双语例句', onclick: () => copyMain?.scrollTo({ top: copyMain.scrollHeight, behavior: 'smooth' }) }, '例句 ↓') : null;
-      const extraSensesEl = extras.length ? extraSensesNode(w) : null;
 
       copyMain = h('div', { class: 'copy-main' },
         h('div', { class: 'entry-meta' },
@@ -1798,7 +1791,6 @@
         headBlock,
         h('div', { class: 'pron' }, ipaNodes(w), speakerButton(w, '只听英文发音', { maskWord: maskEn })),
         h('div', { class: 'meaning-row' }, meaningNode(w), editMeaningBtn),
-        extraSensesEl,
         def ? h('p', { class: 'def', lang: 'en' }, maskEn ? blankWord(def, w.word) : def) : null,
         collocEl,
         w.exampleEn ? [h('hr', { class: 'rule' }), h('p', { class: 'label' }, '例句'),
@@ -1846,8 +1838,8 @@
           h('div', { class: 'foot-right' }, srsGroup)));
       if (blurCls) {
         card.addEventListener('click', e => {
-          if (e.target.closest('button, a, input, textarea, summary')) return;
-          const target = e.target.closest('.headword, .pron, .meaning-row, .extra-senses, .def, .colloc-list li, .example, .note-card:not(.is-empty)');
+          if (e.target.closest('button, a, input, textarea')) return;
+          const target = e.target.closest('.headword, .pron, .meaning-row, .def, .colloc-list li, .example, .note-card:not(.is-empty)');
           if (target) target.classList.toggle('is-peek');
         });
       }
@@ -2185,7 +2177,6 @@
     detailUnsubPlay?.(); detailUnsubPlay = null;
     noteDirty = false;
     const w = ctx.list[ctx.i], total = ctx.list.length, img = S.mediaUrl(w.imageUrl), def = S.definitionEn(w), collocs = S.collocationsOf(w);
-    const extras = S.extraSenses(w);
     const mState = S.masteryMap()[w.id] || '';
     const noteBox = h('textarea', { class: 'note-box', 'aria-label': '我的笔记', maxlength: '5000', placeholder: `写下联想、搭配或易错点…（${MOD}+Enter 立刻保存，离开自动保存）` });
     noteBox.value = S.noteOf(w);
@@ -2200,17 +2191,11 @@
     noteBox.addEventListener('blur', async () => { if (await saveNoteIfDirty()) saved.textContent = noteBox.value.trim() ? '已保存' : ''; });
     const closeBtn = h('button', { type: 'button', class: 'icon-btn d-close' + (img ? '' : ' plain'), 'aria-label': '关闭', onclick: () => detailDlg.close() }, icon('close'));
     const editMeaningBtn = h('button', { type: 'button', class: 'edit-inline', 'aria-label': '编辑中文释义', title: '编辑中文释义', onclick: () => openMeaningEditor(w, () => renderDetail()) }, icon('edit'));
-    const rateInDetail = r => {
-      const { state, goalReached, intervalLabel } = S.rateWord(w.id, r, false);
-      S.sfx(goalReached ? 'celebrate' : state);
-      toast(goalReached ? '今日学习目标已达成！' : r === 'again' ? '已标为不认识 · 10分钟后复习' : r === 'vague' ? '已标为模糊 · 12小时后复习' : '已掌握 · ' + intervalLabel);
-      syncSidebar(); renderDetail();
-    };
     const dSrs = h('div', { class: 'd-srs-bar' },
       h('span', { class: 'label', style: 'margin:0' }, '熟悉度标记'),
       h('div', { class: 'srs-group', role: 'group', 'aria-label': '标记熟悉度' },
         [['again', '不认识', '1'], ['vague', '模糊', '2'], ['good', '已掌握', '3']].map(([r, label, k]) =>
-          h('button', { type: 'button', class: 'srs-chip', 'data-r': r, 'data-sfx': 'none', 'aria-pressed': String(mState === r), title: label + '（' + k + '）', onclick: () => rateInDetail(r) },
+          h('button', { type: 'button', class: 'srs-chip', 'data-r': r, 'data-sfx': 'none', 'aria-pressed': String(mState === r), title: label + '（' + k + '）', onclick: () => rateDetailWord(w, r) },
             h('span', { class: 's-dot', 'aria-hidden': 'true' }), label, h('kbd', null, k))),
         mState ? h('button', { type: 'button', class: 'btn quiet', style: 'height:30px;padding:0 .5rem;font-size:.75rem', title: '清除熟悉度标记', onclick: () => { S.clearWordRating(w.id); S.sfx('tap'); toast('已清除熟悉度标记'); syncSidebar(); renderDetail(); } }, '清除') : null));
 
@@ -2235,7 +2220,6 @@
         h('div', { class: 'headword-row' }, h('h2', { class: 'headword', id: 'd-word', lang: 'en' }, w.word), favButton(w)),
         h('div', { class: 'pron' }, ipaNodes(w), dPlayBtn),
         h('div', { class: 'meaning-row' }, meaningNode(w), editMeaningBtn),
-        extras.length ? h('div', { class: 'd-extras-box' }, h('p', { class: 'label' }, '扩展义项 / 其他词性'), extraSensesNode(w)) : null,
         def ? h('p', { class: 'def', lang: 'en' }, def) : null,
         collocs.length ? h('div', { class: 'colloc-inline' },
           h('p', { class: 'label' }, '雅思高频搭配'),
@@ -2255,6 +2239,12 @@
     scroller.scrollTop = 0;
     requestAnimationFrame(() => scroller.focus({ preventScroll: true }));
   }
+  function rateDetailWord(w, r) {
+    const { state, goalReached, intervalLabel } = S.rateWord(w.id, r, false);
+    S.sfx(goalReached ? 'celebrate' : state);
+    toast(goalReached ? '今日学习目标已达成！' : r === 'again' ? '已标为不认识 · 10分钟后复习' : r === 'vague' ? '已标为模糊 · 12小时后复习' : '已掌握 · ' + intervalLabel);
+    syncSidebar(); renderDetail();
+  }
   async function stepDetail(d) {
     const next = ctx.i + d;
     if (next < 0 || next >= ctx.list.length) return;
@@ -2269,11 +2259,7 @@
     else if (e.key === ' ' && w) { e.preventDefault(); if (S.isPlaying) S.stopAudio(); else S.playWord(w); }
     else if (['1', '2', '3'].includes(e.key) && w) {
       e.preventDefault();
-      const r = e.key === '1' ? 'again' : e.key === '2' ? 'vague' : 'good';
-      const { state, goalReached, intervalLabel } = S.rateWord(w.id, r, false);
-      S.sfx(goalReached ? 'celebrate' : state);
-      toast(goalReached ? '今日学习目标已达成！' : r === 'again' ? '已标为不认识 · 10分钟后复习' : r === 'vague' ? '已标为模糊 · 12小时后复习' : '已掌握 · ' + intervalLabel);
-      syncSidebar(); renderDetail();
+      rateDetailWord(w, e.key === '1' ? 'again' : e.key === '2' ? 'vague' : 'good');
     }
   });
   detailDlg.addEventListener('click', e => { if (e.target === detailDlg) detailDlg.close(); });

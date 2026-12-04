@@ -364,10 +364,6 @@
     if (!set) { set = new Set(); seenCache.set(w.chapter, set); }
     if (!set.has(w.id)) { set.add(w.id); saveSeenCache(); }
   }
-  function markSeen(chapter, index) {
-    const w = byChapter.get(chapter)?.[index];
-    if (w) markSeenWord(w);
-  }
   const seenCount = (p, id) => {
     const list = byChapter.get(id) || [];
     if (!list.length) return 0;
@@ -815,11 +811,6 @@
     if (data.opts && typeof data.opts === 'object') { Object.assign(opts, data.opts); saveOpts(); }
   }
 
-  async function importAllBackup(file) {
-    const { data } = await parseBackupFile(file);
-    await applyBackupData(data);
-  }
-
   function exportNotesMarkdown() {
     const m = masteryMap(), favs = favSet();
     let total = 0;
@@ -1174,18 +1165,18 @@
   }
 
   window.CijianStore = Object.freeze({
-    POS_KEY, PROG_KEY, SEEN_KEY, MASTERY_KEY, SRS_KEY, ACT_KEY, OPT_KEY, FAV_KEY, SFX_STYLES,
+    POS_KEY, ACT_KEY, SFX_STYLES,
     ls, opts, saveOpts, loadData, pad2, todayKey,
     get chapters() { return chapters; },
     get words() { return words; },
     byChapter, byId, chapterName, chapterNo, chapterEn,
-    splitGlosses, meaningGroups, extraSenses, collocationsOf,
+    splitGlosses, meaningGroups, collocationsOf,
     noteOf, saveNote, saveMeanings, resetMeanings,
     spokenMeaning, plainMeaning, plainExtras, definitionEn, mediaUrl, haystack,
-    favSet, toggleFav, progress, markSeen, markSeenWord, seenCount,
-    masteryMap, srsMap, rateWord, clearWordRating, nextIntervalLabel, dueWords, nextDueInfo, hardWords, masteredCountIn, masteryStats,
+    favSet, toggleFav, progress, markSeenWord, seenCount,
+    masteryMap, rateWord, clearWordRating, nextIntervalLabel, dueWords, nextDueInfo, hardWords, masteredCountIn, masteryStats,
     bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
-    audio, zhAudio, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx, preloadSfx,
-    exportAllBackup, parseBackupFile, applyBackupData, importAllBackup, exportNotesMarkdown, exportAnkiCsv
+    zhAudio, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx,
+    exportAllBackup, parseBackupFile, applyBackupData, exportNotesMarkdown, exportAnkiCsv
   });
 })();
