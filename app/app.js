@@ -163,6 +163,13 @@
       onclick: () => { S.opts.sidebar = S.opts.sidebar === false; S.saveOpts(); syncShellSidebar(); S.sfx(S.opts.sidebar ? 'toggleOn' : 'toggleOff'); }
     }, icon('sidebar-left'));
   }
+  function makeHomeBtn(cls = '') {
+    return h('a', {
+      class: 'btn quiet top-home' + (cls ? ' ' + cls : ''),
+      href: '#/study', title: '返回学习首页',
+      onclick: e => { if (location.hash === '#/study') { e.preventDefault(); route(); } }
+    }, icon('home', 'sm'), '首页');
+  }
 
   function syncSidebar() {
     navTotal.textContent = fmt(S.words.length);
@@ -214,6 +221,7 @@
     const listEl = h('ul', { class: 'sp-list', role: 'listbox' });
 
     const quickCommands = [
+      { id: 'home', name: '返回学习首页', sub: '回到当前学习词卡主页', keys: 'home 首页 返回 主页', ic: 'home', run: () => { if (location.hash === '#/study') route(); else location.hash = '#/study'; } },
       { id: 'theme', name: '切换日间 / 夜间模式', sub: '外观主题', keys: 'theme 暗黑 夜间 日间 主题', ic: 'moon', run: () => document.getElementById('theme')?.click() },
       { id: 'theater', name: '进入沉浸连播剧场', sub: '全屏自动听读', keys: 'theater 剧场 连播 沉浸 f', ic: 'cinema', run: () => { const sv = S.ls.get(S.POS_KEY, null); openTheater(sv?.chapter || S.chapters[0].id, sv?.id); } },
       { id: 'due', name: '开始今日到期复习', sub: 'SRS 间隔复习队列', keys: 'due 复习 今日 到期', ic: 'spark', run: () => { location.hash = '#/study?deck=due'; } },
@@ -837,8 +845,9 @@
     const railToggle = h('button', { type: 'button', class: 'icon-btn bare rail-toggle', 'data-sfx': 'none', 'aria-pressed': String(S.opts.rail), 'aria-label': '展开或收起词列', title: '展开/收起词列（]）',
       onclick: () => { S.opts.rail = !S.opts.rail; S.saveOpts(); S.sfx(S.opts.rail ? 'toggleOn' : 'toggleOff'); syncLayout(); } }, icon('sidebar'));
 
+    const studyHomeBtn = makeHomeBtn();
     const topbar = h('header', { class: 'topbar' },
-      h('div', { class: 'crumb' }, makeSidebarToggle(), crumbNo, crumbTitle, crumbEn),
+      h('div', { class: 'crumb' }, makeSidebarToggle(), studyHomeBtn, crumbNo, crumbTitle, crumbEn),
       modeSeg,
       h('div', { class: 'top-actions' }, blurWBtn, blurMBtn, h('span', { class: 'top-sep', 'aria-hidden': 'true' }), theaterBtn, shuffleBtn, railToggle));
 
@@ -860,6 +869,7 @@
 
     function syncTopActions() {
       const empty = list().length === 0;
+      studyHomeBtn.classList.toggle('only-collapsed', !deck && mode === 'card');
       for (const [k, b] of Object.entries(modeBtns)) { b.setAttribute('aria-pressed', String(mode === k)); b.disabled = empty; }
       blurWBtn.setAttribute('aria-pressed', String(S.opts.hideWord));
       blurMBtn.setAttribute('aria-pressed', String(S.opts.hideMeaning));
@@ -1577,7 +1587,7 @@
     const listHost = h('div'), pager = h('div', { class: 'pagination' });
 
     const topbar = h('header', { class: 'topbar two-col' },
-      h('div', { class: 'crumb' }, makeSidebarToggle(), crumbTitle, countEl),
+      h('div', { class: 'crumb' }, makeSidebarToggle(), makeHomeBtn(), crumbTitle, countEl),
       h('div', { class: 'top-actions' }, reviewLink, thumbBtn, h('div', { class: 'seg', role: 'group', 'aria-label': '遮挡自测' }, hideW, hideM)));
 
     view.append(
@@ -1886,7 +1896,7 @@
 
     view.append(
       h('header', { class: 'topbar two-col' },
-        h('div', { class: 'crumb' }, makeSidebarToggle(), h('h1', null, '我的学习数据'), h('span', { class: 'crumb-sub' }, `·  连续学习 ${S.streakDays()} 天 · 今日已练 ${S.todayCount()} 次`)),
+        h('div', { class: 'crumb' }, makeSidebarToggle(), makeHomeBtn(), h('h1', null, '我的学习数据'), h('span', { class: 'crumb-sub' }, `·  连续学习 ${S.streakDays()} 天 · 今日已练 ${S.todayCount()} 次`)),
         h('div', { class: 'top-actions' },
           h('button', { type: 'button', class: 'btn', onclick: () => openTheater(cur?.chapter || S.chapters[0].id, cur?.id) }, icon('cinema', 'sm'), '沉浸连播剧场'))),
       h('div', { class: 'page-pad' },

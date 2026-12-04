@@ -342,6 +342,8 @@ html[data-theme="dark"] .mini-ring .t, html[data-theme="dark"] .ring .track { st
 .top-sep { width: 1px; height: 16px; background: var(--line-2); margin: 0 .25rem; flex: none; }
 .btn.top-mask { height: 30px; padding: 0 .54rem; font-size: .78rem; gap: .28rem; }
 .btn.top-mask[aria-pressed="true"] { font-weight: 600; }
+.btn.top-home { height: 30px; padding: 0 .58rem; font-size: .78rem; gap: .28rem; flex: none; }
+.shell:not(.side-collapsed) .btn.top-home.only-collapsed { display: none; }
 
 /* ================= CONTROLS: BUTTONS & SHADCN TABS ================= */
 .btn {

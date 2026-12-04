@@ -9,7 +9,7 @@
   <link rel="icon" href="../assets/cijian.ico">
   <link rel="preload" href="./fonts/newsreader-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./app.css?v=24">
+  <link rel="stylesheet" href="./app.css?v=25">
   <script>
     try { if (localStorage.getItem('cijian.theme.v1') === 'dark') { document.documentElement.dataset.theme = 'dark'; document.querySelector('meta[name=theme-color]').content = '#0e0e0d'; } } catch (_) {}
   </script>
@@ -20,12 +20,13 @@
   <script defer src="./personal-edits.js"></script>
   <script defer src="../v30/assets/chinese-audio-manifest.js"></script>
   <script defer src="../v30/assets/chinese-audio.js"></script>
-  <script defer src="./store.js?v=24"></script>
-  <script defer src="./app.js?v=24"></script>
+  <script defer src="./store.js?v=25"></script>
+  <script defer src="./app.js?v=25"></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.5 12 3.8l8.5 6.7"/><path d="M5.5 9.2V20a1 1 0 0 0 1 1h4v-5.5h3V21h4a1 1 0 0 0 1-1V9.2"/></symbol>
       <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6.2C9.6 4.7 6.5 4.4 3.5 5.3v13.2c3-.9 6.1-.6 8.5.9M12 6.2c2.4-1.5 5.5-1.8 8.5-.9v13.2c-3-.9-6.1-.6-8.5.9M12 6.2v13.2"/></symbol>
       <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 14.3 9.7 20.5 12l-6.2 2.3L12 20.5l-2.3-6.2L3.5 12l6.2-2.3Z"/></symbol>
       <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
@@ -73,7 +74,7 @@
   <div class="shell">
     <aside class="sidebar" aria-label="主侧栏">
       <div class="side-top">
-        <a class="brand" href="#/study" aria-label="词间 · 回到学习">
+        <a class="brand" href="#/study" aria-label="词间 · 返回学习首页" title="返回学习首页">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 6.2C9.6 4.7 6.5 4.4 3.5 5.3v13.2c3-.9 6.1-.6 8.5.9"/>
@@ -107,9 +108,9 @@
       </div>
 
       <nav class="side-nav" aria-label="主导航">
-        <a href="#/study" data-route="study">
-          <svg class="i sm" aria-hidden="true"><use href="#i-book"/></svg>
-          <span>学习词卡</span>
+        <a href="#/study" data-route="study" aria-label="学习首页">
+          <svg class="i sm" aria-hidden="true"><use href="#i-home"/></svg>
+          <span>学习首页</span>
         </a>
         <a href="#/study?deck=due" data-route="review" id="nav-review">
           <svg class="i sm" aria-hidden="true"><use href="#i-spark"/></svg>
