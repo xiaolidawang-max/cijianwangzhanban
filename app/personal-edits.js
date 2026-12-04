@@ -1,7 +1,7 @@
 // Extracted from vocabulary-data.js (.edits) so the unified app preserves all
 // user-edited notes and senses without loading the 900KB legacy bundle.
 window.CIJIAN_PERSONAL_EDITS = {
-  "ielts-00001": {"note":"create a realxed atmosphere  营造一个轻松的氛围\n","senses":[{"pos":"n.","meaning":"大气圈"},{"pos":"n.","meaning":"气氛；氛围"}]},
+  "ielts-00001": {"note":"create a relaxed atmosphere  营造一个轻松的氛围\n","senses":[{"pos":"n.","meaning":"大气圈"},{"pos":"n.","meaning":"气氛；氛围"}]},
   "ielts-00003": {"note":"atmosphere  hydrosphere lithosphere biosphere  hemisphere "},
   "ielts-00010": {"note":"a thick mantle of snow 厚厚的积雪\ntake on the mantle of sth 承担...的责任\n","senses":[{"pos":"n.","meaning":"地幔；覆盖层"},{"pos":"n.","meaning":"斗篷，披风；责任"}]},
   "ielts-00013": {"note":"on the horizon 在地平线上；即将到来的\nbroaden/expand one's horizon"},
@@ -14,7 +14,7 @@ window.CIJIAN_PERSONAL_EDITS = {
   "ielts-00031": {"note":"a gust of  strong wind 一阵强风"},
   "ielts-00040": {"note":"lava 熔岩"},
   "ielts-00051": {"note":"an avalanche of sth 突然大量的...."},
-  "volcano": {"note":"the volcano crator 火山口"},
+  "volcano": {"note":"the volcano crater 火山口"},
   "ielts-00008": {"senses":[{"pos":"n.","meaning":"核心；地核；果核"},{"pos":"adj.","meaning":"核心的；重要的"}]},
   "ielts-00009": {"senses":[{"pos":"n.","meaning":"地壳；外壳；面包皮"}]},
   "ielts-00032": {"senses":[{"pos":"n.","meaning":"微风"}]},

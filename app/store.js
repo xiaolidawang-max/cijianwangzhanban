@@ -6,6 +6,7 @@
   const MASTERY_KEY = 'cijian.app.mastery.v1';
   const SRS_KEY = 'cijian.app.srs.v1';
   const ACT_KEY = 'cijian.app.activity.v1';
+  const ACT_WORDS_KEY = 'cijian.app.actwords.v1';
   const OPT_KEY = 'cijian.app.opts.v1';
   const FAV_KEY = 'wordspace.favorites.v1';
   const LEGACY_NOTE = id => 'cijian-vocabulary-note:' + id;
@@ -91,6 +92,13 @@
       byId.set(w.id, w);
       byChapter.get(w.chapter)?.push(w);
     }
+    // One-time non-destructive typo fix for returning profiles that already cached the 2 seeded note typos
+    try {
+      const n1 = noteOf({ id: 'ielts-00001' });
+      if (n1 && n1.includes('create a realxed atmosphere')) saveNote({ id: 'ielts-00001' }, n1.replace('create a realxed atmosphere', 'create a relaxed atmosphere'));
+      const n2 = noteOf({ id: 'volcano' });
+      if (n2 && n2.includes('the volcano crator')) saveNote({ id: 'volcano' }, n2.replace('the volcano crator', 'the volcano crater'));
+    } catch (_) {}
     preloadSfx(opts.sfxStyle);
   }
 
@@ -254,7 +262,7 @@
     let s = searchCache.get(w.id);
     if (s === undefined) {
       const col = collocationsOf(w).map(c => c.en + ' ' + c.zh).join(' ');
-      s = (w.word + '\n' + plainMeaning(w) + '\n' + plainExtras(w) + '\n' + definitionEn(w) + '\n' + noteOf(w) + '\n' + col).toLowerCase();
+      s = (w.word + '\n' + plainMeaning(w) + '\n' + definitionEn(w) + '\n' + noteOf(w) + '\n' + col).toLowerCase();
       searchCache.set(w.id, s);
     }
     return s;
@@ -295,7 +303,9 @@
     const m = masteryMap(), s = srsMap(), now = Date.now();
     if (toggleOff && m[id] === rating) {
       delete m[id];
+      delete s[id];
       ls.set(MASTERY_KEY, m);
+      ls.set(SRS_KEY, s);
       return { state: '', goalReached: false };
     }
     m[id] = rating;
@@ -310,7 +320,7 @@
     }
     ls.set(MASTERY_KEY, m);
     ls.set(SRS_KEY, s);
-    const goalReached = bumpActivity();
+    const goalReached = bumpActivity(id);
     return { state: rating, goalReached };
   }
 
@@ -322,6 +332,19 @@
       if ((st === 'again' || st === 'vague') && !rec) return true;
       return false;
     });
+  }
+
+  function nextDueInfo() {
+    const s = srsMap(), now = Date.now();
+    let count = 0, soonestAt = Infinity;
+    for (const w of words) {
+      const rec = s[w.id];
+      if (rec && rec.dueAt > now) {
+        count++;
+        if (rec.dueAt < soonestAt) soonestAt = rec.dueAt;
+      }
+    }
+    return { count, soonestMs: count ? Math.max(0, soonestAt - now) : 0 };
   }
 
   function hardWords() {
@@ -345,9 +368,19 @@
     return { good, vague, again, fresh: Math.max(0, words.length - good - vague - again), total: words.length };
   }
 
-  function bumpActivity() {
-    const a = ls.get(ACT_KEY, {}) || {};
+  function bumpActivity(wordId) {
     const k = todayKey(0);
+    if (wordId) {
+      const seenMap = ls.get(ACT_WORDS_KEY, {}) || {};
+      const todayArr = Array.isArray(seenMap[k]) ? seenMap[k] : [];
+      if (todayArr.includes(wordId)) return false;
+      todayArr.push(wordId);
+      // Retain only recent 7 days to keep storage tiny
+      const nextSeen = { [k]: todayArr };
+      for (let d = 1; d < 7; d++) { const dk = todayKey(d); if (Array.isArray(seenMap[dk])) nextSeen[dk] = seenMap[dk]; }
+      ls.set(ACT_WORDS_KEY, nextSeen);
+    }
+    const a = ls.get(ACT_KEY, {}) || {};
     const before = a[k] || 0;
     a[k] = before + 1;
     ls.set(ACT_KEY, a);
@@ -581,10 +614,12 @@
 
   function exportNotesMarkdown() {
     const m = masteryMap(), favs = favSet();
+    let total = 0;
     const lines = ['# 词间 · 个人笔记与生词本', '', `导出日期：${todayKey(0)}`, ''];
     for (const c of chapters) {
       const picked = byChapter.get(c.id).filter(w => noteOf(w).trim() || m[w.id] === 'again' || m[w.id] === 'vague' || favs.has(w.id));
       if (!picked.length) continue;
+      total += picked.length;
       lines.push(`## ${pad2(chapterNo.get(c.id))} ${c.name}（${picked.length} 词）`, '');
       for (const w of picked) {
         const tags = [];
@@ -599,12 +634,15 @@
       }
       lines.push('');
     }
+    if (!total) return 0;
     downloadFile('cijian-notes-' + todayKey(0) + '.md', lines.join('\n'), 'text/markdown;charset=utf-8');
+    return total;
   }
 
   function exportAnkiCsv() {
     const m = masteryMap(), favs = favSet();
     const picked = words.filter(w => m[w.id] === 'again' || m[w.id] === 'vague' || favs.has(w.id) || noteOf(w).trim());
+    if (!picked.length) return 0;
     const esc = s => '"' + String(s || '').replace(/"/g, '""') + '"';
     const rows = ['Word,IPA,Meaning,Definition,Collocation,Note,Chapter'];
     for (const w of picked) {
@@ -937,7 +975,7 @@
     noteOf, saveNote, saveMeanings, resetMeanings,
     spokenMeaning, plainMeaning, plainExtras, definitionEn, mediaUrl, haystack,
     favSet, toggleFav, progress, markSeen, seenCount,
-    masteryMap, srsMap, rateWord, nextIntervalLabel, dueWords, hardWords, masteredCountIn, masteryStats,
+    masteryMap, srsMap, rateWord, nextIntervalLabel, dueWords, nextDueInfo, hardWords, masteredCountIn, masteryStats,
     bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
     audio, zhAudio, stopAudio, playWord, onPlayState, get lastAudioError() { return lastAudioError; }, sfx, previewSfx, preloadSfx,
     exportAllBackup, parseBackupFile, applyBackupData, importAllBackup, exportNotesMarkdown, exportAnkiCsv
