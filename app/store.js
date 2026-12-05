@@ -70,27 +70,78 @@
   let searchCache = new Map();
   let seenCache = null;
 
-  async function loadData() {
-    let courseRes, phrasesRes, verRes;
-    try {
-      [courseRes, phrasesRes, verRes] = await Promise.all([
-        fetch('../v30/course.json?v=31'),
-        fetch('./phrases.json?v=31').catch(() => null),
-        fetch('./image-versions.json?t=' + Date.now()).catch(() => null)
-      ]);
-    } catch (_) {
-      if (location.protocol === 'file:') {
-        throw new Error('当前以本地文件（file://）直接打开，浏览器会拦截词库 JSON 读取。请启动本地服务（如 python -m http.server）或改用离线单页词表 vocabulary.html');
+  const isFileProtocol = location.protocol === 'file:';
+
+  function loadScriptOnce(src, attrName) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[${attrName}]`);
+      if (existing) {
+        if (existing.dataset.loaded === '1') return resolve(true);
+        existing.addEventListener('load', () => resolve(true), { once: true });
+        existing.addEventListener('error', () => reject(new Error('Script load failed: ' + src)), { once: true });
+        return;
       }
-      throw new Error('词库网络连接失败，请刷新重试');
+      const s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.setAttribute(attrName, '1');
+      s.onload = () => { s.dataset.loaded = '1'; resolve(true); };
+      s.onerror = () => { s.remove(); reject(new Error('Script load failed: ' + src)); };
+      document.head.append(s);
+    });
+  }
+
+  async function loadOfflineBundle() {
+    if (!window.CIJIAN_OFFLINE_DATA) {
+      await loadScriptOnce('./offline-data.js?v=34', 'data-cijian-offline-data');
     }
-    if (!courseRes.ok) throw new Error('词库载入失败（' + courseRes.status + '）');
-    const course = (await courseRes.json()).course;
-    if (phrasesRes && phrasesRes.ok) {
-      try { phrasesMap = await phrasesRes.json(); } catch (_) { phrasesMap = {}; }
+    const bundle = window.CIJIAN_OFFLINE_DATA;
+    if (!bundle?.course?.chapters?.length || !Array.isArray(bundle?.course?.words)) {
+      throw new Error('离线词库数据包格式异常');
     }
-    if (verRes && verRes.ok) {
-      try { imgVersions = await verRes.json(); } catch (_) { imgVersions = {}; }
+    return bundle;
+  }
+
+  async function loadData() {
+    let course = null;
+    if (isFileProtocol) {
+      try {
+        const bundle = await loadOfflineBundle();
+        course = bundle.course;
+        phrasesMap = bundle.phrases || {};
+        imgVersions = bundle.imageVersions || {};
+      } catch (_) {
+        throw new Error('离线词库加载失败：请先将整个压缩包完整解压到文件夹中，再双击 index.html 打开（不要直接在压缩软件预览里双击）');
+      }
+    } else {
+      let courseRes, phrasesRes, verRes;
+      try {
+        [courseRes, phrasesRes, verRes] = await Promise.all([
+          fetch('../v30/course.json?v=31'),
+          fetch('./phrases.json?v=31').catch(() => null),
+          fetch('./image-versions.json?t=' + Date.now()).catch(() => null)
+        ]);
+      } catch (_) {
+        // Fallback to local offline bundle if network fetch is unavailable
+        try {
+          const bundle = await loadOfflineBundle();
+          course = bundle.course;
+          phrasesMap = bundle.phrases || {};
+          imgVersions = bundle.imageVersions || {};
+        } catch (__) {
+          throw new Error('词库网络连接失败，请刷新重试');
+        }
+      }
+      if (!course) {
+        if (!courseRes || !courseRes.ok) throw new Error('词库载入失败（' + (courseRes?.status || '未知') + '）');
+        course = (await courseRes.json()).course;
+        if (phrasesRes && phrasesRes.ok) {
+          try { phrasesMap = await phrasesRes.json(); } catch (_) { phrasesMap = {}; }
+        }
+        if (verRes && verRes.ok) {
+          try { imgVersions = await verRes.json(); } catch (_) { imgVersions = {}; }
+        }
+      }
     }
     chapters = course.chapters;
     words = course.words;
@@ -120,7 +171,13 @@
         if (cur && cur.includes(bad)) saveNote({ id }, cur.replace(bad, good));
       }
     } catch (_) {}
-    preloadSfx(opts.sfxStyle);
+    const idleWarm = window.requestIdleCallback
+      ? fn => window.requestIdleCallback(fn, { timeout: 2200 })
+      : fn => setTimeout(fn, 1200);
+    idleWarm(() => {
+      ensureZhManifest();
+      preloadSfx(opts.sfxStyle);
+    });
   }
 
   // Gloss splitting rules aligned with bundled Chinese audio clips
@@ -532,7 +589,39 @@
   audio.preload = 'auto';
   let playToken = 0, pendingDone = null, isPlaying = false, lastAudioError = '';
   const playListeners = new Set();
-  const zhAudio = () => (zhAudio.inst ||= window.CijianChineseAudio?.create({ endpoint: '' }));
+  let zhManifestPromise = null;
+  function ensureZhManifest() {
+    if (window.CijianChineseAudioManifest) return Promise.resolve(true);
+    if (!zhManifestPromise) {
+      zhManifestPromise = new Promise(resolve => {
+        const existing = document.querySelector('script[data-cijian-zh-manifest]');
+        if (existing) {
+          existing.addEventListener('load', () => { zhAudio.inst = null; zhAudio.hasManifest = false; resolve(Boolean(window.CijianChineseAudioManifest)); }, { once: true });
+          existing.addEventListener('error', () => resolve(false), { once: true });
+          return;
+        }
+        const s = document.createElement('script');
+        s.src = '../v30/assets/chinese-audio-manifest.js?v=31';
+        s.async = true;
+        s.dataset.cijianZhManifest = '1';
+        s.onload = () => { zhAudio.inst = null; zhAudio.hasManifest = false; resolve(Boolean(window.CijianChineseAudioManifest)); };
+        s.onerror = () => resolve(false);
+        document.head.append(s);
+      });
+    }
+    return zhManifestPromise;
+  }
+  const zhAudio = () => {
+    if (!window.CijianChineseAudio) return null;
+    if (zhAudio.inst && zhAudio.hasManifest) return zhAudio.inst;
+    if (window.CijianChineseAudioManifest) {
+      zhAudio.inst?.destroy?.();
+      zhAudio.inst = window.CijianChineseAudio.create({ endpoint: '' });
+      zhAudio.hasManifest = true;
+      return zhAudio.inst;
+    }
+    return null;
+  };
 
   function emitPlayState(on) {
     if (isPlaying === on) return;
@@ -604,7 +693,11 @@
         u.rate = Math.min(1.5, Math.max(0.75, opts.rate || 1));
         u.onend = () => done(true);
         u.onerror = () => done(false);
-        timer = setTimeout(() => done(true), 6000);
+        const maxMs = Math.max(6000, Math.round(clean.length * 480 / u.rate));
+        timer = setTimeout(() => {
+          try { window.speechSynthesis?.cancel(); } catch (_) {}
+          done(true);
+        }, maxMs);
         window.speechSynthesis.speak(u);
       } catch (_) { done(false); }
     });
@@ -623,9 +716,13 @@
     lastAudioError = '';
     const token = playToken;
     emitPlayState(true);
-    const zhP = withZh ? zhAudio()?.prepare(w, spokenMeaning(w)).catch(() => null) : null;
     let ok = false;
     try {
+      if (withZh || !window.CijianChineseAudioManifest) {
+        await ensureZhManifest();
+        if (token !== playToken) return false;
+      }
+      const zhP = withZh ? zhAudio()?.prepare(w, spokenMeaning(w)).catch(() => null) : null;
       if (opts.zhFirst && zhP) {
         const zhOk = await playZhSegment(w, zhP, token);
         if (token !== playToken) return false;
@@ -681,6 +778,7 @@
       pos: ls.get(POS_KEY, null),
       theme,
       activity: ls.get(ACT_KEY, {}),
+      actWords: ls.get(ACT_WORDS_KEY, {}),
       opts
     };
     downloadFile('cijian-backup-' + todayKey(0) + '.json', JSON.stringify(payload, null, 2), 'application/json');
@@ -706,22 +804,34 @@
   }
 
   async function applyBackupData(data) {
-    if (!data || typeof data !== 'object') throw new Error('无效的 JSON 文件');
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('无效的 JSON 文件');
     if (Array.isArray(data.favorites)) {
-      ls.set(FAV_KEY, [...new Set([...favSet(), ...data.favorites.filter(x => typeof x === 'string')])]);
+      ls.set(FAV_KEY, [...new Set([...favSet(), ...data.favorites.filter(x => typeof x === 'string' && byId.has(x))])]);
     }
     if (Array.isArray(data.clearedNotes)) {
       const cleared = clearedNotesSet();
-      data.clearedNotes.forEach(id => { if (typeof id === 'string') cleared.add(id); });
+      const clearIds = data.clearedNotes.filter(id => typeof id === 'string');
+      clearIds.forEach(id => cleared.add(id));
       saveClearedNotes(cleared);
-      for (const id of data.clearedNotes) {
-        if (typeof id === 'string') { try { localStorage.setItem(LEGACY_NOTE(id), ''); } catch (_) {} }
+      for (const id of clearIds) {
+        try { localStorage.setItem(LEGACY_NOTE(id), ''); } catch (_) {}
+        if (notesStore()?.save) {
+          try { await notesStore().save(id, ''); } catch (_) {}
+        }
       }
     }
     if (Array.isArray(data.resetSenses)) {
       const rs = resetSensesSet();
-      data.resetSenses.forEach(id => { if (typeof id === 'string') rs.add(id); });
+      const resetIds = data.resetSenses.filter(id => typeof id === 'string');
+      resetIds.forEach(id => rs.add(id));
       saveResetSenses(rs);
+      for (const id of resetIds) {
+        try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
+        const w = byId.get(id);
+        if (w && meaningStore()?.reset) {
+          try { await meaningStore().reset(w); } catch (_) {}
+        }
+      }
     }
     if (data.notes && typeof data.notes === 'object') {
       const cleared = clearedNotesSet();
@@ -766,11 +876,28 @@
       }
     }
     searchCache = new Map();
-    if (data.mastery && typeof data.mastery === 'object') ls.set(MASTERY_KEY, Object.assign(masteryMap(), data.mastery));
-    if (data.srs && typeof data.srs === 'object') ls.set(SRS_KEY, Object.assign(srsMap(), data.srs));
+    if (data.mastery && typeof data.mastery === 'object' && !Array.isArray(data.mastery)) {
+      const curM = masteryMap();
+      for (const [id, st] of Object.entries(data.mastery)) {
+        if (byId.has(id) && (st === 'again' || st === 'vague' || st === 'good')) curM[id] = st;
+      }
+      ls.set(MASTERY_KEY, curM);
+    }
+    if (data.srs && typeof data.srs === 'object' && !Array.isArray(data.srs)) {
+      const curS = srsMap();
+      for (const [id, rec] of Object.entries(data.srs)) {
+        if (!byId.has(id) || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+        const stage = Number.isFinite(rec.stage) ? Math.max(0, Math.min(SRS_INTERVALS.length - 1, Math.floor(rec.stage))) : 0;
+        const reviewedAt = Number.isFinite(rec.reviewedAt) && rec.reviewedAt > 0 ? Math.floor(rec.reviewedAt) : Date.now();
+        const dueAt = Number.isFinite(rec.dueAt) && rec.dueAt > 0 ? Math.floor(rec.dueAt) : reviewedAt + SRS_INTERVALS[stage];
+        const lapses = Number.isFinite(rec.lapses) && rec.lapses >= 0 ? Math.floor(rec.lapses) : 0;
+        curS[id] = { stage, reviewedAt, dueAt, lapses };
+      }
+      ls.set(SRS_KEY, curS);
+    }
     if (!seenCache) initSeenCache();
     let seenChanged = false;
-    if (data.seen && typeof data.seen === 'object') {
+    if (data.seen && typeof data.seen === 'object' && !Array.isArray(data.seen)) {
       for (const [ch, ids] of Object.entries(data.seen)) {
         if (!byChapter.has(ch) || !Array.isArray(ids)) continue;
         let set = seenCache.get(ch);
@@ -780,35 +907,80 @@
         }
       }
     }
-    if (data.progress && typeof data.progress === 'object') {
+    if (data.progress && typeof data.progress === 'object' && !Array.isArray(data.progress)) {
       for (const [ch, idx] of Object.entries(data.progress)) {
         const list = byChapter.get(ch);
-        if (!list || typeof idx !== 'number' || idx < 0) continue;
+        if (!list || typeof idx !== 'number' || !Number.isFinite(idx) || idx < 0) continue;
         let set = seenCache.get(ch);
         if (!set) { set = new Set(); seenCache.set(ch, set); }
-        const cap = Math.min(idx + 1, list.length);
+        const cap = Math.min(Math.floor(idx) + 1, list.length);
         for (let i = 0; i < cap; i++) {
           if (!set.has(list[i].id)) { set.add(list[i].id); seenChanged = true; }
         }
       }
     }
     if (seenChanged) saveSeenCache();
-    if (data.pos && typeof data.pos === 'object' && data.pos.chapter && byChapter.has(data.pos.chapter)) {
-      ls.set(POS_KEY, data.pos);
+    if (data.pos && typeof data.pos === 'object' && !Array.isArray(data.pos) && data.pos.chapter && byChapter.has(data.pos.chapter)) {
+      const cleanPos = { chapter: data.pos.chapter };
+      if (typeof data.pos.id === 'string' && byId.has(data.pos.id)) cleanPos.id = data.pos.id;
+      ls.set(POS_KEY, cleanPos);
     }
     if (data.theme === 'dark' || data.theme === 'light') {
       try { localStorage.setItem(THEME_KEY, data.theme); } catch (_) {}
       document.documentElement.dataset.theme = data.theme;
       document.querySelector('meta[name="theme-color"]')?.setAttribute('content', data.theme === 'dark' ? '#0e0e0d' : '#f7f6f2');
     }
-    if (data.activity && typeof data.activity === 'object') {
+    if (data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) {
       const a = ls.get(ACT_KEY, {}) || {};
       for (const [day, cnt] of Object.entries(data.activity)) {
-        if (typeof cnt === 'number') a[day] = Math.max(a[day] || 0, cnt);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day) && typeof cnt === 'number' && Number.isFinite(cnt) && cnt >= 0) {
+          a[day] = Math.max(a[day] || 0, Math.floor(cnt));
+        }
       }
       ls.set(ACT_KEY, a);
     }
-    if (data.opts && typeof data.opts === 'object') { Object.assign(opts, data.opts); saveOpts(); }
+    if (data.actWords && typeof data.actWords === 'object' && !Array.isArray(data.actWords)) {
+      const curAw = ls.get(ACT_WORDS_KEY, {}) || {};
+      const nextAw = {};
+      for (let d = 0; d < 7; d++) {
+        const dk = todayKey(d);
+        const merged = new Set([
+          ...(Array.isArray(curAw[dk]) ? curAw[dk] : []),
+          ...(Array.isArray(data.actWords[dk]) ? data.actWords[dk] : [])
+        ].filter(id => typeof id === 'string' && byId.has(id)));
+        if (merged.size) nextAw[dk] = [...merged];
+      }
+      ls.set(ACT_WORDS_KEY, nextAw);
+    }
+    if (data.opts && typeof data.opts === 'object' && !Array.isArray(data.opts)) {
+      const o = data.opts;
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      for (const k of ['zh', 'zhFirst', 'rail', 'thumbs', 'hideWord', 'hideMeaning', 'sidebar', 'sfx']) {
+        if (typeof o[k] === 'boolean') opts[k] = o[k];
+      }
+      if (typeof o.dailyGoal === 'number' && Number.isFinite(o.dailyGoal) && o.dailyGoal >= 1) {
+        opts.dailyGoal = Math.round(clamp(o.dailyGoal, 5, 500));
+      }
+      if (typeof o.rate === 'number' && Number.isFinite(o.rate) && o.rate > 0) {
+        opts.rate = +clamp(o.rate, 0.5, 2).toFixed(2);
+      }
+      if (typeof o.repeats === 'number' && Number.isFinite(o.repeats) && o.repeats >= 1) {
+        opts.repeats = Math.round(clamp(o.repeats, 1, 5));
+      }
+      if (typeof o.gap === 'number' && Number.isFinite(o.gap) && o.gap >= 0) {
+        opts.gap = +clamp(o.gap, 0, 10).toFixed(2);
+      }
+      if (typeof o.sfxVolume === 'number' && Number.isFinite(o.sfxVolume) && o.sfxVolume >= 0) {
+        opts.sfxVolume = +clamp(o.sfxVolume, 0, 1).toFixed(2);
+      }
+      if (o.autoSpeak === 'off' || o.autoSpeak === 'en' || o.autoSpeak === 'both') {
+        opts.autoSpeak = o.autoSpeak;
+      }
+      if (typeof o.sfxStyle === 'string' && SFX_STYLES.some(s => s.id === o.sfxStyle)) {
+        opts.sfxStyle = o.sfxStyle;
+      }
+      saveOpts();
+    }
   }
 
   function exportNotesMarkdown() {
@@ -843,7 +1015,11 @@
     const picked = words.filter(w => m[w.id] === 'again' || m[w.id] === 'vague' || favs.has(w.id) || noteOf(w).trim());
     if (!picked.length) return 0;
     const esc = s => '"' + String(s || '').replace(/"/g, '""') + '"';
-    const rows = ['Word,IPA,Meaning,Definition,Collocation,Note,Chapter'];
+    const rows = [
+      '#separator:comma',
+      '#html:false',
+      '#columns:Word,IPA,Meaning,Definition,Collocation,Note,Chapter'
+    ];
     for (const w of picked) {
       const cols = collocationsOf(w);
       rows.push([
@@ -872,28 +1048,71 @@
   const pentaState = { oct: 0, dir: 1, last: -1 };
 
   let sfxCtx = null, sfxOut = null, sfxMaster = null, sfxNoiseBuf = null;
-  let sfxManifest = null, sfxManifestPromise = null;
+  let sfxManifest = null, sfxManifestPromise = null, sfxBundlePromise = null;
   const sfxRawCache = new Map();
   const sfxRawPending = new Map();
   const sfxBufCache = new Map();
   const sfxBufPending = new Map();
   let lastKeySampleIdx = -1, lastKeyAt = 0;
 
+  function base64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  function loadSfxBundle() {
+    if (window.CIJIAN_SFX_BUNDLE) return Promise.resolve(window.CIJIAN_SFX_BUNDLE);
+    if (!sfxBundlePromise) {
+      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=34', 'data-cijian-sfx-bundle')
+        .then(() => window.CIJIAN_SFX_BUNDLE || null)
+        .catch(() => null);
+    }
+    return sfxBundlePromise;
+  }
+
   function fetchSfxManifest() {
     if (sfxManifest) return Promise.resolve(sfxManifest);
+    if (window.CIJIAN_SFX_BUNDLE?.manifest) {
+      sfxManifest = window.CIJIAN_SFX_BUNDLE.manifest;
+      return Promise.resolve(sfxManifest);
+    }
     if (!sfxManifestPromise) {
-      sfxManifestPromise = fetch('./sounds/manifest.json')
-        .then(r => r.ok ? r.json() : null)
-        .then(m => { sfxManifest = m; return m; })
-        .catch(() => null);
+      if (isFileProtocol) {
+        sfxManifestPromise = loadSfxBundle()
+          .then(b => { sfxManifest = b?.manifest || null; return sfxManifest; });
+      } else {
+        sfxManifestPromise = fetch('./sounds/manifest.json')
+          .then(r => r.ok ? r.json() : null)
+          .catch(() => loadSfxBundle().then(b => b?.manifest || null))
+          .then(m => { sfxManifest = m; return m; });
+      }
     }
     return sfxManifestPromise;
   }
   function fetchRawAudio(relUrl) {
     if (sfxRawCache.has(relUrl)) return Promise.resolve(sfxRawCache.get(relUrl));
+    const inlineB64 = window.CIJIAN_SFX_BUNDLE?.files?.[relUrl];
+    if (inlineB64) {
+      try {
+        const buf = base64ToArrayBuffer(inlineB64);
+        sfxRawCache.set(relUrl, buf);
+        return Promise.resolve(buf);
+      } catch (_) {}
+    }
     if (!sfxRawPending.has(relUrl)) {
-      const p = fetch('./' + relUrl)
-        .then(r => r.ok ? r.arrayBuffer() : null)
+      const p = (isFileProtocol
+        ? loadSfxBundle().then(b => {
+            const b64 = b?.files?.[relUrl];
+            return b64 ? base64ToArrayBuffer(b64) : null;
+          })
+        : fetch('./' + relUrl)
+            .then(r => r.ok ? r.arrayBuffer() : null)
+            .catch(() => loadSfxBundle().then(b => {
+              const b64 = b?.files?.[relUrl];
+              return b64 ? base64ToArrayBuffer(b64) : null;
+            })))
         .then(buf => { if (buf) sfxRawCache.set(relUrl, buf); sfxRawPending.delete(relUrl); return buf; })
         .catch(() => { sfxRawPending.delete(relUrl); return null; });
       sfxRawPending.set(relUrl, p);
@@ -1176,7 +1395,7 @@
     favSet, toggleFav, progress, markSeenWord, seenCount,
     masteryMap, rateWord, clearWordRating, nextIntervalLabel, dueWords, nextDueInfo, hardWords, masteredCountIn, masteryStats,
     bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
-    zhAudio, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx,
+    zhAudio, ensureZhManifest, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx,
     exportAllBackup, parseBackupFile, applyBackupData, exportNotesMarkdown, exportAnkiCsv
   });
 })();

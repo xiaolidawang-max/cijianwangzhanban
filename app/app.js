@@ -53,6 +53,14 @@
     s.append(u);
     return s;
   }
+  function shuffleArr(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
   function setIcon(btn, name) { btn.querySelector('use')?.setAttribute('href', '#i-' + name); }
   function eqBars() { return h('span', { class: 'eq', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')); }
 
@@ -301,7 +309,12 @@
     const quickCommands = [
       { id: 'home', name: '回到词卡学习', sub: '回到当前学习词卡主页', keys: 'home study 首页 词卡 返回 主页', ic: 'book', run: () => { if (location.hash === '#/study') route(); else location.hash = '#/study'; } },
       { id: 'theme', name: '切换日间 / 夜间模式', sub: '外观主题', keys: 'theme 暗黑 夜间 日间 主题', ic: 'moon', run: () => document.getElementById('theme')?.click() },
-      { id: 'theater', name: '进入沉浸连播剧场', sub: '全屏自动听读', keys: 'theater 剧场 连播 沉浸 f', ic: 'cinema', run: () => { const sv = S.ls.get(S.POS_KEY, null); openTheater(sv?.chapter || S.chapters[0].id, sv?.id); } },
+      { id: 'theater', name: '进入沉浸连播剧场', sub: '全屏自动听读', keys: 'theater 剧场 连播 沉浸 f', ic: 'cinema', run: () => {
+        const hashQ = location.hash.includes('?') ? new URLSearchParams(location.hash.split('?')[1]) : null;
+        const activeDeck = location.hash.startsWith('#/study') ? (hashQ?.get('deck') || '') : '';
+        const sv = S.ls.get(S.POS_KEY, null);
+        openTheater(sv?.chapter || S.chapters[0].id, sv?.id, activeDeck);
+      } },
       { id: 'due', name: '开始今日到期复习', sub: 'SRS 间隔复习队列', keys: 'due 复习 今日 到期', ic: 'spark', run: () => { location.hash = '#/study?deck=due'; } },
       { id: 'fav', name: '刷我的收藏词汇', sub: '星标收藏队列', keys: 'fav star 收藏 星标', ic: 'star', run: () => { location.hash = '#/study?deck=fav'; } },
       { id: 'typing', name: '进入拼写听写模式', sub: '键盘盲打训练', keys: 'typing 拼写 听写 打字', ic: 'keyboard', run: () => { const sv = S.ls.get(S.POS_KEY, null); location.hash = '#/study?mode=typing' + (sv?.chapter ? '&c=' + encodeURIComponent(sv.chapter) : ''); } },
@@ -339,8 +352,16 @@
         ];
       } else {
         const cmdHits = quickCommands.filter(c => c.name.includes(s) || c.keys.includes(s)).slice(0, 2).map(cmd => ({ kind: 'cmd', cmd }));
+        const chNumMatch = s.match(/^(?:第\s*|ch\s*)?0?(\d{1,2})\s*章?$/i);
+        const targetChNo = chNumMatch ? Number(chNumMatch[1]) : 0;
         const chHits = S.chapters
-          .filter(c => c.name.includes(s) || S.chapterEn.get(c.id).toLowerCase().includes(s) || String(S.chapterNo.get(c.id)).padStart(2, '0') === s)
+          .filter(c => {
+            const no = S.chapterNo.get(c.id);
+            return (targetChNo && no === targetChNo)
+              || c.name.includes(s)
+              || S.chapterEn.get(c.id).toLowerCase().includes(s)
+              || String(no).padStart(2, '0') === s;
+          })
           .slice(0, 3)
           .map(c => ({ kind: 'chapter', c }));
         const wHits = S.words.filter(w => S.haystack(w).includes(s));
@@ -744,23 +765,40 @@
       else speakTheaterOnce(list[idx]);
     }
 
+    function syncTheaterAfterDeckMutation(prevId) {
+      const nextList = queue();
+      if (idx >= nextList.length) idx = Math.max(0, nextList.length - 1);
+      const nextW = nextList[idx];
+      const moved = !nextW || nextW.id !== prevId;
+      if (moved) {
+        const wasPlaying = playing;
+        stopPlay();
+        render();
+        if (wasPlaying && nextW) startPlay();
+        else if (nextW) speakTheaterOnce(nextW);
+      } else {
+        render();
+      }
+    }
     function rateInTheater(r) {
       const list = queue(), w = list[idx];
       if (!w) return;
+      const prevId = w.id;
       const { state, goalReached, intervalLabel } = S.rateWord(w.id, r, false);
       S.sfx(goalReached ? 'celebrate' : state);
       syncSidebar();
       toast(goalReached ? '今日学习目标已达成！' : state === 'again' ? '已标为不认识 · 10分钟后复习' : state === 'vague' ? '已标为模糊 · 12小时后复习' : '已掌握 · ' + intervalLabel);
-      render();
+      syncTheaterAfterDeckMutation(prevId);
     }
     function favInTheater() {
       const list = queue(), w = list[idx];
       if (!w) return;
+      const prevId = w.id;
       const on = S.toggleFav(w.id);
       S.sfx(on ? 'star' : 'unstar');
       syncSidebar();
       toast(on ? (blurW ? '已收藏当前词' : '已收藏 ' + w.word) : '已取消收藏');
-      render();
+      syncTheaterAfterDeckMutation(prevId);
     }
 
     function render() {
@@ -966,7 +1004,19 @@
 
     let auto = false, autoRun = 0, listening = false, showPlaySettings = false, typingRun = 0, rateAdvanceTimer = null, dwellTimer = null;
     let typed = '', showHint = false, usedHint = false, wordWrong = 0, sessionOk = 0, sessionWrong = 0, wordsDone = 0, streakOk = 0, typingFinished = false;
+    let typingAdvancing = false, pendingTypingRemove = null;
     let justPassedSpaceAt = 0, justPassedHyphenAt = 0, lastImeWarnAt = 0;
+    function resetTypingWord() {
+      typed = ''; showHint = false; usedHint = false; wordWrong = 0; typingFinished = false;
+      typingAdvancing = false; pendingTypingRemove = null; typingRun++;
+    }
+    function finalizePendingTypingRemove() {
+      if (!pendingTypingRemove) return false;
+      const fn = pendingTypingRemove;
+      pendingTypingRemove = null;
+      fn();
+      return true;
+    }
     let railFilter = 'all', railQuery = '';
     const narrowRailMQ = window.matchMedia('(max-width: 1200px)');
     let railDrawerOpen = false;
@@ -1059,11 +1109,12 @@
 
     function switchMode(next) {
       if (!list().length) return;
-      stopAuto(); typingRun++; clearTimeout(quizTimer); clearTimeout(rateAdvanceTimer); clearTimeout(dwellTimer);
-      mode = next; typed = ''; showHint = false; usedHint = false; wordWrong = 0; typingFinished = false;
-      syncTopActions(); syncLayout(); persist();
+      stopAuto(); clearTimeout(quizTimer); clearTimeout(rateAdvanceTimer); clearTimeout(dwellTimer);
+      finalizePendingTypingRemove();
+      mode = next; resetTypingWord();
+      syncTopActions(); syncLayout(); renderCrumb(); persist();
       if (mode === 'quiz') startQuiz();
-      else { renderStage(); if (mode === 'typing' && current()) S.playWord(current(), false); }
+      else { renderStage(); renderRail(); if (mode === 'typing' && current()) S.playWord(current(), false); }
     }
 
     function renderCrumb() {
@@ -1131,13 +1182,13 @@
       const q = hideSlug
         ? 'c=' + encodeURIComponent(chapter) + '&i=' + index + (mode !== 'card' ? '&mode=' + mode : '')
         : 'w=' + encodeURIComponent(w.id) + (mode !== 'card' ? '&mode=' + mode : '');
-      history.replaceState(null, '', '#/study?' + q);
+      try { history.replaceState(null, '', '#/study?' + q); } catch (_) {}
     }
     function stopAuto() { auto = false; autoRun++; S.stopAudio(); setListening(false); syncAuto(); }
     function selectChapter(id) {
-      stopAuto(); typingRun++; clearTimeout(quizTimer); clearTimeout(rateAdvanceTimer); clearTimeout(dwellTimer);
+      stopAuto(); clearTimeout(quizTimer); clearTimeout(rateAdvanceTimer); clearTimeout(dwellTimer);
       deck = ''; sessionQueue = null; sessionCleared = 0;
-      chapter = id; index = 0; typed = ''; showHint = false; usedHint = false; wordWrong = 0; typingFinished = false;
+      chapter = id; index = 0; resetTypingWord();
       syncTopActions(); syncLayout(); renderCrumb();
       if (mode === 'quiz') startQuiz();
       else { renderStage('next'); renderRail(); persist(); }
@@ -1177,14 +1228,23 @@
     }
 
     function go(i, keepAuto) {
+      if (finalizePendingTypingRemove()) {
+        clearTimeout(rateAdvanceTimer);
+        clearTimeout(dwellTimer);
+        if (!keepAuto) { stopAuto(); S.sfx('flip'); }
+        resetTypingWord();
+        if (i < index && i >= 0) index = i;
+        syncTopActions(); syncLayout(); renderCrumb(); renderStage('next'); renderRail(); persist(); syncSidebar();
+        if (!keepAuto) autoSpeakCurrent();
+        return;
+      }
       const items = list();
       if (i < 0 || i >= items.length || i === index) return;
       clearTimeout(rateAdvanceTimer);
       clearTimeout(dwellTimer);
-      typingRun++;
       if (!keepAuto) { stopAuto(); S.sfx('flip'); }
       const dir = i > index ? 'next' : 'prev';
-      index = i; typed = ''; showHint = false; usedHint = false; wordWrong = 0; typingFinished = false;
+      index = i; resetTypingWord();
       renderStage(dir); renderRail(); persist(); syncSidebar();
       if (!keepAuto) autoSpeakCurrent();
     }
@@ -1195,12 +1255,13 @@
     }
     function clearCurrentRating() {
       const w = current();
-      if (!w) return;
+      if (!w || typingAdvancing) return;
       if (!S.clearWordRating(w.id)) return;
       S.sfx('tap');
       if (deck === 'due' || deck === 'hard') {
         sessionQueue = snapshotDeck(deck);
         if (index >= sessionQueue.length) index = Math.max(0, sessionQueue.length - 1);
+        resetTypingWord();
       }
       syncTopActions(); syncLayout(); renderCrumb();
       if (mode === 'quiz') renderQuiz(); else renderStage();
@@ -1209,7 +1270,7 @@
     }
     function rateCurrent(r) {
       const w = current();
-      if (!w) return;
+      if (!w || typingAdvancing) return;
       clearTimeout(rateAdvanceTimer);
       const isDue = deck === 'due';
       const isHard = deck === 'hard';
@@ -1221,6 +1282,7 @@
           sessionCleared++;
           sessionQueue.splice(index, 1);
           if (index >= sessionQueue.length) index = Math.max(0, sessionQueue.length - 1);
+          resetTypingWord();
           if (goalReached) toast('今日学习目标已达成！');
           else if (r === 'vague') toast('已标为模糊 · 12 小时后复习');
           syncTopActions(); syncLayout(); renderCrumb(); renderStage('next'); renderRail();
@@ -1232,6 +1294,7 @@
           const reinsertAt = Math.min(sessionQueue.length, index + 3);
           sessionQueue.splice(reinsertAt, 0, w);
           if (index >= sessionQueue.length) index = 0;
+          resetTypingWord();
           toast(goalReached ? '今日学习目标已达成！' : '已标为不认识，稍后本轮再复习');
           renderCrumb(); renderStage('next'); renderRail();
           if (sessionQueue.length > 1) rateAdvanceTimer = setTimeout(autoSpeakCurrent, 180);
@@ -1292,6 +1355,11 @@
         for (let r = 0; r < reps; r++) {
           ok = await S.playWord(w);
           if (!auto || run !== autoRun) return;
+          if (!ok && S.lastAudioError === 'NotAllowedError') {
+            stopAuto();
+            toast('音频被浏览器策略拦截，请点击页面或重试播放');
+            return;
+          }
           if (r < reps - 1) await sleep(350);
           if (!auto || run !== autoRun) return;
         }
@@ -1337,7 +1405,7 @@
     }
     function revealTypingAnswer() {
       const w = current();
-      if (!w) return;
+      if (!w || typingAdvancing) return;
       if (!showHint) {
         showHint = true; usedHint = true; streakOk = 0;
         if (S.masteryMap()[w.id] !== 'again') {
@@ -1355,7 +1423,7 @@
       }
     }
     function handleTypeBackspace() {
-      if (!typed.length) return;
+      if (!typed.length || typingAdvancing) return;
       while (typed.length > 1 && (typed[typed.length - 1] === ' ' || typed[typed.length - 1] === '-')) {
         typed = typed.slice(0, -1);
       }
@@ -1365,7 +1433,7 @@
     }
     function handleTypeChar(ch) {
       const w = current();
-      if (!w || typingFinished) return;
+      if (!w || typingFinished || typingAdvancing) return;
       const target = w.word;
       // Ignore user instinctively typing '-' right after we auto-advanced past a hyphen
       if (ch === '-' && performance.now() - justPassedHyphenAt < 650) return;
@@ -1391,32 +1459,40 @@
           S.markSeenWord(w);
           const isReviewDeck = (deck === 'due' || deck === 'hard') && sessionQueue;
           let goalReached = false;
-          let removedFromDeck = false;
-          if (isReviewDeck && cleanRecall) {
+          const willRemoveFromDeck = Boolean(isReviewDeck && cleanRecall);
+          if (willRemoveFromDeck) {
             const res = S.rateWord(w.id, 'good', false);
             goalReached = res.goalReached;
-            sessionCleared++;
-            sessionQueue.splice(index, 1);
-            if (index >= sessionQueue.length) index = Math.max(0, sessionQueue.length - 1);
-            removedFromDeck = true;
+            pendingTypingRemove = () => {
+              const qi = sessionQueue.findIndex(x => x.id === w.id);
+              if (qi >= 0) {
+                sessionCleared++;
+                sessionQueue.splice(qi, 1);
+                if (index >= sessionQueue.length) index = Math.max(0, sessionQueue.length - 1);
+              }
+            };
           } else {
             goalReached = S.bumpActivity(w.id);
           }
-          const isLast = removedFromDeck ? sessionQueue.length === 0 : index >= list().length - 1;
+          const remainingAfter = willRemoveFromDeck ? Math.max(0, sessionQueue.length - 1) : list().length;
+          const isLast = willRemoveFromDeck ? remainingAfter === 0 : index >= list().length - 1;
           S.sfx(goalReached || isLast ? 'celebrate' : 'good');
           const acc = sessionOk + sessionWrong > 0 ? Math.round(sessionOk / (sessionOk + sessionWrong) * 100) : 100;
           if (isLast) toast(`本列拼写已完成！共 ${wordsDone} 词 · 正确率 ${acc}%`);
           else if (goalReached) toast('今日学习目标已达成！');
-          else toast(removedFromDeck ? '拼写正确，已掌握' : cleanRecall ? '拼写正确' : '已完成拼写');
-          renderCrumb(); renderRail();
+          else toast(willRemoveFromDeck ? '拼写正确，已掌握' : cleanRecall ? '拼写正确' : '已完成拼写');
+          syncSidebar();
+          typingAdvancing = true;
           const run = ++typingRun;
           (async () => {
             await S.playWord(w, false);
             await sleep(280);
             if (run !== typingRun || mode !== 'typing') return;
-            if (removedFromDeck) {
+            const removed = finalizePendingTypingRemove();
+            typingAdvancing = false;
+            if (removed) {
               typed = ''; showHint = false; usedHint = false; wordWrong = 0;
-              syncTopActions(); syncLayout(); renderStage('next'); renderRail();
+              syncTopActions(); syncLayout(); renderCrumb(); renderStage('next'); renderRail();
               if (current()) autoSpeakCurrent();
             } else if (index < list().length - 1) {
               go(index + 1);
@@ -1444,7 +1520,7 @@
     function startQuiz(customPool) {
       clearTimeout(quizTimer);
       const base = customPool || list();
-      const shuffled = [...base].sort(() => Math.random() - 0.5);
+      const shuffled = shuffleArr(base);
       quizPool = customPool ? shuffled : shuffled.slice(0, quizSize === 0 ? shuffled.length : Math.min(quizSize, shuffled.length));
       quizIdx = 0; quizPicked = null; quizMisses = []; quizScore = 0; quizPeekZh = false;
       buildQuizQuestion();
@@ -1459,7 +1535,7 @@
       const usedM = new Set([normM(w)]);
       const distractors = [];
       const pickFrom = (pool, requirePos) => {
-        for (const x of [...pool].sort(() => Math.random() - 0.5)) {
+        for (const x of shuffleArr(pool)) {
           if (distractors.length >= 3) break;
           if (x.id === w.id || x.word.toLowerCase() === w.word.toLowerCase()) continue;
           if (distractors.some(d => d.id === x.id)) continue;
@@ -1475,7 +1551,7 @@
       if (distractors.length < 3) pickFrom(chWords, false);
       if (distractors.length < 3 && targetPos) pickFrom(S.words, true);
       if (distractors.length < 3) pickFrom(S.words, false);
-      quizOpts = [w, ...distractors].sort(() => Math.random() - 0.5);
+      quizOpts = shuffleArr([w, ...distractors]);
       quizPicked = null;
       quizPeekZh = false;
       // Preload next quiz question's illustration so img2en transitions have zero blank flash
@@ -1520,7 +1596,7 @@
         S.rateWord(target.id, 'again', false);
       }
       S.playWord(target, false);
-      renderCrumb(); renderRail();
+      syncTopActions(); renderCrumb(); renderRail();
       renderQuiz();
       if (ok) {
         quizTimer = setTimeout(advanceQuiz, 680);
@@ -1549,11 +1625,17 @@
 
       if (quizIdx >= quizPool.length) {
         const pct = Math.round(quizScore / quizPool.length * 100);
+        const hasMoreInDeck = list().length > 0;
+        const subtitle = quizMisses.length
+          ? `错题已自动收录进生词本（${quizMisses.length} 词）· 按 Enter 重测`
+          : hasMoreInDeck
+            ? '全部答对，继续保持！· 按 Enter 再来一轮'
+            : '本列待复习词汇已全部清空！· 按 Enter 返回词卡';
         stage.replaceChildren(h('div', { class: 'quiz-wrap' }, head,
           h('div', { class: 'card quiz-summary' },
             progressRing(pct, 64),
             h('h2', null, `本轮完成 · 答对 ${quizScore} / ${quizPool.length}`),
-            h('p', { class: 'crumb-sub' }, quizMisses.length ? `错题已自动收录进生词本（${quizMisses.length} 词）· 按 Enter 重测` : '全部答对，继续保持！· 按 Enter 再来一轮'),
+            h('p', { class: 'crumb-sub' }, subtitle),
             quizMisses.length ? h('ul', { class: 'quiz-miss-list' }, quizMisses.map((w, mi) =>
               h('li', { class: 'quiz-miss-row' },
                 h('button', { type: 'button', class: 'quiz-miss-main', title: '点击查看词条详情', onclick: () => openDetail(quizMisses, mi) },
@@ -1561,8 +1643,8 @@
                 speakerButton(w, '试听 ' + w.word)))) : null,
             h('div', { style: 'display:flex;gap:.6rem;margin-top:.5rem' },
               quizMisses.length ? h('button', { type: 'button', class: 'btn primary', onclick: () => startQuiz(quizMisses) }, '重测错词（' + quizMisses.length + '）') : null,
-              h('button', { type: 'button', class: 'btn' + (quizMisses.length ? '' : ' primary'), onclick: () => startQuiz() }, '再来一轮'),
-              h('button', { type: 'button', class: 'btn quiet', onclick: () => switchMode('card') }, '回到词卡')))));
+              hasMoreInDeck ? h('button', { type: 'button', class: 'btn' + (quizMisses.length ? '' : ' primary'), onclick: () => startQuiz() }, '再来一轮') : null,
+              h('button', { type: 'button', class: 'btn' + (!quizMisses.length && !hasMoreInDeck ? ' primary' : ' quiet'), onclick: () => switchMode('card') }, '回到词卡')))));
         return;
       }
 
@@ -1602,7 +1684,9 @@
               optsEl,
               wrongBar),
             h('div', { class: 'art-frame' },
-              h('figure', { class: 'art', onclick: () => openLightbox(w, { pureImage: quizPicked === null }) },
+              h('figure', { class: 'art', tabindex: '0', role: 'button', 'aria-label': '放大查看配图', title: '点击放大赏图',
+                onclick: () => openLightbox(w, { pureImage: quizPicked === null }),
+                onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openLightbox(w, { pureImage: quizPicked === null }); } } },
                 img ? h('img', { src: img, alt: '配图提示', decoding: 'async' }) : h('span', { class: 'noimg' }, '暂无配图')))))));
     }
 
@@ -1889,7 +1973,12 @@
       if (e.target.closest?.('input:not(.typing-input), textarea, select')) return;
       if (mode === 'quiz') {
         if (quizIdx >= quizPool.length) {
-          if (e.key === 'Enter') { e.preventDefault(); startQuiz(quizMisses.length ? quizMisses : null); }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (quizMisses.length) startQuiz(quizMisses);
+            else if (list().length) startQuiz();
+            else switchMode('card');
+          }
           return;
         }
         if (quizPicked !== null && quizPicked !== quizPool[quizIdx]?.id && e.key === 'Enter') {
@@ -1998,12 +2087,12 @@
       if (lookup.query.trim()) sp.set('q', lookup.query.trim());
       if (lookup.sort !== 'default') sp.set('sort', lookup.sort);
       if (lookup.page > 1) sp.set('page', String(lookup.page));
-      history.replaceState(null, '', '#/lookup?' + sp.toString());
+      try { history.replaceState(null, '', '#/lookup?' + sp.toString()); } catch (_) {}
     }
 
     const crumbTitle = h('h1');
     const countEl = h('span', { class: 'crumb-sub num', role: 'status' });
-    const search = h('input', { type: 'search', placeholder: '搜索英文、中文释义、搭配或笔记…（按 / 聚焦）', 'aria-label': '搜索单词', value: lookup.query, autocomplete: 'off', spellcheck: 'false' });
+    const search = h('input', { type: 'search', placeholder: '搜索单词、释义、搭配或笔记…（/）', 'aria-label': '搜索单词', value: lookup.query, autocomplete: 'off', spellcheck: 'false' });
     onLookupSlash = () => requestAnimationFrame(() => { search.focus(); search.select(); });
     const scopeBtns = {};
     const scopeSeg = h('div', { class: 'seg', role: 'group', 'aria-label': '筛选范围' },
@@ -2112,12 +2201,27 @@
         const chChip = showChapterChip ? h('button', { type: 'button', class: 'ch-chip', title: '仅查看该章词表',
           onclick: e => { e.stopPropagation(); lookup.chapter = w.chapter; lookup.scope = 'chapter'; lookup.page = 1; render(); } },
           pad2(S.chapterNo.get(w.chapter)) + ' ' + S.chapterName.get(w.chapter)) : null;
-        tbody.append(h('tr', { onclick: () => openDetail(rows, start + i) },
+        const openRowDetail = () => openDetail(rows, start + i, { maskWord: lookup.hideWord, maskMeaning: lookup.hideMeaning });
+        const tr = h('tr', {
+          tabindex: '0',
+          onclick: e => {
+            if (e.target.closest('button, a')) return;
+            const maskedCell = (lookup.hideWord && e.target.closest('td.w'))
+              || (lookup.hideMeaning && e.target.closest('td.m'))
+              || ((lookup.hideWord || lookup.hideMeaning) && e.target.closest('td.note'));
+            if (maskedCell) { maskedCell.classList.toggle('is-peek'); return; }
+            openRowDetail();
+          },
+          onkeydown: e => {
+            if (e.target !== tr) return;
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRowDetail(); }
+          }
+        },
           h('td', { class: 'n num' }, String(start + i + 1)),
           S.opts.thumbs ? h('td', { class: 'thumb' }, w.imageUrl ? h('img', { src: S.mediaUrl(w.imageUrl), alt: '', loading: 'lazy', decoding: 'async' }) : null) : null,
           h('td', { class: 'a' }, speakerButton(w, '', { maskWord: maskRowEn })),
           h('td', { class: 'w' },
-            h('button', { type: 'button', class: 'sr-only', onclick: e => { e.stopPropagation(); openDetail(rows, start + i); } }, maskRowEn ? '查看词条详情' : '查看 ' + w.word + ' 详情'),
+            h('button', { type: 'button', class: 'sr-only', onclick: e => { e.stopPropagation(); openRowDetail(); } }, maskRowEn ? '查看词条详情' : '查看 ' + w.word + ' 详情'),
             h('div', { class: 'w-line' }, h('b', { lang: 'en' }, highlight(w.word, q)), st ? h('span', { class: 'dot ' + st }) : null),
             h('small', { lang: 'en' }, w.ipa || '', chChip)),
           h('td', { class: 'm' }, h('div', { class: 'cell-inline' },
@@ -2125,7 +2229,8 @@
           h('td', { class: 'note' }, h('div', { class: 'cell-inline' },
             note ? h('span', { class: 'note-txt' }, highlight(note, q)) : h('span', { style: 'color:var(--faint);font-size:.8rem' }, '—'), editN)),
           h('td', { class: 'f' }, favButton(w, '', null, { maskWord: maskRowEn })),
-          h('td', { class: 'go' }, icon('right', 'sm'))));
+          h('td', { class: 'go' }, icon('right', 'sm')));
+        tbody.append(tr);
       });
       listHost.replaceChildren(h('div', { class: 'list' + (lookup.hideMeaning ? ' mask-m' : '') + (lookup.hideWord ? ' mask-w' : '') },
         h('table', null,
@@ -2165,13 +2270,25 @@
   };
 
   // ================= DETAIL DIALOG =================
-  let ctx = { list: [], i: 0 }, noteDirty = false, returnFocus = null, detailUnsubPlay = null;
-  function openDetail(list, i) { returnFocus = document.activeElement; ctx = { list, i }; renderDetail(); if (!detailDlg.open) detailDlg.showModal(); }
+  let ctx = { list: [], i: 0, maskWord: false, maskMeaning: false }, noteDirty = false, noteSavePromise = null, returnFocus = null, detailUnsubPlay = null;
+  function openDetail(list, i, maskOpts = {}) {
+    returnFocus = document.activeElement;
+    ctx = { list, i, maskWord: Boolean(maskOpts.maskWord), maskMeaning: Boolean(maskOpts.maskMeaning) };
+    renderDetail();
+    if (!detailDlg.open) detailDlg.showModal();
+  }
   async function saveNoteIfDirty() {
+    if (noteSavePromise) return noteSavePromise;
     if (!noteDirty) return true;
     const box = detailDlg.querySelector('.note-box'), w = ctx.list[ctx.i];
-    try { await S.saveNote(w, box.value); noteDirty = false; toast('笔记已保存'); return true; }
-    catch (e) { toast(e.message || '笔记保存失败'); return false; }
+    if (!box || !w) { noteDirty = false; return true; }
+    noteDirty = false;
+    noteSavePromise = (async () => {
+      try { await S.saveNote(w, box.value); toast('笔记已保存'); return true; }
+      catch (e) { noteDirty = true; toast(e.message || '笔记保存失败'); return false; }
+      finally { noteSavePromise = null; }
+    })();
+    return noteSavePromise;
   }
   function renderDetail() {
     detailUnsubPlay?.(); detailUnsubPlay = null;
@@ -2212,23 +2329,32 @@
     syncDetailPlay(S.isPlaying);
     detailUnsubPlay = S.onPlayState(syncDetailPlay);
 
-    const scroller = h('div', { class: 'd-scroll', tabindex: '-1', style: 'outline:none' },
-      img ? h('div', { class: 'd-hero' }, h('div', { class: 'd-hero-bg', style: `background-image:url("${img}")` }), h('img', { src: img, alt: w.word + ' 配图', decoding: 'async', onclick: () => openLightbox(w), style: 'cursor:zoom-in' }), closeBtn)
-        : h('div', { class: 'd-topbar' }, h('p', { class: 'eyebrow' }, S.chapterName.get(w.chapter)), closeBtn),
-      h('div', { class: 'd-body' },
+    const dBlurCls = (ctx.maskWord ? ' blur-w' : '') + (ctx.maskMeaning ? ' blur-m' : '');
+    const dBody = h('div', { class: 'd-body' + dBlurCls },
         h('div', { class: 'entry-meta' }, h('span', { class: 'plate' }, 'Ch ' + pad2(S.chapterNo.get(w.chapter)) + ' · ' + S.chapterName.get(w.chapter))),
-        h('div', { class: 'headword-row' }, h('h2', { class: 'headword', id: 'd-word', lang: 'en' }, w.word), favButton(w)),
+        h('div', { class: 'headword-row' }, h('h2', { class: 'headword', id: 'd-word', lang: 'en' }, w.word), favButton(w, '', null, { maskWord: ctx.maskWord })),
         h('div', { class: 'pron' }, ipaNodes(w), dPlayBtn),
         h('div', { class: 'meaning-row' }, meaningNode(w), editMeaningBtn),
-        def ? h('p', { class: 'def', lang: 'en' }, def) : null,
+        def ? h('p', { class: 'def', lang: 'en' }, ctx.maskWord ? blankWord(def, w.word) : def) : null,
         collocs.length ? h('div', { class: 'colloc-inline' },
           h('p', { class: 'label' }, '雅思高频搭配'),
-          h('ul', { class: 'colloc-list' }, collocs.slice(0, 3).map(c => h('li', null, h('b', { lang: 'en' }, c.en), h('span', { class: 'zh' }, c.zh))))) : null,
+          h('ul', { class: 'colloc-list' }, collocs.slice(0, 3).map(c => h('li', null, h('b', { lang: 'en' }, ctx.maskWord ? blankWord(c.en, w.word) : c.en), h('span', { class: 'zh' }, c.zh))))) : null,
         w.exampleEn ? [h('hr', { class: 'rule' }), h('p', { class: 'label' }, '例句'),
-          h('blockquote', { class: 'example' }, h('p', { class: 'en', lang: 'en' }, w.exampleEn), w.exampleZh ? h('p', { class: 'zh' }, w.exampleZh) : null)] : null,
+          h('blockquote', { class: 'example' }, h('p', { class: 'en', lang: 'en' }, ctx.maskWord ? blankWord(w.exampleEn, w.word) : w.exampleEn), w.exampleZh ? h('p', { class: 'zh' }, w.exampleZh) : null)] : null,
         dSrs,
         h('p', { class: 'label', style: 'margin-top:1.05rem' }, '我的笔记'), noteBox,
-        h('div', { class: 'note-row' }, saved, h('a', { href: '#/study?w=' + encodeURIComponent(w.id), onclick: () => detailDlg.close() }, '在学习页打开 →'))));
+        h('div', { class: 'note-row' }, saved, h('a', { href: '#/study?w=' + encodeURIComponent(w.id), onclick: () => detailDlg.close() }, '在学习页打开 →')));
+    if (dBlurCls) {
+      dBody.addEventListener('click', e => {
+        if (e.target.closest('button, a, input, textarea')) return;
+        const target = e.target.closest('.headword, .pron, .meaning-row, .def, .colloc-list li, .example');
+        if (target) target.classList.toggle('is-peek');
+      });
+    }
+    const scroller = h('div', { class: 'd-scroll', tabindex: '-1', style: 'outline:none' },
+      img ? h('div', { class: 'd-hero' }, h('div', { class: 'd-hero-bg', style: `background-image:url("${img}")` }), h('img', { src: img, alt: ctx.maskWord ? '配图' : w.word + ' 配图', decoding: 'async', onclick: () => openLightbox(w, { maskWord: ctx.maskWord, maskMeaning: ctx.maskMeaning }), style: 'cursor:zoom-in' }), closeBtn)
+        : h('div', { class: 'd-topbar' }, h('p', { class: 'eyebrow' }, S.chapterName.get(w.chapter)), closeBtn),
+      dBody);
 
     detailDlg.replaceChildren(
       scroller,
@@ -2265,7 +2391,8 @@
   detailDlg.addEventListener('click', e => { if (e.target === detailDlg) detailDlg.close(); });
   detailDlg.addEventListener('close', () => {
     detailUnsubPlay?.(); detailUnsubPlay = null;
-    saveNoteIfDirty(); S.stopAudio(); lookupRender?.();
+    S.stopAudio();
+    saveNoteIfDirty().finally(() => { lookupRender?.(); });
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
     returnFocus = null;
   });
@@ -2323,12 +2450,29 @@
     }
 
     const refreshMine = () => route(true);
-    const segOf = (items, curVal, onPick, silent = false) => h('div', { class: 'seg compact' },
-      items.map(([v, lbl, tip]) => h('button', { type: 'button', 'data-sfx': silent ? 'none' : null, title: tip || null, 'aria-pressed': String(curVal === v), onclick: () => { onPick(v); S.saveOpts(); refreshMine(); } }, lbl)));
+    const segOf = (items, curVal, onPick, silent = false) => {
+      const grp = h('div', { class: 'seg compact' });
+      const btns = items.map(([v, lbl, tip]) => {
+        const b = h('button', {
+          type: 'button', 'data-sfx': silent ? 'none' : null, title: tip || null,
+          'aria-pressed': String(curVal === v),
+          onclick: () => {
+            onPick(v);
+            S.saveOpts();
+            btns.forEach(([bv, el]) => el.setAttribute('aria-pressed', String(bv === v)));
+            syncSidebar();
+          }
+        }, lbl);
+        return [v, b];
+      });
+      grp.append(...btns.map(([, el]) => el));
+      return grp;
+    };
 
     const zhSwitch = h('input', { type: 'checkbox', checked: S.opts.zh, 'aria-label': '试听时朗读中文释义', onchange: e => { S.opts.zh = e.target.checked; S.saveOpts(); S.sfx(S.opts.zh ? 'toggleOn' : 'toggleOff'); toast(S.opts.zh ? '已开启中文朗读' : '已关闭中文朗读'); } });
     const sfxSwitch = h('input', { type: 'checkbox', 'data-sfx-switch': '1', checked: S.opts.sfx !== false, 'aria-label': '交互点击与按键音效', onchange: e => { S.opts.sfx = e.target.checked; S.saveOpts(); syncSfxBtn(); if (S.opts.sfx) S.sfx('toggleOn', true); toast(S.opts.sfx ? '已开启点击与按键音效' : '已关闭点击与按键音效'); } });
 
+    const favStatVal = h('b', { class: 'num' }, String(favs.length));
     const pctOf = n => ms.total ? (n / ms.total * 100).toFixed(2) + '%' : '0%';
     const masteryBar = h('div', { class: 'mastery-bar-wrap' },
       h('div', { class: 'mastery-bar-head' },
@@ -2380,7 +2524,7 @@
             h('div', { class: 'stats' },
               h('a', { class: 'stat', href: '#/study?deck=due' }, h('b', { class: 'num' }, String(dueCount)), h('span', null, '今日到期')),
               h('a', { class: 'stat', href: '#/lookup?scope=hard' }, h('b', { class: 'num' }, String(hardCount)), h('span', null, '生词本')),
-              h('a', { class: 'stat', href: '#/lookup?scope=fav' }, h('b', { class: 'num' }, String(favs.length)), h('span', null, '收藏')),
+              h('a', { class: 'stat', href: '#/lookup?scope=fav' }, favStatVal, h('span', null, '收藏')),
               h('a', { class: 'stat', href: '#/lookup?scope=note' }, h('b', { class: 'num' }, String(noteCount)), h('span', null, '笔记')),
               h('a', { class: 'stat', href: '#/lookup?scope=custom' }, h('b', { class: 'num' }, String(meaningCount)), h('span', null, '自编释义'))),
             h('h2', { style: 'margin-top:1.3rem' }, '学习与播放设置'),
@@ -2403,18 +2547,44 @@
                 h('div', { class: 'cm-bar' }, h('span', { style: 'width:' + (sn / tot * 100).toFixed(1) + '%' })));
             }))),
 
-          h('section', { class: 'panel span-2' },
-            h('div', { class: 'fav-head' },
-              h('h2', null, '收藏词汇 · ' + favs.length),
-              favs.length ? h('a', { class: 'btn', style: 'height:28px;font-size:.78rem;padding:0 .68rem', href: '#/study?deck=fav' }, '刷收藏词卡', icon('arrow', 'sm')) : null),
-            favs.length ? h('ul', { class: 'fav-list' }, favs.map(w =>
-              h('li', { class: 'fav-item' },
-                h('a', { href: '#/study?w=' + encodeURIComponent(w.id) }, h('b', { lang: 'en' }, w.word), h('span', null, S.plainMeaning(w))),
-                h('span', { class: 'fav-acts' },
-                  speakerButton(w, '试听 ' + w.word),
-                  h('button', { type: 'button', class: 'icon-btn bare', 'data-sfx': 'none', 'aria-label': '取消收藏 ' + w.word, title: '取消收藏',
-                    onclick: () => { S.toggleFav(w.id); S.sfx('unstar'); toast('已取消收藏 ' + w.word); refreshMine(); } }, icon('close', 'xs'))))))
-              : h('p', { class: 'sub', style: 'margin:0' }, '还没有收藏。学习时点单词旁的星标（或按 S 键），就会出现在这里。')),
+          (() => {
+            const FAV_INIT = 60;
+            let favItems = [...favs];
+            let favExpanded = false;
+            const favTitle = h('h2', null, '收藏词汇 · ' + favItems.length);
+            const favReviewLink = h('a', { class: 'btn', style: 'height:28px;font-size:.78rem;padding:0 .68rem', href: '#/study?deck=fav', hidden: !favItems.length }, '刷收藏词卡', icon('arrow', 'sm'));
+            const favBody = h('div');
+            const renderFavPanel = () => {
+              favTitle.textContent = '收藏词汇 · ' + favItems.length;
+              favReviewLink.hidden = !favItems.length;
+              if (!favItems.length) {
+                favBody.replaceChildren(h('p', { class: 'sub', style: 'margin:0' }, '还没有收藏。学习时点单词旁的星标（或按 S 键），就会出现在这里。'));
+                return;
+              }
+              const shown = favExpanded ? favItems : favItems.slice(0, FAV_INIT);
+              const ul = h('ul', { class: 'fav-list' }, shown.map(w =>
+                h('li', { class: 'fav-item' },
+                  h('a', { href: '#/study?w=' + encodeURIComponent(w.id) }, h('b', { lang: 'en' }, w.word), h('span', null, S.plainMeaning(w))),
+                  h('span', { class: 'fav-acts' },
+                    speakerButton(w, '试听 ' + w.word),
+                    h('button', { type: 'button', class: 'icon-btn bare', 'data-sfx': 'none', 'aria-label': '取消收藏 ' + w.word, title: '取消收藏',
+                      onclick: () => {
+                        S.toggleFav(w.id); S.sfx('unstar'); toast('已取消收藏 ' + w.word);
+                        favItems = favItems.filter(x => x.id !== w.id);
+                        favStatVal.textContent = String(favItems.length);
+                        syncSidebar();
+                        renderFavPanel();
+                      } }, icon('close', 'xs'))))));
+              const moreBtn = !favExpanded && favItems.length > FAV_INIT
+                ? h('button', { type: 'button', class: 'btn quiet', style: 'margin-top:.85rem', onclick: () => { favExpanded = true; renderFavPanel(); } }, `展开其余 ${favItems.length - FAV_INIT} 个收藏`)
+                : null;
+              favBody.replaceChildren(ul, moreBtn);
+            };
+            renderFavPanel();
+            return h('section', { class: 'panel span-2' },
+              h('div', { class: 'fav-head' }, favTitle, favReviewLink),
+              favBody);
+          })(),
 
           h('section', { class: 'panel span-2 legacy' },
             h('div', null,
@@ -2452,14 +2622,20 @@
   }, { passive: true });
 
   document.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); S.sfx('tap'); openSpotlight(); }
-    else if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest('input, textarea, select') && !detailDlg.open && !editorDlg.open && !spotlightDlg.open && !theaterDlg.open) {
+    const anyBlockingDlg = detailDlg.open || editorDlg.open || theaterDlg.open || lightboxDlg.open || shortcutsDlg.open;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (anyBlockingDlg) return;
+      e.preventDefault(); S.sfx('tap');
+      if (spotlightDlg.open) spotlightDlg.close();
+      else openSpotlight();
+    }
+    else if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('input, textarea, select') && !detailDlg.open && !editorDlg.open && !spotlightDlg.open && !theaterDlg.open && !lightboxDlg.open) {
       e.preventDefault(); S.sfx('tap'); openShortcuts();
     }
-    else if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest('input, textarea, select') && !detailDlg.open && !editorDlg.open && !spotlightDlg.open && !theaterDlg.open && !shortcutsDlg.open) {
+    else if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('input, textarea, select') && !anyBlockingDlg && !spotlightDlg.open) {
       e.preventDefault(); S.opts.sidebar = S.opts.sidebar === false; S.saveOpts(); syncShellSidebar(); S.sfx(S.opts.sidebar ? 'toggleOn' : 'toggleOff');
     }
-    else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest('input, textarea, select') && !detailDlg.open && !editorDlg.open && !spotlightDlg.open && !theaterDlg.open && !shortcutsDlg.open) {
+    else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('input, textarea, select') && !anyBlockingDlg && !spotlightDlg.open) {
       e.preventDefault(); S.sfx('tap');
       if (onLookupSlash) onLookupSlash();
       else openSpotlight();
@@ -2508,7 +2684,12 @@
   window.addEventListener('hashchange', () => route());
 
   syncShellSidebar();
-  S.loadData().then(() => { syncSidebar(); route(); }).catch(err => {
+  S.loadData().then(() => {
+    syncSidebar(); route();
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+      navigator.serviceWorker.register('../sw.js').catch(() => {});
+    }
+  }).catch(err => {
     const bootEl = document.getElementById('boot');
     const extra = location.protocol === 'file:' ? h('a', { href: '../vocabulary.html', style: 'margin-left:.6rem' }, '打开离线单页词表 →') : null;
     bootEl.replaceWith(h('div', { class: 'boot', style: 'flex-wrap:wrap;max-width:40rem;margin:0 auto;padding:7rem 1.5rem;text-align:center' },

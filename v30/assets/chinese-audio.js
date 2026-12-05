@@ -107,7 +107,7 @@
         if(warming.has(text))continue;
         warming.add(text);
         prepare(word,text).then(async url=>{
-          if(url&&!url.startsWith('blob:')&&fetcher){const response=await fetcher(url,{cache:'force-cache'});if(!response.ok)throw Error('Preload failed');await response.arrayBuffer()}
+          if(url&&!url.startsWith('blob:')&&!url.startsWith('file:')&&host.location?.protocol!=='file:'&&fetcher){const response=await fetcher(url,{cache:'force-cache'});if(!response.ok)throw Error('Preload failed');await response.arrayBuffer()}
         }).catch(()=>warming.delete(text));
       }
     }

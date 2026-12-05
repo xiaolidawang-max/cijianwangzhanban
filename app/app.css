@@ -2,20 +2,8 @@
    Synthesized from top open-source UI craft:
    shadcn/ui Sera Stone OKLCH surfaces · Folo 3-pane desktop rhythm & scroll masks ·
    qwerty-learner 6-stop ambient elevation & peer-word flanking · TypeWords unified metadata flow ·
-   Anki tactile keyboard-badged SRS dock. Zero external CDNs. */
-
-@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap;
-  src: url(fonts/inter-latin.woff2) format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+03B8, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+2713, U+FEFF, U+FFFD; }
-@font-face { font-family: "Inter"; font-style: italic; font-weight: 400 600; font-display: swap;
-  src: url(fonts/inter-italic-latin.woff2) format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap;
-  src: url(fonts/inter-latin-ext.woff2) format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: "Cijian IPA"; font-style: normal; font-weight: 400 600; font-display: swap;
-  src: url(fonts/cijian-ipa.woff2) format("woff2");
-  unicode-range: U+0020, U+0027-0029, U+002C-002F, U+003A-003B, U+005B, U+005D, U+0061-007A, U+007E, U+00B7, U+00E6-00E7, U+00F0, U+00F8, U+014B, U+0153, U+0250-02AF, U+02B0, U+02B2, U+02B7, U+02BC, U+02C8, U+02CC, U+02D0-02D1, U+02DE, U+0303, U+0329, U+032F, U+0361, U+03B2, U+03B8, U+03C7, U+2013-2014; }
+   Anki tactile keyboard-badged SRS dock. Zero external CDNs.
+   Font declarations live in fonts.css (HTTP/HTTPS) and fonts-inline.css (file://). */
 
 :root {
   /* Luminous Gallery Alabaster & Warm Stone (shadcn Sera Stone + Apple Books) */
@@ -27,8 +15,8 @@
   --art-mat: #f5f4f0;
   --ink: #161614;
   --ink-2: #3b3a36;
-  --muted: #6c6a63;
-  --faint: #95928a;
+  --muted: #57554e;
+  --faint: #6c6961;
   --line: rgba(24, 23, 20, .085);
   --line-2: rgba(24, 23, 20, .145);
 
@@ -457,16 +445,22 @@ html[data-theme="dark"] .seg button[aria-pressed="true"] {
 /* Left Editorial Lexicon Column (Locked geometry across every word & mode!) */
 .copy { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .copy-scroll-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.copy-scroll-wrap.has-more::after {
+  content: "";
+  position: absolute; left: 0; right: 6px; bottom: 0; height: 52px; z-index: 1;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--paper) 0%, transparent) 0%, color-mix(in srgb, var(--paper) 88%, transparent) 55%, var(--paper) 100%);
+  pointer-events: none;
+}
 .copy-main {
   flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
-  display: flex; flex-direction: column; padding-right: 4px;
+  display: flex; flex-direction: column; padding-right: 4px; padding-bottom: 1.9rem;
 }
 .scroll-cue {
-  position: absolute; left: 50%; transform: translateX(-50%); bottom: 0; z-index: 2;
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 4px; z-index: 2;
   display: none; align-items: center; gap: .25rem;
-  height: 21px; padding: 0 .58rem; border-radius: 999px;
+  height: 22px; padding: 0 .64rem; border-radius: 999px;
   border: 1px solid var(--line-2); background: var(--paper); color: var(--muted);
-  font-size: .69rem; font-weight: 550; box-shadow: var(--shadow-xs); white-space: nowrap;
+  font-size: .7rem; font-weight: 550; box-shadow: var(--shadow-sm); white-space: nowrap;
   transition: color .14s, border-color .14s, background .14s;
 }
 .copy-scroll-wrap.has-more .scroll-cue { display: inline-flex; }
@@ -937,7 +931,7 @@ kbd .i { width: 11px; height: 11px; stroke-width: 2; }
 .searchbox input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--soft); }
 .lookup-bar .spacer { flex: 1; }
 
-.list { background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-sm); }
+.list { background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-lg); overflow-x: auto; overflow-y: hidden; box-shadow: var(--shadow-sm); }
 .list table { width: 100%; border-collapse: collapse; }
 .list th {
   text-align: left; padding: .62rem .9rem;
@@ -946,6 +940,7 @@ kbd .i { width: 11px; height: 11px; stroke-width: 2; }
 }
 .list td { padding: .62rem .9rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .list tbody tr { cursor: pointer; transition: background .1s; }
+.list tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--paper-2); }
 .list tbody tr:last-child td { border-bottom: 0; }
 .list tbody tr:hover { background: var(--paper-2); }
 .list td.n { width: 3rem; color: var(--faint); font-size: .78rem; }
@@ -975,8 +970,11 @@ mark { background: var(--gold-soft); color: inherit; border-radius: 2px; padding
 .mask-w td.w b, .mask-w td.w small, .mask-w td.note .note-txt, .mask-m td.m .txt, .mask-m td.m .pos, .mask-m td.note .note-txt {
   color: transparent !important; text-shadow: 0 0 9px var(--muted); user-select: none; transition: color .18s, text-shadow .18s;
 }
-.mask-w td.w:hover b, .mask-w td.w:hover small, .mask-w td.note:hover .note-txt, .mask-m td.m:hover .txt, .mask-m td.note:hover .note-txt { color: inherit !important; text-shadow: none; }
-.mask-m td.m:hover .pos { color: var(--faint) !important; text-shadow: none; }
+.mask-w td.w:hover b, .mask-w td.w:hover small, .mask-w td.w.is-peek b, .mask-w td.w.is-peek small,
+.mask-w td.note:hover .note-txt, .mask-w td.note.is-peek .note-txt,
+.mask-m td.m:hover .txt, .mask-m td.m.is-peek .txt,
+.mask-m td.note:hover .note-txt, .mask-m td.note.is-peek .note-txt { color: inherit !important; text-shadow: none; }
+.mask-m td.m:hover .pos, .mask-m td.m.is-peek .pos { color: var(--faint) !important; text-shadow: none; }
 .lookup-pager-top { display: inline-flex; align-items: center; gap: .32rem; font-size: .78rem; color: var(--muted); }
 .lookup-pager-top .icon-btn { width: 28px; height: 28px; }
 .pagination { display: flex; align-items: center; justify-content: center; gap: .55rem; margin: 1.15rem 0 0; color: var(--muted); font-size: .84rem; flex-wrap: wrap; }
@@ -1285,8 +1283,8 @@ html[data-theme="dark"] .sp-thumb { background: #1e1e1b; border-color: rgba(255,
   margin: 0; border: 0; overflow: visible;
   background: var(--primary); color: var(--on-primary);
   padding: .5rem 1.08rem; border-radius: 999px; z-index: 90;
-  font-size: .84rem; font-weight: 500; box-shadow: var(--shadow-lg);
-  white-space: nowrap; pointer-events: none;
+  font-size: .84rem; font-weight: 500; line-height: 1.4; box-shadow: var(--shadow-lg);
+  max-width: min(34rem, calc(100vw - 2rem)); white-space: normal; text-align: center; pointer-events: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -1,13 +1,6 @@
 (() => {
   'use strict';
 
-  if (window.location.protocol === 'file:') {
-    const onlineSite = 'https://xiaolidawang-max.github.io/cijianwangzhanban/';
-    document.querySelectorAll('[data-web-route]').forEach(link => {
-      link.href = new URL(link.getAttribute('href'), onlineSite).href;
-    });
-  }
-
   const byId = id => document.getElementById(id);
   const dataset = window.CIJIAN_VOCABULARY;
   const directory = byId('chapter-directory');
@@ -23,7 +16,11 @@
   const meaningsStore = window.CijianSimpleMeaningsStore;
   const FAVORITES_KEY = 'wordspace.favorites.v1';
   const wordImages = new Map();
-  if (window.location.protocol !== 'file:') {
+  if (dataset?.images && typeof dataset.images === 'object') {
+    for (const [id, rel] of Object.entries(dataset.images)) {
+      if (id && typeof rel === 'string' && rel) wordImages.set(id, rel);
+    }
+  } else if (window.location.protocol !== 'file:') {
     fetch('./v30/course.json?v=jenny-20261204')
       .then(res => res.ok ? res.json() : null)
       .then(data => {
@@ -204,10 +201,16 @@
     button.setAttribute('aria-label', (playing ? '停止 ' : '播放 ') + wordLabel(entry) + ' 的读音');
   }
 
+  function chapterPlayIdleLabel() {
+    if (normalize(search.value)) return '朗读结果';
+    if (searchScope === 'favorites') return '朗读收藏';
+    if (searchScope === 'all') return '朗读当前列表';
+    return '全章朗读';
+  }
   function setChapterPlaying(playing) {
     chapterButton.setAttribute('aria-pressed', String(playing));
     chapterButton.querySelector('use').setAttribute('href', playing ? '#icon-stop' : '#icon-play');
-    chapterButton.lastElementChild.textContent = playing ? '停止朗读' : '全章朗读';
+    chapterButton.lastElementChild.textContent = playing ? '停止朗读' : chapterPlayIdleLabel();
   }
 
   function stopAudio() {
@@ -284,7 +287,7 @@
   chapterButton.addEventListener('click', () => {
     const wasPlaying = Boolean(sequence);
     stopAudio();
-    const entries = chapterWords.get(activeChapter);
+    const entries = visible.length ? [...visible] : [];
     if (wasPlaying || !entries.length) return;
     sequence = { entries, index: 0 };
     setChapterPlaying(true);
@@ -684,11 +687,8 @@
     byId('detail-audio-status').textContent = '';
     const studyBtn = byId('detail-study-link');
     if (studyBtn) {
-      const base = window.location.protocol === 'file:'
-        ? 'https://xiaolidawang-max.github.io/cijianwangzhanban/v30/?section=study#preview-word'
-        : './v30/?section=study#preview-word';
-      const url = new URL(base, window.location.href);
-      url.searchParams.set('word', entry.id);
+      const url = new URL('./app/index.html', window.location.href);
+      url.hash = '/study?w=' + encodeURIComponent(entry.id);
       studyBtn.href = url.href;
     }
     updateDetailArt(entry);
@@ -805,6 +805,7 @@
       ? '显示前 200 / ' + matched.length.toLocaleString('zh-CN') + ' 词 · 输入关键词检索全书'
       : (keyword ? '找到 ' : '') + matched.length.toLocaleString('zh-CN') + ' 词';
     chapterButton.disabled = !visible.length;
+    if (!sequence) setChapterPlaying(false);
     rowAudio.clear();
     const fragment = document.createDocumentFragment();
     if (visible.length) {

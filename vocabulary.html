@@ -10,10 +10,11 @@
   <link rel="stylesheet" href="vocabulary.css?v=editorial-v5">
   <script src="./v30/assets/cijian-theme.js?v=editorial-v3"></script>
   <script src="./v30/assets/chapter-review.js?v=31" defer></script>
-  <script src="./v30/assets/word-notes-store.js?v=31" defer></script>
-  <script src="./v30/assets/simple-meanings-store.js?v=31" defer></script>
-  <script src="vocabulary-data.js?v=31" defer></script>
-  <script src="vocabulary.js?v=editorial-v4" defer></script>
+  <script src="./v30/assets/export-personal-meanings.js?v=31" defer></script>
+  <script src="./v30/assets/word-notes-store.js?v=34" defer></script>
+  <script src="./v30/assets/simple-meanings-store.js?v=34" defer></script>
+  <script src="vocabulary-data.js?v=32" defer></script>
+  <script src="vocabulary.js?v=editorial-v6" defer></script>
   <script src="./v30/assets/cijian-motion.js?v=editorial-v3" defer></script>
 </head>
 <body>
@@ -34,11 +35,11 @@
         </span>
       </a>
       <nav class="ci-nav" aria-label="网站导航">
-        <a data-web-route href="./app/index.html">新版工作台</a>
-        <a id="continuous-link" data-web-route href="./v30/?section=continuous#continuous">单词连播</a>
-        <a data-web-route href="./v30/?section=study#preview-word">逐词学习</a>
-        <a href="./vocabulary.html" aria-current="page">单词查询</a>
-        <a data-web-route href="./v30/?section=library">词书与数据</a>
+        <a data-web-route href="./app/index.html#/study">词卡学习</a>
+        <a id="continuous-link" data-web-route href="./app/index.html#/study?deck=due">今日复习</a>
+        <a data-web-route href="./app/index.html#/lookup">全书检索</a>
+        <a href="./vocabulary.html" aria-current="page">离线词表</a>
+        <a data-web-route href="./app/index.html#/mine">我的数据</a>
       </nav>
     </div>
   </header>
@@ -235,7 +236,7 @@
         <span id="detail-position" aria-live="polite" aria-atomic="true"></span>
       </span>
       <div class="detail-footer-right">
-        <a id="detail-study-link" class="detail-study-link" data-web-route href="./v30/?section=study#preview-word">精读词卡 →</a>
+        <a id="detail-study-link" class="detail-study-link" data-web-route href="./app/index.html#/study">精读词卡 →</a>
         <button id="detail-next" type="button" title="下一词（→）">下一词 →</button>
       </div>
     </footer>

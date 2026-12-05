@@ -60,7 +60,10 @@
     host.dispatchEvent(new host.Event('wordspace-study-change'));
   }
   function withLock(operation) {
-    if (host.navigator?.locks?.request) return host.navigator.locks.request('wordspace.study.v1', { mode: 'exclusive' }, operation);
+    if (host.location?.protocol !== 'file:' && host.navigator?.locks?.request) {
+      return host.navigator.locks.request('wordspace.study.v1', { mode: 'exclusive' }, operation)
+        .catch(err => err?.name === 'SecurityError' ? Promise.resolve().then(operation) : Promise.reject(err));
+    }
     return Promise.resolve().then(operation);
   }
   async function save(id, value) {
