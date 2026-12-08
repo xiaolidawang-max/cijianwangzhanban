@@ -21,7 +21,7 @@
       if (id && typeof rel === 'string' && rel) wordImages.set(id, rel);
     }
   } else if (window.location.protocol !== 'file:') {
-    fetch('./v30/course.json?v=jenny-20261204')
+    fetch('./v30/course.json?v=35')
       .then(res => res.ok ? res.json() : null)
       .then(data => {
         for (const w of data?.course?.words || []) {
@@ -43,6 +43,7 @@
   }
   const words = byId('words');
   const chapterButton = byId('play-chapter');
+  const printButton = byId('print-chapter');
   const status = byId('audio-status');
   const tableScroller = document.querySelector('.table-scroller');
   const editDialog = byId('word-editor');
@@ -315,7 +316,7 @@
     } catch {
       // Use the book's definitions if saved edits cannot be read.
     }
-    return dataset.edits?.[entry.id]?.senses ?? entry.senses ?? [];
+    return window.CIJIAN_PERSONAL_EDITS?.[entry.id]?.senses ?? dataset.edits?.[entry.id]?.senses ?? entry.senses ?? [];
   }
 
   function mayDiscardDraft() {
@@ -466,7 +467,7 @@
       const unified = notesStore?.get(id);
       if (typeof unified === 'string' && unified.length) return unified;
     } catch {}
-    const backedUpNote = dataset.edits?.[id]?.note ?? '';
+    const backedUpNote = window.CIJIAN_PERSONAL_EDITS?.[id]?.note ?? dataset.edits?.[id]?.note ?? '';
     try {
       const legacy = localStorage.getItem(noteKey(id));
       if (legacy !== null) return legacy;
@@ -762,6 +763,7 @@
 
   function matchesSearch(entry, keyword) {
     return normalize(entry.word).includes(keyword)
+      || (Array.isArray(entry.alt) && entry.alt.some(a => normalize(String(a)).includes(keyword)))
       || getSenses(entry).some(sense => normalize(sense.meaning || '').includes(keyword))
       || normalize(readNote(entry.id)).includes(keyword);
   }
@@ -927,6 +929,7 @@
     search.focus();
   });
   scopeFavBtn?.addEventListener('click', () => setSearchScope('favorites'));
+  printButton?.addEventListener('click', () => window.print());
   document.addEventListener('keydown', event => {
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !detailDialog.open && !editDialog.open) {
       const tag = event.target?.tagName;
@@ -1069,4 +1072,7 @@
     saveView();
     stopAudio();
   });
+  if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 })();

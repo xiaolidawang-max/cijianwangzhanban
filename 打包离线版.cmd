@@ -3,7 +3,7 @@ setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 
-echo 正在更新离线数据包并打包可分发 ZIP ...
+echo 正在生成增强词库、精简语音清单并打包可分发离线 ZIP ...
 echo.
 
 where python >nul 2>nul
@@ -18,7 +18,7 @@ if %errorlevel%==0 (
   goto :done
 )
 
-echo [错误] 未检测到 Python，请安装 Python 3 后再运行此脚本。
+echo [错误] 未检测到 Python 3，请先安装 Python 3 后再运行此脚本。
 pause
 exit /b 1
 
@@ -32,5 +32,5 @@ if errorlevel 1 (
 
 echo.
 echo 完成！可分发离线包位于：dist\词间-雅思词汇真经-离线版.zip
-echo 解压后双击 index.html 即可完全离线使用。
+echo 解压后双击 index.html 即可完全离线使用全部功能。
 pause

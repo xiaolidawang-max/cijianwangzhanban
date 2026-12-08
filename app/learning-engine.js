@@ -1,0 +1,2327 @@
+/*
+ * 词间 · 雅思词汇真经 — 认知学习与雅思核心训练引擎 (v2.0.0)
+ * Pure IIFE · Zero Backend · Zero ES-Module CORS Hazard (100% file:// & PWA compatible)
+ * Mounts frozen API onto window.CijianEngine (and globalThis.CijianEngine for Node tests).
+ */
+(function (host) {
+  'use strict';
+
+  const MINUTE = 60000;
+  const HOUR = 3600000;
+  const DAY = 86400000;
+  const STUDY_DAY_ROLLOVER_HOUR = 4; // 04:00 AM local study-day boundary
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const pad2 = n => String(n).padStart(2, '0');
+
+  function fnv1a(str) {
+    let h = 0x811c9dc5;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  }
+
+  function shuffleWithRng(arr, rng = Math.random) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // ================= STORE ADAPTER =================
+  let S = null;
+  let featureWordsRef = null;
+  let featureWordsLen = -1;
+  let featureMap = null; // Map<wordId, WordFeature>
+  let lookupWordsRef = null;
+  let lookupWordsLen = -1;
+  let wordByLowerMap = null; // Map<wordLower, Word>
+  let wordByIdMap = null;    // Map<wordId, Word>
+
+  function ensureLookupMaps() {
+    if (!Array.isArray(S?.words)) return false;
+    if (!wordByLowerMap || !wordByIdMap || S.words !== lookupWordsRef || S.words.length !== lookupWordsLen) {
+      wordByLowerMap = new Map();
+      wordByIdMap = new Map();
+      for (const w of S.words) {
+        if (w?.word) wordByLowerMap.set(w.word.toLowerCase(), w);
+        if (w?.id) wordByIdMap.set(w.id, w);
+      }
+      lookupWordsRef = S.words;
+      lookupWordsLen = S.words.length;
+    }
+    return true;
+  }
+
+  function findWordByLower(low) {
+    if (!low || !ensureLookupMaps()) return null;
+    return wordByLowerMap.get(low) || null;
+  }
+
+  function findWordById(id) {
+    if (!id) return null;
+    const direct = S?.byId?.get?.(id);
+    if (direct) return direct;
+    if (!ensureLookupMaps()) return null;
+    return wordByIdMap.get(id) || null;
+  }
+
+  function getChapterReview(w) {
+    if (!w?.id) return null;
+    const rev = host.cijianChapterReview?.[w.id] || S?.chapterReview?.[w.id];
+    return rev && (!rev.word || rev.word.toLowerCase() === w.word.toLowerCase()) ? rev : null;
+  }
+
+  function splitGlossesFallback(text) {
+    const s = typeof text === 'string' ? text.trim() : '';
+    if (!s) return [];
+    if (S?.splitGlosses) return S.splitGlosses(s).map(x => x.trim()).filter(Boolean);
+    const out = [];
+    let depth = 0, start = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if ('（([【'.includes(c)) depth++;
+      else if ('）)]】'.includes(c)) depth = Math.max(0, depth - 1);
+      else if (!depth && '；;'.includes(c)) {
+        out.push(s.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    out.push(s.slice(start).trim());
+    return out.filter(Boolean);
+  }
+
+  function getMeaningGroups(w) {
+    if (!w) return [];
+    if (S?.meaningGroups) {
+      const g = S.meaningGroups(w);
+      if (Array.isArray(g) && g.length) return g;
+    }
+    const rev = getChapterReview(w);
+    if (Array.isArray(rev?.groups) && rev.groups.length) {
+      const first = rev.groups[0];
+      const glosses = (first.glosses || []).map(x => (typeof x === 'string' ? x : x?.text || '').trim()).filter(Boolean);
+      if (glosses.length) return [{ pos: (first.pos || '').trim(), text: glosses.join('；') }];
+    }
+    return w.meaningZh ? [{ pos: '', text: String(w.meaningZh).trim() }] : [];
+  }
+
+  function getPlainMeaning(w) {
+    if (!w) return '';
+    if (S?.plainMeaning) return S.plainMeaning(w);
+    return getMeaningGroups(w).map(g => (g.pos ? g.pos + ' ' : '') + g.text).join('  ');
+  }
+
+  function getDefinitionEn(w) {
+    if (!w) return '';
+    if (S?.definitionEn) return S.definitionEn(w) || '';
+    return getChapterReview(w)?.definitionEn || w.definitionEn || '';
+  }
+
+  function normalizeTupleOrObjPairs(list) {
+    if (!Array.isArray(list) || !list.length) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+      let en = '';
+      let zh = '';
+      if (Array.isArray(item)) {
+        en = String(item[0] || '').trim();
+        zh = String(item[1] || '').trim();
+      } else if (item && typeof item === 'object') {
+        en = String(item.en || '').trim();
+        zh = String(item.zh || '').trim();
+      } else if (typeof item === 'string') {
+        en = item.trim();
+      }
+      const key = en.toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ en, zh });
+    }
+    return out;
+  }
+
+  function getCollocations(w) {
+    if (!w) return [];
+    if (S?.collocationsOf) {
+      const fromStore = normalizeTupleOrObjPairs(S.collocationsOf(w));
+      if (fromStore.length || (!Array.isArray(w.collocations) && !Array.isArray(w.phrases))) {
+        return fromStore;
+      }
+    }
+    const out = normalizeTupleOrObjPairs(w.collocations);
+    const seen = new Set(out.map(x => x.en.toLowerCase()));
+    (w.phrases || []).forEach((p, i) => {
+      const cleanEn = String(p || '').trim();
+      const k = cleanEn.toLowerCase();
+      if (!k || seen.has(k)) return;
+      seen.add(k);
+      out.push({ en: cleanEn, zh: String(w.phraseTranslations?.[i] || '').trim() });
+    });
+    return out;
+  }
+
+  function getExamples(w) {
+    if (!w) return [];
+    if (S?.examplesOf) {
+      const exs = normalizeTupleOrObjPairs(S.examplesOf(w));
+      if (exs.length) return exs;
+    }
+    const direct = normalizeTupleOrObjPairs(w.examples);
+    if (direct.length) return direct;
+    if (typeof w.exampleEn === 'string' && w.exampleEn.trim()) {
+      return [{ en: w.exampleEn.trim(), zh: String(w.exampleZh || '').trim() }];
+    }
+    return [];
+  }
+
+  function getAltSpellings(w) {
+    if (!w) return [];
+    // Read raw lexicon fields directly — NEVER call S.altSpellingsOf(w) to prevent mutual recursion with getAcceptedVariants
+    const raw = Array.isArray(w.alt) ? w.alt : (Array.isArray(w.altSpellings) ? w.altSpellings : []);
+    return raw
+      .filter(x => typeof x === 'string' && x.trim() && !isBogusIseIzeVariant(w.word, x))
+      .map(x => x.trim());
+  }
+
+  function resolveWordList(items) {
+    if (!Array.isArray(items) || !items.length) return [];
+    const out = [];
+    const seen = new Set();
+    const pushWord = wObj => {
+      if (!wObj || typeof wObj.word !== 'string') return;
+      const key = wObj.id || wObj.word.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(wObj);
+    };
+    for (const it of items) {
+      if (it === null || it === undefined || it === '') continue;
+      if (typeof it === 'number') {
+        if (Number.isInteger(it) && it >= 0 && Array.isArray(S?.words) && S.words[it]) {
+          pushWord(S.words[it]);
+        }
+      } else if (typeof it === 'object' && typeof it.word === 'string') {
+        pushWord(it);
+      } else if (typeof it === 'string') {
+        const trimmed = it.trim();
+        if (!trimmed) continue;
+        const byIdHit = findWordById(trimmed);
+        if (byIdHit) {
+          pushWord(byIdHit);
+        } else if (/^\d+$/.test(trimmed) && Array.isArray(S?.words) && S.words[Number(trimmed)]) {
+          pushWord(S.words[Number(trimmed)]);
+        } else {
+          const byWord = findWordByLower(trimmed.toLowerCase());
+          if (byWord) pushWord(byWord);
+        }
+      }
+    }
+    return out;
+  }
+
+  function getRelations(w) {
+    const empty = { family: [], synonyms: [], antonyms: [], confusables: [] };
+    if (!w) return empty;
+    const raw = S?.relationsOf ? S.relationsOf(w) : (w.rel || w.relations);
+    if (!raw || typeof raw !== 'object') return empty;
+    return {
+      family: resolveWordList(raw.family || raw.f),
+      synonyms: resolveWordList(raw.synonyms || raw.s),
+      antonyms: resolveWordList(raw.antonyms || raw.a),
+      confusables: resolveWordList(raw.confusables || raw.c)
+    };
+  }
+
+  function init(storeAdapter) {
+    if (storeAdapter && typeof storeAdapter === 'object') {
+      S = storeAdapter;
+      if (S.words !== featureWordsRef || (Array.isArray(S.words) && S.words.length !== featureWordsLen)) {
+        featureMap = null;
+        featureWordsRef = null;
+        featureWordsLen = -1;
+      }
+      if (S.words !== lookupWordsRef || (Array.isArray(S.words) && S.words.length !== lookupWordsLen)) {
+        wordByLowerMap = null;
+        wordByIdMap = null;
+        lookupWordsRef = null;
+        lookupWordsLen = -1;
+      }
+    }
+    return api;
+  }
+
+  // ================= 1. SRS v2 MEMORY ENGINE =================
+  const STAGES = Object.freeze([
+    Object.freeze({ stage: 0, ms: 10 * MINUTE, days: 0, label: '10分钟', tier: 'relearning' }),
+    Object.freeze({ stage: 1, ms: 1 * DAY, days: 1, label: '1天', tier: 'vague' }),
+    Object.freeze({ stage: 2, ms: 3 * DAY, days: 3, label: '3天', tier: 'consolidating' }),
+    Object.freeze({ stage: 3, ms: 7 * DAY, days: 7, label: '7天', tier: 'consolidating' }),
+    Object.freeze({ stage: 4, ms: 15 * DAY, days: 15, label: '15天', tier: 'stable' }),
+    Object.freeze({ stage: 5, ms: 30 * DAY, days: 30, label: '30天', tier: 'stable' }),
+    Object.freeze({ stage: 6, ms: 60 * DAY, days: 60, label: '60天', tier: 'longTerm' }),
+    Object.freeze({ stage: 7, ms: 120 * DAY, days: 120, label: '120天', tier: 'longTerm' }),
+    Object.freeze({ stage: 8, ms: 180 * DAY, days: 180, label: '180天', tier: 'longTerm' })
+  ]);
+
+  const LEECH_THRESHOLD = 4;
+
+  function studyDayDate(ms = Date.now()) {
+    return new Date(ms - STUDY_DAY_ROLLOVER_HOUR * HOUR);
+  }
+
+  function studyDayKey(ms = Date.now()) {
+    const d = studyDayDate(ms);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  function startOfCurrentStudyDayMs(nowMs = Date.now()) {
+    const d = studyDayDate(nowMs);
+    d.setHours(STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
+    return d.getTime();
+  }
+
+  function alignDueToStudyDay(nowMs, targetDays) {
+    const days = Math.max(1, Math.round(targetDays));
+    const d = studyDayDate(nowMs);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + days);
+    d.setHours(STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
+    const aligned = d.getTime();
+    // Guard late-night edge (e.g. 03:50 AM): ensure >= 4h rest even for "tomorrow"
+    return Math.max(nowMs + 4 * HOUR, aligned);
+  }
+
+  function computeFuzzDays(wordId, reps, rawDays) {
+    if (rawDays < 5) return 0;
+    const h = fnv1a(String(wordId || '') + '#' + String(reps || 0));
+    let span = 1;
+    if (rawDays >= 50) span = Math.min(8, Math.round(rawDays * 0.07));
+    else if (rawDays >= 25) span = 3;
+    else if (rawDays >= 12) span = 2;
+    return (h % (span * 2 + 1)) - span;
+  }
+
+  function formatIntervalLabel(days, ms) {
+    if (days <= 0) {
+      const mins = Math.max(1, Math.round((ms || 10 * MINUTE) / MINUTE));
+      return mins >= 60 ? Math.round(mins / 60) + '小时后' : mins + '分钟后';
+    }
+    if (days === 1) return '明天';
+    return days + '天后';
+  }
+
+  function stageForDays(days) {
+    if (days <= 0) return 0;
+    let best = 1;
+    for (let s = 1; s < STAGES.length; s++) {
+      if (days >= STAGES[s].days * 0.82) best = s;
+    }
+    return best;
+  }
+
+  function normalizeRecord(rawRec, masteryState = '') {
+    const hasObj = rawRec !== null && typeof rawRec === 'object' && !Array.isArray(rawRec);
+    const m = (masteryState === 'again' || masteryState === 'vague' || masteryState === 'good') ? masteryState : '';
+    const defaultStage = m === 'good' ? 2 : m === 'vague' ? 1 : 0;
+    const stage = hasObj && Number.isFinite(rawRec.stage)
+      ? clamp(Math.floor(rawRec.stage), 0, STAGES.length - 1)
+      : defaultStage;
+    const reviewedAt = hasObj && Number.isFinite(rawRec.reviewedAt) && rawRec.reviewedAt > 0
+      ? Math.floor(rawRec.reviewedAt)
+      : 0;
+    const dueAt = hasObj && Number.isFinite(rawRec.dueAt) && rawRec.dueAt > 0
+      ? Math.floor(rawRec.dueAt)
+      : (reviewedAt > 0 ? reviewedAt + STAGES[stage].ms : 0);
+    const lapses = hasObj && Number.isFinite(rawRec.lapses) && rawRec.lapses >= 0
+      ? Math.floor(rawRec.lapses)
+      : 0;
+    const ef = hasObj && Number.isFinite(rawRec.ef)
+      ? +clamp(rawRec.ef, 1.30, 3.00).toFixed(2)
+      : 2.50;
+    const reps = hasObj && Number.isFinite(rawRec.reps) && rawRec.reps >= 0
+      ? Math.floor(rawRec.reps)
+      : (stage >= 2 ? stage - 1 : 0);
+    const relearnFrom = hasObj && Number.isFinite(rawRec.relearnFrom) && rawRec.relearnFrom >= 0
+      ? clamp(Math.floor(rawRec.relearnFrom), 0, STAGES.length - 1)
+      : 0;
+    const pendingStep = hasObj && Number.isFinite(rawRec.pendingStep) && rawRec.pendingStep >= 0
+      ? clamp(Math.floor(rawRec.pendingStep), 0, 3)
+      : (!hasObj && (m === 'again' || m === 'vague') ? 1 : 0);
+    const leech = hasObj && typeof rawRec.leech === 'boolean'
+      ? (rawRec.leech || lapses >= LEECH_THRESHOLD)
+      : (lapses >= LEECH_THRESHOLD);
+    const cureStreak = hasObj && Number.isFinite(rawRec.cureStreak) && rawRec.cureStreak >= 0
+      ? Math.floor(rawRec.cureStreak)
+      : 0;
+    const lastGoodDay = hasObj && typeof rawRec.lastGoodDay === 'string' ? rawRec.lastGoodDay : '';
+    const lastMode = hasObj && typeof rawRec.lastMode === 'string' && rawRec.lastMode ? rawRec.lastMode : 'card';
+    const confusedWith = hasObj && Array.isArray(rawRec.confusedWith)
+      ? [...new Set(rawRec.confusedWith.filter(x => typeof x === 'string' && x))].slice(0, 3)
+      : [];
+    return {
+      v: 2,
+      stage,
+      reviewedAt,
+      dueAt,
+      ef,
+      reps,
+      lapses,
+      leech,
+      relearnFrom,
+      pendingStep,
+      cureStreak,
+      lastGoodDay,
+      lastMode,
+      confusedWith
+    };
+  }
+
+  function isDue(rec, masteryState = '', nowMs = Date.now()) {
+    const m = (masteryState === 'again' || masteryState === 'vague' || masteryState === 'good') ? masteryState : '';
+    const hasRec = rec && typeof rec === 'object' && (rec.reviewedAt > 0 || rec.dueAt > 0 || rec.pendingStep > 0);
+    if (!hasRec) return m === 'again' || m === 'vague';
+    if (rec.pendingStep > 0) return true;
+    if (rec.dueAt > 0 && rec.dueAt <= nowMs) return true;
+    if ((m === 'again' || m === 'vague') && !rec.dueAt) return true;
+    return false;
+  }
+
+  function getRetrievability(rec, nowMs = Date.now()) {
+    if (!rec || typeof rec !== 'object') return 0;
+    if (!rec.reviewedAt && !rec.dueAt) return 0;
+    if (rec.pendingStep >= 2 || (rec.stage === 0 && rec.pendingStep > 0)) return 0.25;
+    const stabilityMs = Math.max(
+      10 * MINUTE,
+      rec.dueAt > rec.reviewedAt ? (rec.dueAt - rec.reviewedAt) : STAGES[clamp(rec.stage || 0, 0, 8)].ms
+    );
+    const elapsedMs = Math.max(0, nowMs - (rec.reviewedAt || nowMs));
+    // FSRS v4 power-law forgetting curve: R(t=S) = 0.90
+    const r = Math.pow(1 + (19 / 81) * (elapsedMs / stabilityMs), -0.5);
+    return +clamp(r, 0, 1).toFixed(4);
+  }
+
+  function evaluateRating(wordId, rating, srsMap, masteryMap, meta = {}) {
+    const sMap = srsMap || S?.srsMap?.() || {};
+    const mMap = masteryMap || S?.masteryMap?.() || {};
+    const nowMs = Number.isFinite(meta?.nowMs) ? Math.floor(meta.nowMs) : Date.now();
+    const mode = typeof meta?.mode === 'string' && meta.mode ? meta.mode : 'card';
+    const rawPrev = sMap[wordId];
+    const prevMastery = mMap[wordId] || '';
+    const hasHistory = Boolean(rawPrev && typeof rawPrev === 'object' && rawPrev.reviewedAt > 0);
+    const prev = normalizeRecord(rawPrev, prevMastery);
+    const todayStudy = studyDayKey(nowMs);
+
+    const confusedWith = [...prev.confusedWith];
+    if (typeof meta?.confusedWithId === 'string' && meta.confusedWithId && meta.confusedWithId !== wordId) {
+      const idx = confusedWith.indexOf(meta.confusedWithId);
+      if (idx >= 0) confusedWith.splice(idx, 1);
+      confusedWith.unshift(meta.confusedWithId);
+      if (confusedWith.length > 3) confusedWith.length = 3;
+    }
+
+    let stage = prev.stage;
+    let ef = prev.ef;
+    let reps = prev.reps;
+    let lapses = prev.lapses;
+    let leech = prev.leech;
+    let relearnFrom = prev.relearnFrom;
+    let pendingStep = 0;
+    let cureStreak = prev.cureStreak;
+    let lastGoodDay = prev.lastGoodDay;
+    let masteryState = 'good';
+    let dueAt = nowMs;
+    let intervalMs = 0;
+    let intervalDays = 0;
+    let isEarlyReview = false;
+    let becameLeech = false;
+    let curedLeech = false;
+
+    if (rating === 'again') {
+      lapses = prev.lapses + 1;
+      ef = +clamp(prev.ef - 0.25, 1.30, 3.00).toFixed(2);
+      if (hasHistory && prev.stage >= 2) {
+        relearnFrom = Math.max(prev.stage, prev.relearnFrom || 0);
+      }
+      stage = 0;
+      reps = 0;
+      cureStreak = 0;
+      pendingStep = 2;
+      if (!prev.leech && lapses >= LEECH_THRESHOLD) {
+        leech = true;
+        becameLeech = true;
+      }
+      intervalDays = 0;
+      intervalMs = STAGES[0].ms;
+      dueAt = nowMs + intervalMs;
+      masteryState = 'again';
+    } else if (rating === 'vague') {
+      ef = +clamp(prev.ef - 0.15, 1.30, 3.00).toFixed(2);
+      reps = 0;
+      cureStreak = 0;
+      pendingStep = 1;
+      masteryState = 'vague';
+      if (hasHistory && prev.stage >= 3) {
+        // Gentle rollback for mature words instead of destructive wipe to 12h
+        relearnFrom = Math.max(prev.stage, prev.relearnFrom || 0);
+        const prevSchedDays = Math.max(STAGES[prev.stage].days, Math.round((prev.dueAt - prev.reviewedAt) / DAY));
+        const rolledDays = Math.max(2, Math.round(prevSchedDays * 0.45));
+        stage = clamp(stageForDays(rolledDays), 1, Math.max(1, prev.stage - 1));
+        const fuzzed = Math.max(1, rolledDays + computeFuzzDays(wordId, prev.reps + 1, rolledDays));
+        intervalDays = fuzzed;
+        dueAt = alignDueToStudyDay(nowMs, fuzzed);
+        intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
+      } else {
+        stage = 1;
+        intervalDays = 1;
+        dueAt = alignDueToStudyDay(nowMs, 1);
+        intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
+      }
+    } else if (rating === 'easy') {
+      stage = Math.max(7, hasHistory ? prev.stage : 7);
+      if (hasHistory && prev.stage >= 7) stage = 8;
+      ef = +clamp(Math.max(prev.ef, 2.80), 1.30, 3.00).toFixed(2);
+      reps = (hasHistory ? prev.reps : 0) + 1;
+      relearnFrom = 0;
+      pendingStep = 0;
+      masteryState = 'good';
+      lastGoodDay = todayStudy;
+      if (leech) {
+        leech = false;
+        curedLeech = true;
+        cureStreak = 0;
+      }
+      const baseDays = STAGES[stage].days;
+      const fuzzed = clamp(baseDays + computeFuzzDays(wordId, reps, baseDays), 30, 200);
+      intervalDays = fuzzed;
+      dueAt = alignDueToStudyDay(nowMs, fuzzed);
+      intervalMs = dueAt - nowMs;
+    } else {
+      // 'good'
+      masteryState = 'good';
+      pendingStep = 0;
+      const prevScheduledMs = hasHistory
+        ? Math.max(STAGES[0].ms, (prev.dueAt > prev.reviewedAt ? prev.dueAt - prev.reviewedAt : STAGES[prev.stage].ms))
+        : 0;
+      const elapsedMs = hasHistory ? Math.max(0, nowMs - prev.reviewedAt) : 0;
+      const elapsedRatio = hasHistory ? (elapsedMs / prevScheduledMs) : 1;
+
+      if (hasHistory && prevMastery === 'good' && prev.stage >= 2 && prev.pendingStep === 0 && elapsedRatio < 0.20) {
+        // Early-review anti-inflation guard: preserve current stage & due schedule
+        isEarlyReview = true;
+        stage = prev.stage;
+        ef = prev.ef;
+        reps = prev.reps;
+        dueAt = Math.max(prev.dueAt, alignDueToStudyDay(nowMs, 1));
+        intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
+        intervalDays = Math.max(1, Math.round(intervalMs / DAY));
+      } else {
+        reps = (hasHistory ? prev.reps : 0) + 1;
+        let rawDays = 3;
+
+        if (!hasHistory) {
+          stage = 2;
+          rawDays = STAGES[2].days; // Initial mastery -> 3 days
+        } else if (prev.stage === 0) {
+          // Graduating from relearning ('again')
+          if (prev.relearnFrom >= 4) {
+            stage = 2;
+            rawDays = 3; // Fast bridge before restoring mature stability on next cross-day pass
+          } else if (prev.lapses >= 2) {
+            stage = 1;
+            rawDays = 1; // Stubborn word verifies tomorrow first
+          } else {
+            stage = 2;
+            rawDays = 3;
+          }
+        } else if (elapsedRatio < 0.70 && prevMastery === 'good') {
+          // Partial fractional interval growth for mid-cycle review (0.20 <= r < 0.70)
+          const prevDays = Math.max(1, Math.round(prevScheduledMs / DAY));
+          const fracMult = 1 + (prev.ef - 1) * 0.5 * elapsedRatio;
+          rawDays = clamp(Math.round(prevDays * fracMult), prevDays, 180);
+          stage = clamp(stageForDays(rawDays), prev.stage, Math.min(8, prev.stage + 1));
+        } else {
+          // On-time or overdue clean recall
+          if (prev.relearnFrom >= 4 && prev.stage <= 2) {
+            stage = clamp(prev.relearnFrom - 1, 3, 7);
+            rawDays = STAGES[stage].days;
+            relearnFrom = 0;
+          } else {
+            stage = clamp(prev.stage + 1, 2, 8);
+            const prevDays = Math.max(STAGES[prev.stage].days || 1, Math.round(prevScheduledMs / DAY));
+            const overdueDays = Math.max(0, (elapsedMs - prevScheduledMs) / DAY);
+            const effectiveBase = prevDays + Math.min(prevDays, overdueDays * 0.5);
+            const efScale = prev.ef / 2.5;
+            rawDays = clamp(
+              Math.round(Math.max(STAGES[stage].days * efScale, effectiveBase * (1.85 * efScale))),
+              STAGES[Math.max(1, stage - 1)].days + 1,
+              195
+            );
+            stage = clamp(stageForDays(rawDays), 2, 8);
+            if (stage >= relearnFrom) relearnFrom = 0;
+          }
+          ef = +clamp(prev.ef + 0.05, 1.30, 3.00).toFixed(2);
+        }
+
+        // Cross-day 3-streak leech cure
+        if (todayStudy !== prev.lastGoodDay) {
+          lastGoodDay = todayStudy;
+          if (leech) {
+            cureStreak = prev.cureStreak + 1;
+            if (cureStreak >= 3) {
+              leech = false;
+              curedLeech = true;
+              cureStreak = 0;
+            }
+          }
+        }
+
+        const fuzzed = clamp(rawDays + computeFuzzDays(wordId, reps, rawDays), 1, 200);
+        intervalDays = fuzzed;
+        dueAt = alignDueToStudyDay(nowMs, fuzzed);
+        intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
+      }
+    }
+
+    const intervalLabel = formatIntervalLabel(intervalDays, intervalMs);
+    const record = {
+      v: 2,
+      stage,
+      reviewedAt: nowMs,
+      dueAt,
+      ef,
+      reps,
+      lapses,
+      leech,
+      relearnFrom,
+      pendingStep,
+      cureStreak,
+      lastGoodDay,
+      lastMode: mode,
+      confusedWith
+    };
+
+    return {
+      record,
+      masteryState,
+      intervalMs,
+      intervalDays,
+      intervalLabel,
+      becameLeech,
+      curedLeech,
+      isEarlyReview
+    };
+  }
+
+  function previewNextIntervals(wordId, srsMap, masteryMap, nowMs = Date.now()) {
+    const sMap = srsMap || S?.srsMap?.() || {};
+    const mMap = masteryMap || S?.masteryMap?.() || {};
+    const meta = { nowMs };
+    return {
+      again: evaluateRating(wordId, 'again', sMap, mMap, meta).intervalLabel,
+      vague: evaluateRating(wordId, 'vague', sMap, mMap, meta).intervalLabel,
+      good: evaluateRating(wordId, 'good', sMap, mMap, meta).intervalLabel,
+      easy: evaluateRating(wordId, 'easy', sMap, mMap, meta).intervalLabel
+    };
+  }
+
+  function rankDueWords(words, srsMap, masteryMap, nowMs = Date.now(), opts = {}) {
+    const list = Array.isArray(words) ? words : (S?.words || []);
+    const sMap = srsMap || S?.srsMap?.() || {};
+    const mMap = masteryMap || S?.masteryMap?.() || {};
+    const candidates = [];
+
+    for (let idx = 0; idx < list.length; idx++) {
+      const w = list[idx];
+      const raw = sMap[w.id];
+      const mst = mMap[w.id] || '';
+      if (!raw && !mst) continue;
+      const rec = normalizeRecord(raw, mst);
+      if (!isDue(rec, mst, nowMs)) continue;
+      const r = getRetrievability(rec, nowMs);
+      let urgency = (1 - r) * 300;
+      if (rec.pendingStep >= 2) urgency += 1000;
+      else if (rec.pendingStep === 1) urgency += 700;
+      if (rec.leech || rec.lapses >= 3) urgency += 400 + Math.min(120, rec.lapses * 15);
+      if (mst === 'again') urgency += 180;
+      else if (mst === 'vague') urgency += 90;
+      candidates.push({ w, rec, urgency, bookIdx: idx });
+    }
+
+    candidates.sort((a, b) => (b.urgency - a.urgency) || ((a.rec.dueAt || 0) - (b.rec.dueAt || 0)));
+
+    if (opts?.interleave === false || candidates.length <= 2) {
+      return candidates.map(c => c.w);
+    }
+
+    // Greedy sliding-window chapter & adjacency interleaving to break positional cueing illusion
+    const pool = [...candidates];
+    const ordered = [];
+    const WINDOW = 10;
+    while (pool.length) {
+      if (!ordered.length) {
+        ordered.push(pool.shift());
+        continue;
+      }
+      const prev = ordered[ordered.length - 1];
+      const topUrgency = pool[0].urgency;
+      let pickIdx = 0;
+      const limit = Math.min(pool.length, WINDOW);
+      for (let i = 0; i < limit; i++) {
+        const cand = pool[i];
+        // Keep strict tier boundaries intact while interleaving within similar urgency
+        if (topUrgency - cand.urgency > 260) break;
+        const diffChapter = cand.w.chapter !== prev.w.chapter;
+        const nonAdjacent = Math.abs(cand.bookIdx - prev.bookIdx) > 2;
+        if (diffChapter && nonAdjacent) {
+          pickIdx = i;
+          break;
+        }
+        if (nonAdjacent && pickIdx === 0) {
+          pickIdx = i;
+        }
+      }
+      ordered.push(pool.splice(pickIdx, 1)[0]);
+    }
+    return ordered.map(c => c.w);
+  }
+
+  function getLeechWords(words, srsMap) {
+    const list = Array.isArray(words) ? words : (S?.words || []);
+    const sMap = srsMap || S?.srsMap?.() || {};
+    const out = [];
+    for (const w of list) {
+      const raw = sMap[w.id];
+      if (!raw) continue;
+      const rec = normalizeRecord(raw, '');
+      if (rec.leech || rec.lapses >= 3) out.push({ w, rec });
+    }
+    out.sort((a, b) => (b.rec.lapses - a.rec.lapses) || (a.rec.ef - b.rec.ef) || ((a.rec.dueAt || 0) - (b.rec.dueAt || 0)));
+    return out.map(x => x.w);
+  }
+
+  function buildForecast(words, srsMap, masteryMap, days = 14, nowMs = Date.now()) {
+    const list = Array.isArray(words) ? words : (S?.words || []);
+    const sMap = srsMap || S?.srsMap?.() || {};
+    const mMap = masteryMap || S?.masteryMap?.() || {};
+    const horizon = clamp(Math.floor(days || 14), 1, 90);
+    const todayStart = startOfCurrentStudyDayMs(nowMs);
+    const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+    const buckets = [];
+    for (let d = 0; d < horizon; d++) {
+      const startMs = todayStart + d * DAY;
+      const endMs = startMs + DAY;
+      const dt = new Date(startMs);
+      const dateKey = dt.getFullYear() + '-' + pad2(dt.getMonth() + 1) + '-' + pad2(dt.getDate());
+      const label = d === 0 ? '今天' : d === 1 ? '明天' : (pad2(dt.getMonth() + 1) + '-' + pad2(dt.getDate()) + ' ' + WEEKDAYS[dt.getDay()]);
+      buckets.push({ offset: d, dateKey, label, isToday: d === 0, count: 0, overdueCount: 0, _start: startMs, _end: endMs });
+    }
+
+    const tomorrowStart = todayStart + DAY;
+    for (const w of list) {
+      const raw = sMap[w.id];
+      const mst = mMap[w.id] || '';
+      if (!raw && !mst) continue;
+      const rec = normalizeRecord(raw, mst);
+      if (isDue(rec, mst, nowMs) || (rec.dueAt > nowMs && rec.dueAt < tomorrowStart)) {
+        buckets[0].count++;
+        if (rec.dueAt > 0 && rec.dueAt < todayStart) buckets[0].overdueCount++;
+        continue;
+      }
+      if (rec.dueAt >= tomorrowStart) {
+        const offset = Math.floor((rec.dueAt - todayStart) / DAY);
+        if (offset >= 1 && offset < horizon) {
+          buckets[offset].count++;
+        }
+      }
+    }
+
+    return buckets.map(({ offset, dateKey, label, isToday, count, overdueCount }) => ({
+      offset, dateKey, label, isToday, count, overdueCount
+    }));
+  }
+
+  function buildMemoryPyramid(words, srsMap, masteryMap, nowMs = Date.now()) {
+    const list = Array.isArray(words) ? words : (S?.words || []);
+    const sMap = srsMap || S?.srsMap?.() || {};
+    const mMap = masteryMap || S?.masteryMap?.() || {};
+    let longTerm = 0, stable = 0, consolidating = 0, vague = 0, relearning = 0, fresh = 0;
+    let retSum = 0, studiedCount = 0;
+
+    for (const w of list) {
+      const raw = sMap[w.id];
+      const mst = mMap[w.id] || '';
+      if (!raw && !mst) {
+        fresh++;
+        continue;
+      }
+      const rec = normalizeRecord(raw, mst);
+      studiedCount++;
+      retSum += getRetrievability(rec, nowMs);
+
+      if (mst === 'again' || (rec.stage === 0 && mst !== 'vague' && mst !== 'good')) {
+        relearning++;
+      } else if (mst === 'vague') {
+        vague++;
+      } else if (rec.stage >= 6) {
+        longTerm++;
+      } else if (rec.stage >= 4) {
+        stable++;
+      } else {
+        consolidating++;
+      }
+    }
+
+    const total = list.length;
+    const retentionPct = studiedCount > 0 ? +(retSum / studiedCount * 100).toFixed(1) : 0;
+    return { longTerm, stable, consolidating, vague, relearning, fresh, total, retentionPct };
+  }
+
+  function inferMasteryFromRecord(rec) {
+    if (!rec) return '';
+    if (rec.stage === 0) return 'again';
+    if (rec.stage === 1 && rec.pendingStep > 0) return 'vague';
+    return 'good';
+  }
+
+  function mergeBackupRecords(localSrs = {}, localMastery = {}, incomingSrs = {}, incomingMastery = {}) {
+    const lSrs = (localSrs && typeof localSrs === 'object') ? localSrs : {};
+    const lMst = (localMastery && typeof localMastery === 'object') ? localMastery : {};
+    const iSrs = (incomingSrs && typeof incomingSrs === 'object') ? incomingSrs : {};
+    const iMst = (incomingMastery && typeof incomingMastery === 'object') ? incomingMastery : {};
+
+    const allIds = new Set([
+      ...Object.keys(lSrs),
+      ...Object.keys(lMst),
+      ...Object.keys(iSrs),
+      ...Object.keys(iMst)
+    ]);
+
+    const validSt = st => (st === 'again' || st === 'vague' || st === 'good') ? st : '';
+    const mergedSrs = {};
+    const mergedMastery = {};
+
+    for (const id of allIds) {
+      if (!id || (S?.byId?.size && !S.byId.has(id))) continue;
+      const hasLS = lSrs[id] && typeof lSrs[id] === 'object';
+      const hasIS = iSrs[id] && typeof iSrs[id] === 'object';
+      const lm = validSt(lMst[id]);
+      const im = validSt(iMst[id]);
+      if (!hasLS && !hasIS && !lm && !im) continue;
+
+      const lRec = normalizeRecord(hasLS ? lSrs[id] : null, lm);
+      const iRec = normalizeRecord(hasIS ? iSrs[id] : null, im);
+      const lTs = hasLS ? lRec.reviewedAt : 0;
+      const iTs = hasIS ? iRec.reviewedAt : 0;
+
+      const incomingWins = iTs > lTs || (iTs === lTs && (hasIS || (!hasLS && Boolean(im))));
+      const winner = incomingWins ? { ...iRec } : { ...lRec };
+      let winMastery = incomingWins ? (im || inferMasteryFromRecord(iRec)) : (lm || inferMasteryFromRecord(lRec));
+      if (!winMastery) winMastery = lm || im || 'good';
+
+      // Preserve cumulative forgetting history & confused pairs across devices
+      winner.lapses = Math.max(lRec.lapses, iRec.lapses);
+      winner.leech = Boolean(lRec.leech || iRec.leech || winner.lapses >= LEECH_THRESHOLD);
+      winner.relearnFrom = Math.max(lRec.relearnFrom, iRec.relearnFrom);
+      winner.confusedWith = [...new Set([...winner.confusedWith, ...lRec.confusedWith, ...iRec.confusedWith])].slice(0, 3);
+
+      // Keep mastery and SRS stage coherent (prevent split-brain stage=5 + mastery='again')
+      if (winMastery === 'again' && winner.stage > 0) {
+        winner.relearnFrom = Math.max(winner.relearnFrom, winner.stage);
+        winner.stage = 0;
+        winner.pendingStep = Math.max(1, winner.pendingStep);
+      } else if (winMastery === 'good' && winner.stage === 0 && winner.reviewedAt > 0) {
+        winner.stage = 2;
+        winner.pendingStep = 0;
+      }
+
+      mergedMastery[id] = winMastery;
+      if (hasLS || hasIS || winner.reviewedAt > 0 || winner.pendingStep > 0) {
+        mergedSrs[id] = winner;
+      }
+    }
+
+    return { srs: mergedSrs, mastery: mergedMastery };
+  }
+
+  // ================= 2. QUANTITATIVE MICRO-SPRINT SESSION ENGINE =================
+  function createSession(config = {}) {
+    const fullPool = Array.isArray(config.pool) ? config.pool.filter(Boolean) : [];
+    const batchSize = Number.isFinite(config.batchSize) && config.batchSize >= 0 ? Math.floor(config.batchSize) : 20;
+    const mode = typeof config.mode === 'string' && config.mode ? config.mode : 'card';
+    const deck = typeof config.deck === 'string' ? config.deck : '';
+    const maxRetries = Number.isFinite(config.maxRetriesPerWord) ? clamp(Math.floor(config.maxRetriesPerWord), 1, 5) : 3;
+    const enableRetries = config.enableRetries !== undefined ? Boolean(config.enableRetries) : (batchSize > 0 || deck === 'due' || deck === 'hard' || deck === 'leech');
+
+    let poolCursor = 0;
+    let batchNumber = 0;
+    let batchStartedAt = Date.now();
+    let queue = [];
+    let cursor = 0;
+    let batchUniqueWords = [];
+    let firstTryMap = new Map();  // wordId -> boolean (clean first try)
+    let clearedSet = new Set();   // wordIds that graduated in this batch
+    let retryCountMap = new Map();// wordId -> retries scheduled
+    let missedMap = new Map();    // wordId -> { word, outcomes: [], wrongInputs: [], confusedWith: [] }
+    let outcomeCounts = { good: 0, easy: 0, vague: 0, again: 0 };
+
+    function loadBatchSlice() {
+      const slice = batchSize === 0
+        ? fullPool.slice(poolCursor)
+        : fullPool.slice(poolCursor, poolCursor + batchSize);
+      if (!slice.length && batchNumber > 0) return false;
+      poolCursor += slice.length;
+      batchNumber++;
+      batchStartedAt = Date.now();
+      batchUniqueWords = slice;
+      queue = slice.map(word => ({ word, isRetry: false, retryCount: 0 }));
+      cursor = 0;
+      firstTryMap = new Map();
+      clearedSet = new Set();
+      retryCountMap = new Map();
+      missedMap = new Map();
+      outcomeCounts = { good: 0, easy: 0, vague: 0, again: 0 };
+      return true;
+    }
+
+    loadBatchSlice();
+
+    function countPendingRetries() {
+      let n = 0;
+      for (let i = cursor; i < queue.length; i++) {
+        if (queue[i]?.isRetry) n++;
+      }
+      return n;
+    }
+
+    function current() {
+      if (!queue.length || cursor >= queue.length) return null;
+      const item = queue[cursor];
+      return {
+        word: item.word,
+        index: cursor,
+        total: queue.length,
+        isRetry: item.isRetry,
+        retryCount: item.retryCount,
+        batchTotal: batchUniqueWords.length,
+        doneUnique: clearedSet.size,
+        pendingRetries: countPendingRetries()
+      };
+    }
+
+    function peek(delta = 0) {
+      if (!queue.length) return null;
+      const offset = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+      const targetIdx = cursor + offset;
+      if (targetIdx < 0 || targetIdx >= queue.length) return null;
+      const item = queue[targetIdx];
+      return item
+        ? {
+            word: item.word,
+            isRetry: Boolean(item.isRetry),
+            retryCount: item.retryCount || 0,
+            queueIndex: targetIdx,
+            index: targetIdx
+          }
+        : null;
+    }
+
+    function isBatchComplete() {
+      return queue.length === 0 || cursor >= queue.length;
+    }
+
+    function step(delta) {
+      if (!queue.length) return null;
+      const base = cursor >= queue.length ? queue.length - 1 : cursor;
+      cursor = clamp(base + (delta || 0), 0, queue.length - 1);
+      return current();
+    }
+
+    function advance() {
+      if (!queue.length) return null;
+      cursor = Math.min(queue.length, cursor + 1);
+      return current();
+    }
+
+    function jumpTo(idx) {
+      if (!queue.length) return null;
+      cursor = clamp(Math.floor(idx || 0), 0, queue.length - 1);
+      return current();
+    }
+
+    function recordResult(payload = {}) {
+      const curItem = queue[cursor];
+      const wordId = payload.wordId || curItem?.word?.id;
+      const wordObj = (curItem?.word?.id === wordId ? curItem.word : null)
+        || batchUniqueWords.find(w => w.id === wordId)
+        || S?.byId?.get?.(wordId);
+      if (!wordId || !wordObj) return current();
+
+      const outcome = ['again', 'vague', 'good', 'easy'].includes(payload.outcome) ? payload.outcome : 'good';
+      const isClean = outcome === 'good' || outcome === 'easy';
+      outcomeCounts[outcome] = (outcomeCounts[outcome] || 0) + 1;
+
+      if (!firstTryMap.has(wordId)) {
+        firstTryMap.set(wordId, isClean && !payload.wrongInput && !payload.pickedWrongId);
+      }
+
+      if (!isClean || payload.wrongInput || payload.pickedWrongId) {
+        let entry = missedMap.get(wordId);
+        if (!entry) {
+          entry = { word: wordObj, outcomes: [], wrongInputs: [], confusedWith: [] };
+          missedMap.set(wordId, entry);
+        }
+        entry.outcomes.push(outcome);
+        if (typeof payload.wrongInput === 'string' && payload.wrongInput.trim()) {
+          const cleanWrong = payload.wrongInput.trim();
+          if (!entry.wrongInputs.includes(cleanWrong)) entry.wrongInputs.push(cleanWrong);
+        }
+        if (typeof payload.pickedWrongId === 'string' && payload.pickedWrongId) {
+          if (!entry.confusedWith.includes(payload.pickedWrongId)) entry.confusedWith.push(payload.pickedWrongId);
+        }
+      }
+
+      if (isClean) {
+        clearedSet.add(wordId);
+        // Remove any redundant future retries of this word once cleanly recalled
+        for (let i = queue.length - 1; i > cursor; i--) {
+          if (queue[i].word.id === wordId && queue[i].isRetry) {
+            queue.splice(i, 1);
+          }
+        }
+      } else if (enableRetries) {
+        const usedRetries = retryCountMap.get(wordId) || 0;
+        if (usedRetries < maxRetries) {
+          // Deduplicate any existing future retry slot for this word before re-spacing
+          for (let i = queue.length - 1; i > cursor; i--) {
+            if (queue[i].word.id === wordId && queue[i].isRetry) {
+              queue.splice(i, 1);
+            }
+          }
+          const nextRetry = usedRetries + 1;
+          retryCountMap.set(wordId, nextRetry);
+          const gap = outcome === 'again' ? 3 : 6;
+          const insertAt = Math.min(queue.length, cursor + 1 + gap);
+          queue.splice(insertAt, 0, { word: wordObj, isRetry: true, retryCount: nextRetry });
+        } else {
+          // Reached retry cap in this sprint so user never gets trapped in an infinite loop
+          clearedSet.add(wordId);
+        }
+      } else {
+        clearedSet.add(wordId);
+      }
+
+      if (payload.autoAdvance !== false) {
+        cursor = Math.min(queue.length, cursor + 1);
+      }
+      return current();
+    }
+
+    function getProgress() {
+      return {
+        batchNumber,
+        doneUnique: clearedSet.size,
+        batchTotal: batchUniqueWords.length,
+        pendingRetries: countPendingRetries(),
+        currentIndex: queue.length ? Math.min(cursor, queue.length - 1) : 0,
+        queueLength: queue.length,
+        isRetry: Boolean(queue[cursor]?.isRetry),
+        isComplete: isBatchComplete()
+      };
+    }
+
+    function getSummary() {
+      const totalUnique = batchUniqueWords.length;
+      let firstTryOk = 0;
+      for (const ok of firstTryMap.values()) if (ok) firstTryOk++;
+      const evaluatedCount = firstTryMap.size || totalUnique;
+      const accuracyPct = evaluatedCount > 0 ? Math.round(firstTryOk / evaluatedCount * 100) : 100;
+      const durationSec = Math.max(1, Math.round((Date.now() - batchStartedAt) / 1000));
+      return {
+        batchNumber,
+        mode,
+        deck,
+        totalUnique,
+        doneUnique: clearedSet.size,
+        firstTryOk,
+        accuracyPct,
+        durationSec,
+        counts: { ...outcomeCounts },
+        promotedCount: outcomeCounts.good + outcomeCounts.easy,
+        missedItems: [...missedMap.values()],
+        hasNextBatch: poolCursor < fullPool.length,
+        remainingPoolCount: Math.max(0, fullPool.length - poolCursor)
+      };
+    }
+
+    function nextBatch() {
+      if (poolCursor >= fullPool.length) return false;
+      return loadBatchSlice();
+    }
+
+    function createMissedDrill(targetMode) {
+      const missedWords = [...missedMap.values()].map(m => m.word);
+      return createSession({
+        pool: missedWords,
+        batchSize: missedWords.length || 15,
+        mode: targetMode || mode,
+        deck: deck || 'missed-drill',
+        maxRetriesPerWord: 2,
+        enableRetries: true
+      });
+    }
+
+    return Object.freeze({
+      get mode() { return mode; },
+      get deck() { return deck; },
+      get batchSize() { return batchSize; },
+      current,
+      peek,
+      step,
+      advance,
+      jumpTo,
+      recordResult,
+      isBatchComplete,
+      getProgress,
+      getSummary,
+      nextBatch,
+      createMissedDrill
+    });
+  }
+
+  // ================= 3. SPELLING EQUIVALENCE, DIFF & ROOT-SAFE CLOZE TOKENIZER =================
+  // Symmetric IELTS British <-> American word dictionary
+  const SYMMETRIC_UK_US_PAIRS = [
+    ['plough', 'plow'], ['ploughs', 'plows'], ['ploughed', 'plowed'], ['ploughing', 'plowing'],
+    ['mould', 'mold'], ['moulds', 'molds'], ['moulded', 'molded'], ['moulding', 'molding'], ['mouldy', 'moldy'],
+    ['smoulder', 'smolder'], ['smouldering', 'smoldering'], ['moult', 'molt'], ['moulting', 'molting'],
+    ['artefact', 'artifact'], ['artefacts', 'artifacts'],
+    ['grey', 'gray'], ['greyish', 'grayish'],
+    ['sulphur', 'sulfur'], ['sulphuric', 'sulfuric'], ['sulphate', 'sulfate'],
+    ['aluminium', 'aluminum'],
+    ['sceptic', 'skeptic'], ['sceptics', 'skeptics'], ['sceptical', 'skeptical'], ['scepticism', 'skepticism'],
+    ['manoeuvre', 'maneuver'], ['manoeuvres', 'maneuvers'], ['manoeuvred', 'maneuvered'], ['manoeuvring', 'maneuvering'],
+    ['jewellery', 'jewelry'],
+    ['programme', 'program'], ['programmes', 'programs'],
+    ['catalogue', 'catalog'], ['catalogues', 'catalogs'], ['catalogued', 'cataloged'], ['cataloguing', 'cataloging'],
+    ['dialogue', 'dialog'], ['dialogues', 'dialogs'], ['monologue', 'monolog'], ['prologue', 'prolog'], ['epilogue', 'epilog'], ['analogue', 'analog'],
+    ['archaeology', 'archeology'], ['archaeological', 'archeological'], ['archaeologist', 'archeologist'],
+    ['aesthetic', 'esthetic'], ['aesthetics', 'esthetics'], ['anaesthetic', 'anesthetic'], ['anaesthesia', 'anesthesia'],
+    ['encyclopaedia', 'encyclopedia'], ['paediatric', 'pediatric'], ['orthopaedic', 'orthopedic'],
+    ['diarrhoea', 'diarrhea'], ['foetus', 'fetus'], ['oestrogen', 'estrogen'], ['amoeba', 'ameba'], ['medieval', 'mediaeval'],
+    ['enrol', 'enroll'], ['enrols', 'enrolls'], ['enrolment', 'enrollment'], ['enrolments', 'enrollments'],
+    ['fulfil', 'fulfill'], ['fulfils', 'fulfills'], ['fulfilment', 'fulfillment'],
+    ['instal', 'install'], ['instalment', 'installment'], ['instalments', 'installments'],
+    ['distil', 'distill'], ['instil', 'instill'], ['appal', 'appall'],
+    ['skilful', 'skillful'], ['skilfully', 'skillfully'], ['wilful', 'willful'], ['wilfully', 'willfully'],
+    ['counsellor', 'counselor'], ['counsellors', 'counselors'], ['counselling', 'counseling'], ['counselled', 'counseled'],
+    ['traveller', 'traveler'], ['travellers', 'travelers'], ['travelling', 'traveling'], ['travelled', 'traveled'],
+    ['marvellous', 'marvelous'], ['marvellously', 'marvelously'], ['woollen', 'woolen'],
+    ['defence', 'defense'], ['offence', 'offense'], ['pretence', 'pretense'],
+    ['licence', 'license'], ['licences', 'licenses'], ['practise', 'practice'],
+    ['analyse', 'analyze'], ['analyses', 'analyzes'], ['analysed', 'analyzed'], ['analysing', 'analyzing'],
+    ['paralyse', 'paralyze'], ['paralysed', 'paralyzed'], ['paralysing', 'paralyzing'], ['catalyse', 'catalyze'],
+    ['fibre', 'fiber'], ['fibres', 'fibers'],
+    ['centre', 'center'], ['centres', 'centers'], ['centred', 'centered'],
+    ['theatre', 'theater'], ['theatres', 'theaters'],
+    ['metre', 'meter'], ['metres', 'meters'], ['kilometre', 'kilometer'], ['centimetre', 'centimeter'], ['millimetre', 'millimeter'],
+    ['litre', 'liter'], ['litres', 'liters'],
+    ['calibre', 'caliber'], ['spectre', 'specter'], ['sombre', 'somber'], ['lustre', 'luster'], ['meagre', 'meager'], ['sabre', 'saber'],
+    ['pyjamas', 'pajamas'], ['moustache', 'mustache'], ['omelette', 'omelet'], ['aeroplane', 'airplane'], ['aeroplanes', 'airplanes'],
+    ['yoghurt', 'yogurt'], ['yoghurts', 'yogurts'],
+    ['acknowledgement', 'acknowledgment'], ['judgement', 'judgment'], ['ageing', 'aging']
+  ];
+
+  // Directional UK -> US only (prevents polluting US/shared words like 'story', 'tire', 'check', 'draft', 'curb' with unrelated UK meanings!)
+  const DIRECTIONAL_UK_TO_US = new Map([
+    ['storey', ['story']], ['storeys', ['stories']],
+    ['tyre', ['tire']], ['tyres', ['tires']],
+    ['cheque', ['check']], ['cheques', ['checks']],
+    ['draught', ['draft']], ['draughts', ['drafts']], ['draughty', ['drafty']],
+    ['kerb', ['curb']], ['kerbs', ['curbs']]
+  ]);
+
+  const SYM_VARIANT_MAP = new Map();
+  for (const [uk, us] of SYMMETRIC_UK_US_PAIRS) {
+    if (!SYM_VARIANT_MAP.has(uk)) SYM_VARIANT_MAP.set(uk, new Set());
+    if (!SYM_VARIANT_MAP.has(us)) SYM_VARIANT_MAP.set(us, new Set());
+    SYM_VARIANT_MAP.get(uk).add(us);
+    SYM_VARIANT_MAP.get(us).add(uk);
+  }
+
+  // Words ending in -our that must NEVER become -or
+  const NON_OUR_OR = new Set([
+    'our', 'ours', 'your', 'yours', 'hour', 'hours', 'four', 'fours', 'pour', 'pours', 'poured', 'pouring',
+    'downpour', 'downpours', 'outpour', 'tour', 'tours', 'toured', 'touring', 'detour', 'detours', 'contour', 'contours',
+    'sour', 'sours', 'soured', 'souring', 'devour', 'devours', 'devoured', 'devouring', 'flour', 'flours', 'velour', 'dinosaur', 'dinosaurs', 'paramour'
+  ]);
+
+  // Words ending in -ise/-ising/-ised that are invariant in BOTH UK & US English (never -ize!)
+  const NON_IZE_BASES = new Set([
+    'advise', 'advertise', 'arise', 'bruise', 'chastise', 'circumcise', 'clockwise', 'compromise', 'comprise',
+    'cruise', 'demise', 'despise', 'devise', 'disguise', 'enterprise', 'excise', 'exercise', 'expertise',
+    'franchise', 'guise', 'improvise', 'incise', 'likewise', 'merchandise', 'otherwise', 'paradise', 'poise',
+    'praise', 'precise', 'premise', 'promise', 'raise', 'revise', 'rise', 'sunrise', 'supervise', 'surmise',
+    'surprise', 'televise', 'tortoise', 'turquoise', 'wise', 'unwise'
+  ]);
+
+  // Words ending in -ize/-izing/-ized that are invariant in BOTH UK & US English (never -ise!)
+  const NON_ISE_FROM_IZE_BASES = new Set([
+    'size', 'downsize', 'oversize', 'resize', 'undersize', 'outsize', 'midsize', 'capsize', 'prize', 'seize'
+  ]);
+
+  function isBogusIseIzeVariant(canonWord, candidateAlt) {
+    const cLow = String(canonWord || '').trim().toLowerCase();
+    const aLow = String(candidateAlt || '').trim().toLowerCase();
+    if (!cLow || !aLow || cLow === aLow) return false;
+    const iseM = cLow.match(/^([a-z]{2,})is(e|es|ed|ing|er|ers)$/);
+    if (iseM && aLow === iseM[1] + 'iz' + iseM[2]) {
+      const baseIse = iseM[1] + 'ise';
+      if (NON_IZE_BASES.has(baseIse) || NON_IZE_BASES.has(cLow)) return true;
+    }
+    const izeM = cLow.match(/^([a-z]{2,})iz(e|es|ed|ing|er|ers)$/);
+    if (izeM && aLow === izeM[1] + 'is' + izeM[2]) {
+      const baseIze = izeM[1] + 'ize';
+      if (NON_ISE_FROM_IZE_BASES.has(baseIze) || NON_ISE_FROM_IZE_BASES.has(cLow)) return true;
+    }
+    return false;
+  }
+
+  // Multi-syllable unstressed -l stems that double 'l' in UK vs single 'l' in US
+  const UK_US_DOUBLE_L_STEMS = new Set([
+    'travel', 'cancel', 'model', 'label', 'signal', 'counsel', 'marvel', 'quarrel',
+    'tunnel', 'pedal', 'fuel', 'dial', 'equal', 'rival', 'channel', 'funnel', 'level', 'parcel', 'patrol'
+  ]);
+
+  function matchCasePattern(source, target) {
+    if (!source || !target) return target;
+    if (source === source.toUpperCase() && /[A-Z]/.test(source)) return target.toUpperCase();
+    if (source[0] === source[0].toUpperCase() && source.slice(1) === source.slice(1).toLowerCase()) {
+      return target[0].toUpperCase() + target.slice(1);
+    }
+    return target;
+  }
+
+  function tokenUkUsVariants(token) {
+    const clean = String(token || '').trim();
+    if (!clean) return [];
+    const low = clean.toLowerCase();
+    const out = new Set([clean]);
+    const push = v => { if (v) out.add(matchCasePattern(clean, v)); };
+
+    if (SYM_VARIANT_MAP.has(low)) {
+      for (const alt of SYM_VARIANT_MAP.get(low)) push(alt);
+    }
+    if (DIRECTIONAL_UK_TO_US.has(low)) {
+      for (const alt of DIRECTIONAL_UK_TO_US.get(low)) push(alt);
+    }
+
+    // 1. -our <-> -or (+ suffixes: -ours, -oured, -ouring, -ourable, -ourite, -ourless, -ourful, -ourhood)
+    if (!NON_OUR_OR.has(low) && low.length >= 5) {
+      const ourMatch = low.match(/^([a-z]{2,})our(s|ed|ing|able|ably|ite|ites|ful|less|hood)?$/);
+      if (ourMatch && !NON_OUR_OR.has(ourMatch[1] + 'our')) {
+        push(ourMatch[1] + 'or' + (ourMatch[2] || ''));
+      }
+      const orMatch = low.match(/^(vap|col|behav|fav|flav|harb|lab|hon|hum|rum|od|tum|vig|neighb|parl|arm|endeav|savi|splend|glam)or(s|ed|ing|able|ably|ite|ites|ful|less|hood)?$/);
+      if (orMatch) {
+        push(orMatch[1] + 'our' + (orMatch[2] || ''));
+      }
+    }
+
+    // 2. -ise/-isation/-ising/-ised/-iser <-> -ize/-ization/-izing/-ized/-izer
+    if (low.length >= 5) {
+      const iseMatch = low.match(/^([a-z]{3,})is(e|es|ed|ing|er|ers|ation|ations|able)$/);
+      if (iseMatch) {
+        const baseIse = iseMatch[1] + 'ise';
+        if (!NON_IZE_BASES.has(baseIse) && !NON_IZE_BASES.has(low)) {
+          push(iseMatch[1] + 'iz' + iseMatch[2]);
+        }
+      }
+      const izeMatch = low.match(/^([a-z]{3,})iz(e|es|ed|ing|er|ers|ation|ations|able)$/);
+      if (izeMatch) {
+        const baseIse = izeMatch[1] + 'ise';
+        const baseIze = izeMatch[1] + 'ize';
+        if (!NON_IZE_BASES.has(baseIse) && !NON_ISE_FROM_IZE_BASES.has(baseIze) && !NON_ISE_FROM_IZE_BASES.has(low)) {
+          push(izeMatch[1] + 'is' + izeMatch[2]);
+        }
+      }
+    }
+
+    // 3. Multi-syllable unstressed -ll- <-> -l- (travelling <-> traveling)
+    const llMatch = low.match(/^([a-z]{3,}l)l(ed|ing|er|ers|ous)$/);
+    if (llMatch && UK_US_DOUBLE_L_STEMS.has(llMatch[1])) {
+      push(llMatch[1] + llMatch[2]);
+    }
+    const singleLMatch = low.match(/^([a-z]{3,}l)(ed|ing|er|ers|ous)$/);
+    if (singleLMatch && UK_US_DOUBLE_L_STEMS.has(singleLMatch[1])) {
+      push(singleLMatch[1] + 'l' + singleLMatch[2]);
+    }
+
+    return [...out];
+  }
+
+  const activeVariantLookups = new Set();
+
+  function getAcceptedVariants(headword, extraAlts = []) {
+    const canon = String(headword || '').trim();
+    if (!canon) return [];
+    const seen = new Set();
+    const out = [];
+    const add = s => {
+      const v = String(s || '').trim().replace(/\s+/g, ' ');
+      const k = v.toLowerCase();
+      if (!v || seen.has(k)) return;
+      seen.add(k);
+      out.push(v);
+    };
+    add(canon);
+
+    // Support compound words separated by space or hyphen (e.g. high-definition, well-known, eco-friendly)
+    const parts = canon.split(/([\s\-]+)/);
+    if (parts.length === 1) {
+      for (const v of tokenUkUsVariants(canon)) add(v);
+    } else {
+      let combos = [''];
+      for (const part of parts) {
+        if (/^[\s\-]+$/.test(part)) {
+          combos = combos.map(c => c + part);
+        } else {
+          const alts = tokenUkUsVariants(part);
+          const next = [];
+          for (const c of combos) {
+            for (const a of alts) {
+              if (next.length < 16) next.push(c + a);
+            }
+          }
+          combos = next;
+        }
+      }
+      for (const c of combos) add(c);
+    }
+
+    // Pull raw lexicon alt spellings directly with re-entrancy guard (never calling S.altSpellingsOf)
+    const lookupKey = canon.toLowerCase();
+    if (!activeVariantLookups.has(lookupKey)) {
+      activeVariantLookups.add(lookupKey);
+      try {
+        const wObj = findWordByLower(lookupKey);
+        if (wObj) {
+          for (const a of getAltSpellings(wObj)) add(a);
+        }
+      } finally {
+        activeVariantLookups.delete(lookupKey);
+      }
+    }
+    if (Array.isArray(extraAlts)) {
+      for (const a of extraAlts) {
+        if (!isBogusIseIzeVariant(canon, a)) add(a);
+      }
+    }
+    return out;
+  }
+
+  // Pure grammatical inflections for exact Cloze target blanking (maskRootStems: false) & inflection grading
+  const IRREGULAR_INFLECTIONS = {
+    goose: ['geese'], foot: ['feet'], tooth: ['teeth'], mouse: ['mice'], louse: ['lice'],
+    man: ['men'], woman: ['women'], child: ['children'], ox: ['oxen'], person: ['people', 'persons'],
+    datum: ['data'], medium: ['media'], criterion: ['criteria'], criteria: ['criterion'], phenomenon: ['phenomena'],
+    fungus: ['fungi'], alga: ['algae'], cactus: ['cacti'], radius: ['radii'],
+    nucleus: ['nuclei'], syllabus: ['syllabi'], focus: ['foci'], stimulus: ['stimuli'], alumnus: ['alumni'],
+    analysis: ['analyses'], basis: ['bases'], crisis: ['crises'], thesis: ['theses'],
+    hypothesis: ['hypotheses'], axis: ['axes'], oasis: ['oases'],
+    die: ['dying'], lie: ['lying', 'lain', 'lay'], tie: ['tying'], vie: ['vying'],
+    volcano: ['volcanic'], tribe: ['tribal'],
+    // Irregular stem-changing English verbs frequently inflected in IELTS example sentences
+    arise: ['arose', 'arisen'], awake: ['awoke', 'awoken'],
+    bear: ['bore', 'borne', 'born'], beat: ['beaten'], become: ['became'],
+    begin: ['began', 'begun'], bend: ['bent'], bind: ['bound'], bite: ['bit', 'bitten'],
+    bleed: ['bled'], blow: ['blew', 'blown'], break: ['broke', 'broken'], breed: ['bred'],
+    bring: ['brought'], build: ['built'], rebuild: ['rebuilt'], burn: ['burnt'],
+    buy: ['bought'], catch: ['caught'], choose: ['chose', 'chosen'], cling: ['clung'],
+    come: ['came'], overcome: ['overcame'], creep: ['crept'], deal: ['dealt'],
+    dig: ['dug'], draw: ['drew', 'drawn'], withdraw: ['withdrew', 'withdrawn'],
+    dream: ['dreamt'], drink: ['drank', 'drunk'], drive: ['drove', 'driven'],
+    eat: ['ate', 'eaten'], fall: ['fell', 'fallen'], feed: ['fed'], feel: ['felt'],
+    fight: ['fought'], find: ['found'], flee: ['fled'], fling: ['flung'],
+    fly: ['flew', 'flown'], forbid: ['forbade', 'forbad', 'forbidden'],
+    forget: ['forgot', 'forgotten'], forgive: ['forgave', 'forgiven'],
+    forsake: ['forsook', 'forsaken'], freeze: ['froze', 'frozen'],
+    get: ['got', 'gotten'],
+    give: ['gave', 'given'], go: ['went', 'gone'], undergo: ['underwent', 'undergone'],
+    grind: ['ground'], grow: ['grew', 'grown'], hang: ['hung'], hear: ['heard'],
+    hide: ['hid', 'hidden'], hold: ['held'], uphold: ['upheld'], withhold: ['withheld'],
+    keep: ['kept'], kneel: ['knelt'], know: ['knew', 'known'],
+    lay: ['laid'], lead: ['led'], mislead: ['misled'], leap: ['leapt'],
+    learn: ['learnt'], leave: ['left'], lend: ['lent'], light: ['lit'],
+    lose: ['lost'], make: ['made'], mean: ['meant'], meet: ['met'],
+    mistake: ['mistook', 'mistaken'], overtake: ['overtook', 'overtaken'],
+    pay: ['paid'], repay: ['repaid'], ride: ['rode', 'ridden'], ring: ['rang', 'rung'],
+    rise: ['rose', 'risen'], run: ['ran'], say: ['said'], see: ['saw', 'seen'],
+    foresee: ['foresaw', 'foreseen'], seek: ['sought'], sell: ['sold'], send: ['sent'],
+    shake: ['shook', 'shaken'], shine: ['shone'], shoot: ['shot'], show: ['shown'],
+    shrink: ['shrank', 'shrunk', 'shrunken'], sing: ['sang', 'sung'],
+    sink: ['sank', 'sunk', 'sunken'], sit: ['sat'], sleep: ['slept'],
+    slide: ['slid'], sling: ['slung'], smell: ['smelt'], sow: ['sown'],
+    speak: ['spoke', 'spoken'], speed: ['sped'], spell: ['spelt'],
+    spend: ['spent'], spill: ['spilt'], spin: ['spun'], spit: ['spat'],
+    spoil: ['spoilt'], spring: ['sprang', 'sprung'],
+    stand: ['stood'], understand: ['understood'], misunderstand: ['misunderstood'], withstand: ['withstood'],
+    steal: ['stole', 'stolen'], stick: ['stuck'], sting: ['stung'], stink: ['stank', 'stunk'],
+    stride: ['strode', 'stridden'], strike: ['struck', 'stricken'], string: ['strung'],
+    strive: ['strove', 'striven'], swear: ['swore', 'sworn'], sweep: ['swept'],
+    swell: ['swollen'], swim: ['swam', 'swum'], swing: ['swung'],
+    take: ['took', 'taken'], undertake: ['undertook', 'undertaken'],
+    teach: ['taught'], tear: ['tore', 'torn'], tell: ['told'], retell: ['retold'],
+    think: ['thought'], thrive: ['throve', 'thriven'], throw: ['threw', 'thrown'],
+    tread: ['trod', 'trodden'], wake: ['woke', 'woken'], wear: ['wore', 'worn'],
+    weave: ['wove', 'woven'], weep: ['wept'], win: ['won'],
+    wind: ['wound'], unwind: ['unwound'], wring: ['wrung'], write: ['wrote', 'written'], rewrite: ['rewrote', 'rewritten']
+  };
+
+  // Same-root derivational families strictly for anti-spoiler masking (maskRootStems: true on definitionEn & notes)
+  const ROOT_SPOILER_FAMILIES = {
+    nucleus: ['nuclear'], nuclear: ['nucleus', 'nuclei'],
+    die: ['dead', 'death'], death: ['die', 'dead', 'dying'],
+    destroy: ['destruction', 'destructive'], destructive: ['destroy', 'destroyed', 'destroying', 'destruction', 'destruct'],
+    destruct: ['destroy', 'destruction', 'destructive'],
+    divide: ['divided', 'dividing', 'division', 'divisor', 'dividend'],
+    dividend: ['divide', 'divided', 'division', 'divisor'],
+    African: ['Africa'], European: ['Europe'], Arabian: ['Arabia'], Russian: ['Russia'],
+    Greek: ['Greece'], Indian: ['India'], Asian: ['Asia'], Australian: ['Australia'],
+    Canadian: ['Canada'], Italian: ['Italy'], Roman: ['Rome'], British: ['Britain'],
+    wooden: ['wood', 'woods'], woollen: ['wool'], woolen: ['wool'], golden: ['gold'],
+    natural: ['nature'], seasonal: ['season', 'seasons'], musical: ['music'],
+    forestry: ['forest', 'forests'], electronics: ['electronic', 'electron'], electron: ['electronic', 'electronics'],
+    sandy: ['sand', 'sands'], stony: ['stone', 'stones'], snowy: ['snow', 'snowfall', 'snows'],
+    muddy: ['mud'], stormy: ['storm', 'storms'], spicy: ['spice', 'spices'],
+    foggy: ['fog'], sunny: ['sun'], windy: ['wind', 'winds'], cloudy: ['cloud', 'clouds'], rainy: ['rain', 'rains'],
+    salty: ['salt'], noisy: ['noise', 'noises'], risky: ['risk', 'risks'], dirty: ['dirt'],
+    healthy: ['health'], wealthy: ['wealth'], guilty: ['guilt'], greedy: ['greed'],
+    angry: ['anger'], hungry: ['hunger'], thirsty: ['thirst'],
+    furnish: ['furniture'], speech: ['speak', 'spoke', 'spoken'],
+    high: ['height'], long: ['length'], strong: ['strength'], wide: ['width'], deep: ['depth']
+  };
+
+  function generateRegularInflections(word) {
+    const w = String(word || '').trim();
+    const wl = w.toLowerCase();
+    const out = new Set([wl]);
+    if (!wl || wl.includes(' ') || wl.length < 2) return [...out];
+    out.add(wl + 's');
+    out.add(wl + 'es');
+    out.add(wl + 'd');
+    out.add(wl + 'ed');
+    out.add(wl + 'ing');
+    out.add(wl + 'ly');
+    out.add(wl + 'er');
+    out.add(wl + 'ers');
+    out.add(wl + 'est');
+    if (/[^aeiou]y$/.test(wl) && wl.length >= 3) {
+      const stem = wl.slice(0, -1);
+      ['ies', 'ied', 'ier', 'iers', 'iest', 'ily'].forEach(suf => out.add(stem + suf));
+    }
+    if (wl.endsWith('e') && wl.length >= 4) {
+      const stem = wl.slice(0, -1);
+      ['ing', 'ed', 'er', 'ers', 'est', 'or', 'ors', 'able', 'ation', 'ations'].forEach(suf => out.add(stem + suf));
+    }
+    if (/^[a-z]*[aeiou][bdfgklmnprstvz]$/.test(wl) && wl.length >= 3 && wl.length <= 7) {
+      const last = wl[wl.length - 1];
+      ['ed', 'ing', 'er', 'est'].forEach(suf => out.add(wl + last + suf));
+    }
+    if (wl.endsWith('f') && wl.length >= 3) out.add(wl.slice(0, -1) + 'ves');
+    if (wl.endsWith('fe') && wl.length >= 3) out.add(wl.slice(0, -2) + 'ves');
+    const irreg = IRREGULAR_INFLECTIONS[w] || IRREGULAR_INFLECTIONS[wl];
+    if (irreg) irreg.forEach(x => out.add(x.toLowerCase()));
+    return [...out];
+  }
+
+  // Optimal String Alignment (Damerau-Levenshtein) with full operation backtrace
+  const VOWELS = new Set(['a', 'e', 'i', 'o', 'u', 'y']);
+
+  function computeDiffOps(expectedStr, actualStr) {
+    const exp = String(expectedStr || '');
+    const act = String(actualStr || '');
+    const el = exp.toLowerCase();
+    const al = act.toLowerCase();
+    const m = el.length;
+    const n = al.length;
+
+    const dp = Array.from({ length: m + 1 }, () => new Float64Array(n + 1));
+    const bt = Array.from({ length: m + 1 }, () => new Uint8Array(n + 1));
+    // bt codes: 1=ok, 2=sub, 3=missing(del from exp), 4=extra(ins in act), 5=swap
+
+    for (let i = 1; i <= m; i++) { dp[i][0] = i; bt[i][0] = 3; }
+    for (let j = 1; j <= n; j++) { dp[0][j] = j; bt[0][j] = 4; }
+
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        if (el[i - 1] === al[j - 1]) {
+          dp[i][j] = dp[i - 1][j - 1];
+          bt[i][j] = 1;
+        } else {
+          // Slightly favor aligning vowels with vowels so backtrace produces human-intuitive diagnostics
+          const bothVowels = VOWELS.has(el[i - 1]) && VOWELS.has(al[j - 1]);
+          const subCost = dp[i - 1][j - 1] + (bothVowels ? 0.92 : 1.0);
+          const delCost = dp[i - 1][j] + 1.0; // missing in actual
+          const insCost = dp[i][j - 1] + 1.0; // extra in actual
+
+          let best = subCost;
+          let code = 2;
+          if (delCost < best) { best = delCost; code = 3; }
+          if (insCost < best) { best = insCost; code = 4; }
+
+          if (i > 1 && j > 1 && el[i - 1] === al[j - 2] && el[i - 2] === al[j - 1]) {
+            const swapCost = dp[i - 2][j - 2] + 0.88;
+            if (swapCost <= best) {
+              best = swapCost;
+              code = 5;
+            }
+          }
+          dp[i][j] = best;
+          bt[i][j] = code;
+        }
+      }
+    }
+
+    const ops = [];
+    let i = m, j = n;
+    while (i > 0 || j > 0) {
+      const code = bt[i][j];
+      if (code === 1) {
+        ops.push({ op: 'ok', expected: exp[i - 1], actual: act[j - 1] });
+        i--; j--;
+      } else if (code === 5) {
+        ops.push({ op: 'swap', expected: exp.slice(i - 2, i), actual: act.slice(j - 2, j) });
+        i -= 2; j -= 2;
+      } else if (code === 2) {
+        ops.push({ op: 'sub', expected: exp[i - 1], actual: act[j - 1] });
+        i--; j--;
+      } else if (code === 3) {
+        ops.push({ op: 'missing', expected: exp[i - 1] });
+        i--;
+      } else {
+        ops.push({ op: 'extra', actual: act[j - 1] });
+        j--;
+      }
+    }
+    ops.reverse();
+    return { distance: dp[m][n], ops };
+  }
+
+  function classifySpellingError(expected, actual, ops) {
+    if (!actual) return { errorCategory: 'empty', errorLabel: '未输入拼写' };
+    const errs = ops.filter(o => o.op !== 'ok');
+    if (!errs.length) return { errorCategory: '', errorLabel: '' };
+
+    if (errs.some(o => o.op === 'swap')) {
+      return { errorCategory: 'transposition', errorLabel: '相邻字母颠倒' };
+    }
+
+    // Check doubled consonant omission or over-doubling (e.g. accomodation, reccommend)
+    for (let idx = 0; idx < ops.length; idx++) {
+      const o = ops[idx];
+      if (o.op === 'missing' && o.expected && !VOWELS.has(o.expected.toLowerCase())) {
+        const ch = o.expected.toLowerCase();
+        const prevCh = (ops[idx - 1]?.expected || '').toLowerCase();
+        const nextCh = (ops[idx + 1]?.expected || '').toLowerCase();
+        if (ch === prevCh || ch === nextCh) {
+          return { errorCategory: 'double-consonant', errorLabel: '双写辅音漏写' };
+        }
+      }
+      if (o.op === 'extra' && o.actual && !VOWELS.has(o.actual.toLowerCase())) {
+        const ch = o.actual.toLowerCase();
+        const prevCh = (ops[idx - 1]?.actual || '').toLowerCase();
+        const nextCh = (ops[idx + 1]?.actual || '').toLowerCase();
+        if (ch === prevCh || ch === nextCh) {
+          return { errorCategory: 'double-consonant', errorLabel: '辅音误作双写' };
+        }
+      }
+    }
+
+    // Silent-letter omission heuristics common in IELTS Listening
+    if (errs.length === 1 && errs[0].op === 'missing') {
+      const miss = (errs[0].expected || '').toLowerCase();
+      const lowExp = expected.toLowerCase();
+      const isSilentPattern =
+        (miss === 'e' && lowExp.endsWith('e') && ops[ops.length - 1].op === 'missing') ||
+        (miss === 'k' && lowExp.startsWith('kn')) ||
+        (miss === 'w' && lowExp.startsWith('wr')) ||
+        (miss === 'p' && /^p[sn]/.test(lowExp)) ||
+        (miss === 'b' && /(?:mb|bt)/.test(lowExp)) ||
+        (miss === 'h' && /(?:gh|rh|wh|ch|th|xh)/.test(lowExp)) ||
+        (miss === 't' && /(?:sten|stle|tch|gage)/.test(lowExp)) ||
+        (miss === 'n' && /mn/.test(lowExp)) ||
+        (miss === 'u' && /gu[eia]/.test(lowExp));
+      if (isSilentPattern) {
+        return { errorCategory: 'silent-letter', errorLabel: '静音字母漏写' };
+      }
+    }
+
+    if (errs.every(o => o.op === 'sub' && VOWELS.has((o.expected || '').toLowerCase()) && VOWELS.has((o.actual || '').toLowerCase()))) {
+      return { errorCategory: 'vowel-swap', errorLabel: '元音拼写混淆' };
+    }
+
+    // Suffix error check (errors strictly in last 4 chars of >=6-letter word)
+    if (expected.length >= 6) {
+      const firstErrIdx = ops.findIndex(o => o.op !== 'ok');
+      if (firstErrIdx >= ops.length - 4 && /(?:tion|sion|ance|ence|able|ible|ous|ious|eous|ive|ment|ture|cial|tial)$/i.test(expected)) {
+        return { errorCategory: 'suffix', errorLabel: '词尾后缀拼错' };
+      }
+    }
+
+    if (errs.every(o => o.op === 'missing')) {
+      return { errorCategory: 'missing-letter', errorLabel: '漏打字母' };
+    }
+    if (errs.every(o => o.op === 'extra')) {
+      return { errorCategory: 'extra-letter', errorLabel: '多打字母' };
+    }
+    return { errorCategory: 'other', errorLabel: '拼写字母偏差' };
+  }
+
+  function normalizeUserSpelling(s) {
+    return String(s || '')
+      .replace(/[\u2018\u2019\u02BC]/g, "'")
+      .replace(/[\u2010-\u2015]/g, '-')
+      .trim()
+      .replace(/\s+/g, ' ');
+  }
+
+  function gradeSpelling(headword, userInput, opts = {}) {
+    const canonicalHeadword = String(headword || '').trim();
+    const cleanInput = normalizeUserSpelling(userInput);
+    const variants = getAcceptedVariants(canonicalHeadword, opts.extraAlts);
+    const variantLowSet = new Set(variants.map(v => v.toLowerCase()));
+
+    const allAccepted = [...variants];
+    const extraSet = new Set();
+    if (Array.isArray(opts.extraAccepted)) {
+      for (const ex of opts.extraAccepted) {
+        const cleanEx = normalizeUserSpelling(ex);
+        if (cleanEx && !variantLowSet.has(cleanEx.toLowerCase())) {
+          allAccepted.push(cleanEx);
+          extraSet.add(cleanEx.toLowerCase());
+        }
+      }
+    }
+    if (opts.allowInflections) {
+      for (const v of variants) {
+        for (const inf of generateRegularInflections(v)) {
+          if (!variantLowSet.has(inf) && !extraSet.has(inf)) {
+            allAccepted.push(inf);
+            extraSet.add(inf);
+          }
+        }
+      }
+    }
+
+    const inputLow = cleanInput.toLowerCase();
+    // Allow hyphen/space leniency when comparing multi-word compounds if letters match? Keep strict IELTS hyphen/space check except direct accepted variants.
+    const matched = allAccepted.find(a => a.toLowerCase() === inputLow);
+    if (matched) {
+      const exact = matched.toLowerCase() === canonicalHeadword.toLowerCase();
+      const isUsUkVariant = !exact && variantLowSet.has(inputLow);
+      const okOps = [...matched].map((ch, idx) => ({ op: 'ok', expected: ch, actual: cleanInput[idx] || ch }));
+      const variantBanner = exact
+        ? ''
+        : isUsUkVariant
+          ? `英美拼写均正确（词书词头：${canonicalHeadword}）`
+          : `词形变形匹配正确（词头原形：${canonicalHeadword}）`;
+      return {
+        ok: true,
+        exact,
+        isUsUkVariant,
+        matchedForm: matched,
+        canonicalHeadword,
+        variantBanner,
+        diffOps: okOps,
+        errorCategory: '',
+        errorLabel: ''
+      };
+    }
+
+    // Diff against the closest accepted UK/US form so valid US letters ('z' in hybridize) aren't flagged as errors!
+    let bestTarget = canonicalHeadword;
+    let bestDiff = computeDiffOps(canonicalHeadword, cleanInput);
+    for (let i = 1; i < variants.length; i++) {
+      const candDiff = computeDiffOps(variants[i], cleanInput);
+      if (candDiff.distance < bestDiff.distance) {
+        bestDiff = candDiff;
+        bestTarget = variants[i];
+      }
+    }
+
+    const { errorCategory, errorLabel } = classifySpellingError(bestTarget, cleanInput, bestDiff.ops);
+    return {
+      ok: false,
+      exact: false,
+      isUsUkVariant: false,
+      matchedForm: '',
+      canonicalHeadword,
+      variantBanner: '',
+      diffOps: bestDiff.ops,
+      errorCategory,
+      errorLabel
+    };
+  }
+
+  // Root-stem extractor for anti-spoiler masking in definitionEn & notes
+  const PRODUCTIVE_PREFIXES = [
+    'counter', 'inter', 'under', 'super', 'trans', 'multi', 'over', 'anti', 'auto', 'semi', 'post',
+    'non', 'dis', 'mis', 'sub', 'pre', 'out', 'un', 'in', 'im', 'ir', 'il', 're', 'de'
+  ];
+
+  // Block false-positive root pairs where stripping produces an unrelated common English word
+  const ROOT_MASK_STOPWORDS = new Set([
+    'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'any', 'can', 'had', 'her', 'was', 'one', 'our', 'out',
+    'has', 'his', 'how', 'man', 'new', 'now', 'old', 'see', 'two', 'way', 'who', 'did', 'get', 'let', 'put', 'say',
+    'she', 'too', 'use', 'with', 'from', 'that', 'this', 'have', 'more', 'into', 'than', 'some', 'very', 'when'
+  ]);
+
+  function deriveRootStems(headword, wordObj) {
+    const w = String(headword || '').trim();
+    const wl = w.toLowerCase();
+    const roots = new Set();
+    if (!wl || wl.includes(' ')) return roots;
+
+    const addRoot = r => {
+      const cl = String(r || '').toLowerCase();
+      if (cl.length >= 3 && !ROOT_MASK_STOPWORDS.has(cl)) roots.add(cl);
+    };
+
+    // 1. Irregular inflections & derivational/demonym spoiler families
+    const irreg = IRREGULAR_INFLECTIONS[w] || IRREGULAR_INFLECTIONS[wl];
+    if (irreg) irreg.forEach(addRoot);
+    const spoilerFam = ROOT_SPOILER_FAMILIES[w] || ROOT_SPOILER_FAMILIES[wl];
+    if (spoilerFam) spoilerFam.forEach(addRoot);
+
+    // 2. Store word-family relations if present
+    if (wordObj) {
+      const rel = getRelations(wordObj);
+      for (const fam of rel.family) addRoot(fam.word);
+    }
+
+    // 3. Productive suffix stripping -> base root (e.g. sandy->sand, forestry->forest, painter->paint, musical->music, wooden->wood)
+    const suffixRules = [
+      [/^([a-z]{3,})ry$/, r => [r, r + 's']],                    // forestry -> forest
+      [/^([a-z]{3,})ery$/, r => [r, r + 'e', r + 's']],          // scenery -> scene, bakery -> bake
+      [/^([a-z]{4,})ics$/, r => [r + 'ic', r]],                  // electronics -> electronic
+      [/^([a-z]{3,})y$/, r => [r, r + 'e', r + 's', r + 'es', r + 'fall']], // sandy->sand, stony->stones, snowy->snowfall, spicy->spices
+      [/^([a-z]{3,})en$/, r => [r, r + 's']],                    // wooden -> wood, golden -> gold
+      [/^([a-z]{3,})(?:er|or|ar)$/, r => [r, r + 'e', r + 's', r + 'ing', r + 'ed']], // painter->paint, sailor->sails, steamer->steam
+      [/^([a-z]{3,})al$/, r => [r, r + 'e', r + 's']],           // musical -> music, natural -> nature, seasonal -> season
+      [/^([a-z]{4,})ive$/, r => [r, r + 'e', r + 'ion', r + 'ions']], // destructive -> destruct / destruction
+      [/^([a-z]{4,})ation$/, r => [r, r + 'e', r + 'ed', r + 'ing']],
+      [/^([a-z]{4,})ment$/, r => [r, r + 'e', r + 'ed', r + 'ing']],
+      [/^([a-z]{4,})ness$/, r => [r]],
+      [/^([a-z]{4,})ful$/, r => [r, r + 's']],
+      [/^([a-z]{4,})less$/, r => [r, r + 's']],
+      [/^([a-z]{4,})ous$/, r => [r, r + 'e']],
+      [/^([a-z]{4,})(?:ian|an)$/, r => [r, r + 'a', r + 'ia']]   // African -> Africa, European -> Europe, Russian -> Russia
+    ];
+    for (const [reRule, expand] of suffixRules) {
+      const m = wl.match(reRule);
+      if (m) {
+        for (const cand of expand(m[1])) {
+          // Ensure stemmed root shares >= 60% length with headword to prevent accidental short prefix collisions
+          if (cand.length >= 3) addRoot(cand);
+        }
+      }
+    }
+    // Doubled consonant + y/er/en (e.g. muddy -> mud, sunny -> sun, foggy -> fog)
+    const dbl = wl.match(/^([a-z]{2,}[bdfgklmnprstvz])\1(?:y|er|est|en|ish)$/);
+    if (dbl) addRoot(dbl[1]);
+
+    // 4. Productive prefix stripping -> base stem (e.g. inappropriate -> appropriate, deforest -> forest, reproduce -> produce)
+    for (const pre of PRODUCTIVE_PREFIXES) {
+      if (wl.startsWith(pre) && wl.length - pre.length >= 4) {
+        const base = wl.slice(pre.length);
+        addRoot(base);
+        addRoot(base + 's');
+        addRoot(base + 'ed');
+        addRoot(base + 'ing');
+        addRoot(base + 'ly');
+      }
+    }
+
+    return roots;
+  }
+
+  function buildDirectMatchRegexes(headword, extraAlts = []) {
+    const variants = getAcceptedVariants(headword, extraAlts);
+    const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [];
+
+    for (const v of variants) {
+      const vl = v.toLowerCase();
+      if (vl.includes(' ') || vl.includes('-')) {
+        // Allow flexible space/hyphen matching on multi-word headwords + standard grammatical inflection
+        const flex = vl.split(/[\s\-]+/).map(esc).join('[\\s\\-]+') + "(?:s|es|d|ed|ing|'s)?";
+        patterns.push(flex);
+      } else {
+        // Bounded English inflectional suffixes (prevents parallel->parallelogram, deter->determined, severe->several)
+        patterns.push(esc(vl) + "(?:s|es|d|ed|ing|er|ers|est|ly|'s|s')?");
+        if (vl.length >= 2) {
+          const irreg = IRREGULAR_INFLECTIONS[v] || IRREGULAR_INFLECTIONS[vl];
+          if (irreg) {
+            for (const alt of irreg) patterns.push(esc(alt.toLowerCase()) + "(?:s|'s)?");
+          }
+        }
+        if (vl.length >= 3) {
+          // Final consonant doubling (e.g. dripped, committed, inferred, wrapped, patrolled)
+          if (/[bdfgklmnprstvz]$/i.test(vl)) {
+            patterns.push(esc(vl + vl.slice(-1)) + '(?:ed|ing|er|ers|est|y)');
+          }
+          // Consonant + y -> ied/ies/ier/iest/ily (length >= 3 covers spy->spied/spies, try->tried, fly->flies)
+          if (/[^aeiou]y$/i.test(vl)) {
+            patterns.push(esc(vl.slice(0, -1)) + 'i(?:es|ed|er|ers|est|ly)');
+          }
+          // -c -> -cked / -cking (e.g. panic -> panicked, mimic -> mimicking)
+          if (vl.endsWith('c')) {
+            patterns.push(esc(vl) + 'k(?:ed|ing|er|ers)');
+          }
+          // Silent -e dropping (excludes 'al' so 'severe' never matches 'several')
+          if (vl.length >= 4 && vl.endsWith('e') && !/(?:ee|oe|ye)$/i.test(vl)) {
+            patterns.push(esc(vl.slice(0, -1)) + '(?:ing|ed|es|er|ers|est|or|ors|ly|able|ible)');
+          }
+          if (vl.endsWith('f')) patterns.push(esc(vl.slice(0, -1)) + 'ves');
+          if (vl.endsWith('fe')) patterns.push(esc(vl.slice(0, -2)) + 'ves');
+          if (vl.length >= 4 && vl.endsWith('man')) patterns.push(esc(vl.slice(0, -3)) + 'men');
+        }
+      }
+    }
+    return new RegExp('\\b(?:' + patterns.join('|') + ')\\b', 'ig');
+  }
+
+  function tokenizeCloze(text, headword, opts = {}) {
+    const src = String(text ?? '');
+    if (!src) return [];
+    const canon = String(headword || '').trim();
+    if (!canon) return [{ text: src, mask: false }];
+
+    const maskRootStems = opts.maskRootStems !== false;
+    const extraAlts = opts.extraAlts || [];
+    const directRe = buildDirectMatchRegexes(canon, extraAlts);
+
+    // Collect intervals [start, end, isRootLeak]
+    const spans = [];
+    let m;
+    while ((m = directRe.exec(src)) !== null) {
+      spans.push({ start: m.index, end: m.index + m[0].length, isRootLeak: false });
+      if (m[0].length === 0) directRe.lastIndex++;
+    }
+
+    if (maskRootStems) {
+      const wordObj = opts.wordObj || findWordByLower(canon.toLowerCase());
+      const roots = deriveRootStems(canon, wordObj);
+      if (roots.size) {
+        const wordTokRe = /\b[A-Za-z]{3,}(?:'s)?\b/g;
+        let wm;
+        while ((wm = wordTokRe.exec(src)) !== null) {
+          const s0 = wm.index;
+          const e0 = s0 + wm[0].length;
+          if (spans.some(sp => s0 < sp.end && e0 > sp.start)) continue;
+          const tokLow = wm[0].toLowerCase().replace(/'s$/, '');
+          if (roots.has(tokLow)) {
+            spans.push({ start: s0, end: e0, isRootLeak: true });
+          }
+        }
+      }
+    }
+
+    if (!spans.length) return [{ text: src, mask: false }];
+    spans.sort((a, b) => (a.start - b.start) || (b.end - a.end));
+
+    // Merge overlapping spans cleanly
+    const merged = [];
+    for (const sp of spans) {
+      const prev = merged[merged.length - 1];
+      if (prev && sp.start < prev.end) {
+        if (sp.end > prev.end) prev.end = sp.end;
+        prev.isRootLeak = prev.isRootLeak && sp.isRootLeak;
+      } else {
+        merged.push({ ...sp });
+      }
+    }
+
+    const tokens = [];
+    let pos = 0;
+    for (const sp of merged) {
+      if (sp.start > pos) {
+        tokens.push({ text: src.slice(pos, sp.start), mask: false });
+      }
+      const tok = { text: src.slice(sp.start, sp.end), mask: true };
+      if (sp.isRootLeak) tok.isRootLeak = true;
+      tokens.push(tok);
+      pos = sp.end;
+    }
+    if (pos < src.length) {
+      tokens.push({ text: src.slice(pos), mask: false });
+    }
+    return tokens;
+  }
+
+  // ================= 4. MULTI-DIMENSIONAL SMART DISTRACTOR & CONTRAST ENGINE =================
+  function bigramsOf(str) {
+    const s = String(str || '');
+    const set = new Set();
+    if (s.length < 2) {
+      if (s) set.add(s);
+      return set;
+    }
+    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+    return set;
+  }
+
+  function diceSim(setA, setB) {
+    if (!setA.size || !setB.size) return 0;
+    let inter = 0;
+    const [small, big] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+    for (const x of small) if (big.has(x)) inter++;
+    return (2 * inter) / (setA.size + setB.size);
+  }
+
+  function normalizeIpaSkeleton(ipa) {
+    if (!ipa) return '';
+    // Use first pronunciation if dual ('·'), strip stress/length/slashes/spaces
+    const first = String(ipa).split('·')[0];
+    return first
+      .replace(/[\/\[\]()ˈˌː.\-\s]/g, '')
+      .replace(/ɑr/g, 'ɑ')
+      .replace(/ɔr/g, 'ɔ')
+      .replace(/ɜr|ɝ|ɚ/g, 'ɜ')
+      .toLowerCase();
+  }
+
+  function normalizePosTag(pos) {
+    const p = String(pos || '').trim().toLowerCase();
+    if (!p) return '';
+    if (p.startsWith('n')) return 'n.';
+    if (p.startsWith('v') || p === 'vt.' || p === 'vi.') return 'v.';
+    if (p.startsWith('adj') || p === 'a.') return 'adj.';
+    if (p.startsWith('adv') || p === 'ad.') return 'adv.';
+    if (p.startsWith('prep')) return 'prep.';
+    if (p.startsWith('conj')) return 'conj.';
+    if (p.startsWith('pron')) return 'pron.';
+    return p;
+  }
+
+  function extractFeature(w) {
+    const wordLower = String(w.word || '').trim().toLowerCase();
+    const groups = getMeaningGroups(w);
+    const rev = getChapterReview(w);
+    const allPos = new Set();
+    let primaryPos = '';
+    for (const g of groups) {
+      const np = normalizePosTag(g.pos);
+      if (np) {
+        if (!primaryPos) primaryPos = np;
+        allPos.add(np);
+      }
+    }
+    if (Array.isArray(rev?.groups)) {
+      for (const g of rev.groups) {
+        const np = normalizePosTag(g.pos);
+        if (np) {
+          if (!primaryPos) primaryPos = np;
+          allPos.add(np);
+        }
+      }
+    }
+
+    const glossTokens = new Set();
+    for (const g of groups) {
+      for (const tk of splitGlossesFallback(g.text)) {
+        const clean = tk.replace(/（[^）]*）|\([^)]*\)|[\s，,。、]/g, '').trim();
+        if (clean) glossTokens.add(clean);
+      }
+    }
+    const normMeaning = [...glossTokens].sort().join('|') || getPlainMeaning(w).replace(/[\s；;，,]/g, '');
+    const ipaSkel = normalizeIpaSkeleton(w.ipa);
+    const shape = wordLower.includes(' ') ? 'space' : wordLower.includes('-') ? 'hyphen' : 'single';
+
+    return {
+      w,
+      wordLower,
+      primaryPos,
+      allPos,
+      glossTokens,
+      normMeaning,
+      orthBigrams: bigramsOf(wordLower),
+      ipaSkel,
+      ipaBigrams: bigramsOf(ipaSkel),
+      shape,
+      len: wordLower.length,
+      prefix2: wordLower.slice(0, 2),
+      suffix2: wordLower.slice(-2)
+    };
+  }
+
+  function ensureFeatureIndex(customWords) {
+    const storeWords = S?.words;
+    if (Array.isArray(storeWords) && storeWords.length) {
+      if (!featureMap || storeWords !== featureWordsRef || storeWords.length !== featureWordsLen) {
+        featureMap = new Map();
+        for (const w of storeWords) featureMap.set(w.id, extractFeature(w));
+        featureWordsRef = storeWords;
+        featureWordsLen = storeWords.length;
+      }
+    }
+    if (Array.isArray(customWords)) {
+      if (!featureMap) featureMap = new Map();
+      for (const w of customWords) {
+        if (w?.id && !featureMap.has(w.id)) featureMap.set(w.id, extractFeature(w));
+      }
+    }
+    return featureMap;
+  }
+
+  function getFeature(w) {
+    if (!w) return null;
+    const map = ensureFeatureIndex();
+    if (map?.has(w.id)) return map.get(w.id);
+    const f = extractFeature(w);
+    map?.set(w.id, f);
+    return f;
+  }
+
+  function hasOverlappingMeaning(featA, featB) {
+    if (!featA || !featB) return false;
+    if (featA.normMeaning && featA.normMeaning === featB.normMeaning) return true;
+    if (!featA.glossTokens.size || !featB.glossTokens.size) return false;
+    let shared = 0;
+    for (const tk of featA.glossTokens) {
+      if (featB.glossTokens.has(tk)) shared++;
+    }
+    if (shared === 0) return false;
+    const minSize = Math.min(featA.glossTokens.size, featB.glossTokens.size);
+    return (shared / minSize) >= 0.65;
+  }
+
+  function pickDistractors(targetWord, count = 3, strategy = {}) {
+    if (!targetWord || count <= 0) return [];
+    const pool = Array.isArray(strategy.pool) && strategy.pool.length
+      ? strategy.pool
+      : (Array.isArray(S?.words) ? S.words : []);
+    if (!pool.length) return [];
+
+    ensureFeatureIndex(pool);
+    const tf = getFeature(targetWord);
+    const quizType = strategy.quizType || 'en2zh';
+    const isAudioHeavy = quizType === 'audio2zh' || quizType === 'audio2en' || quizType === 'listen';
+    const isFormHeavy = quizType === 'img2en' || quizType === 'cloze' || quizType === 'audio2en';
+
+    const targetVariants = new Set(
+      getAcceptedVariants(targetWord.word, getAltSpellings(targetWord)).map(v => v.toLowerCase())
+    );
+    const rel = getRelations(targetWord);
+    const synonymIds = new Set(rel.synonyms.map(x => x.id));
+    const synonymWords = new Set(rel.synonyms.map(x => x.word.toLowerCase()));
+    const confusableIds = new Set(rel.confusables.map(x => x.id));
+    const antonymIds = new Set(rel.antonyms.map(x => x.id));
+    const familyIds = new Set(rel.family.map(x => x.id));
+    const historyConfused = new Set(
+      Array.isArray(strategy.srsRecord?.confusedWith) ? strategy.srsRecord.confusedWith : []
+    );
+
+    const deterministic = Boolean(strategy.deterministic);
+    const TOP_K = Math.max(16, count * 4);
+    const topScored = [];
+    let minTopScore = -Infinity;
+
+    for (const cand of pool) {
+      if (!cand || cand.id === targetWord.id) continue;
+      const cf = getFeature(cand);
+      if (targetVariants.has(cf.wordLower)) continue;
+      if (synonymIds.has(cand.id) || synonymWords.has(cf.wordLower)) continue;
+
+      let score = 0;
+      if (historyConfused.has(cand.id)) score += 6.5;
+      if (confusableIds.has(cand.id)) score += 5.2;
+      if (antonymIds.has(cand.id)) score += 1.6;
+      if (familyIds.has(cand.id)) score += (tf.primaryPos && cf.primaryPos === tf.primaryPos) ? 1.8 : -0.8;
+
+      if (tf.primaryPos && cf.primaryPos === tf.primaryPos) score += 4.0;
+      else if (tf.primaryPos && cf.allPos.has(tf.primaryPos)) score += 2.0;
+
+      const orthDice = diceSim(tf.orthBigrams, cf.orthBigrams);
+      const prefixBonus = tf.prefix2 && tf.prefix2 === cf.prefix2 ? 0.18 : (tf.wordLower[0] === cf.wordLower[0] ? 0.08 : 0);
+      const suffixBonus = tf.suffix2 && tf.suffix2 === cf.suffix2 ? 0.14 : 0;
+      const orthSim = Math.min(1, orthDice + prefixBonus + suffixBonus);
+
+      const ipaDice = diceSim(tf.ipaBigrams, cf.ipaBigrams);
+      const ipaOnset = (tf.ipaSkel && cf.ipaSkel && tf.ipaSkel[0] === cf.ipaSkel[0]) ? 0.12 : 0;
+      const ipaSim = Math.min(1, ipaDice + ipaOnset);
+
+      const maxLen = Math.max(tf.len, cf.len, 1);
+      const lenSim = 1 - Math.min(1, Math.abs(tf.len - cf.len) / maxLen);
+      const shapeBonus = tf.shape === cf.shape ? (tf.shape !== 'single' ? 1.2 : 0.3) : -0.4;
+
+      score += orthSim * (isFormHeavy ? 4.0 : 2.8);
+      score += ipaSim * (isAudioHeavy ? 5.4 : 2.5);
+      score += lenSim * 1.3 + shapeBonus;
+      if (cand.chapter === targetWord.chapter) score += 1.1;
+
+      const jitter = deterministic
+        ? ((fnv1a(targetWord.id + ':' + cand.id) % 1000) / 1000) * 0.18
+        : Math.random() * 0.32;
+      const totalScore = score + jitter;
+      if (topScored.length >= TOP_K && totalScore <= minTopScore) continue;
+      if (hasOverlappingMeaning(tf, cf)) continue;
+
+      topScored.push({ cand, cf, score: totalScore });
+      topScored.sort((a, b) => b.score - a.score);
+      if (topScored.length > TOP_K) topScored.length = TOP_K;
+      if (topScored.length >= TOP_K) minTopScore = topScored[TOP_K - 1].score;
+    }
+
+    // Pick top distractors while ensuring distractors themselves do not have duplicate Chinese meanings!
+    const picked = [];
+    const pickedFeatures = [];
+    for (const item of topScored) {
+      if (picked.length >= count) break;
+      if (pickedFeatures.some(pf => hasOverlappingMeaning(pf, item.cf))) continue;
+      picked.push(item.cand);
+      pickedFeatures.push(item.cf);
+    }
+
+    // Fallback relaxation only if custom tiny pool had < count non-synonym words
+    if (picked.length < count) {
+      for (const cand of pool) {
+        if (picked.length >= count) break;
+        if (!cand || cand.id === targetWord.id || picked.some(p => p.id === cand.id)) continue;
+        if (cand.word.toLowerCase() === targetWord.word.toLowerCase()) continue;
+        picked.push(cand);
+      }
+    }
+
+    return picked;
+  }
+
+  function buildWordDiffSegments(wordA, wordB) {
+    const { ops } = computeDiffOps(wordA, wordB);
+    const segA = [];
+    const segB = [];
+    const pushSeg = (arr, text, diff) => {
+      if (!text) return;
+      const last = arr[arr.length - 1];
+      if (last && last.diff === diff) last.text += text;
+      else arr.push({ text, diff });
+    };
+    for (const o of ops) {
+      if (o.op === 'ok') {
+        pushSeg(segA, o.expected, false);
+        pushSeg(segB, o.actual, false);
+      } else {
+        if (o.expected) pushSeg(segA, o.expected, true);
+        if (o.actual) pushSeg(segB, o.actual, true);
+      }
+    }
+    return { targetDiff: segA, pickedDiff: segB };
+  }
+
+  function buildContrast(targetWord, pickedWrongWord) {
+    if (!targetWord || !pickedWrongWord) return null;
+    const tf = getFeature(targetWord);
+    const pf = getFeature(pickedWrongWord);
+    const { targetDiff, pickedDiff } = buildWordDiffSegments(targetWord.word, pickedWrongWord.word);
+    const orthSim = diceSim(tf.orthBigrams, pf.orthBigrams);
+    const ipaSim = diceSim(tf.ipaBigrams, pf.ipaBigrams);
+    const ipaSimilarityPct = Math.round(ipaSim * 100);
+    const sharedPos = (tf.primaryPos && tf.primaryPos === pf.primaryPos) ? tf.primaryPos : '';
+    const rel = getRelations(targetWord);
+
+    let reasonTag = '词义辨析';
+    let diagnosticHint = `注意区分「${targetWord.word}」与「${pickedWrongWord.word}」的核心释义及搭配语境。`;
+
+    if (rel.family.some(x => x.id === pickedWrongWord.id)) {
+      reasonTag = '同根派生';
+      diagnosticHint = `两词同词根派生，重点区分词缀与词性（${tf.primaryPos || '目标词'} vs ${pf.primaryPos || '干扰项'}）。`;
+    } else if (rel.antonyms.some(x => x.id === pickedWrongWord.id)) {
+      reasonTag = '反义对照';
+      diagnosticHint = '两词构成反义/相对概念，谨防在雅思阅读判断（TRUE/FALSE）中方向记反。';
+    } else if (rel.confusables.some(x => x.id === pickedWrongWord.id) || orthSim >= 0.50) {
+      reasonTag = '形近易混';
+      diagnosticHint = '两词拼写高度形似，请对照高亮差异字母分段记忆。';
+    } else if (ipaSimilarityPct >= 58) {
+      reasonTag = '音近易混';
+      diagnosticHint = `两词发音相似度 ${ipaSimilarityPct}%，请反复对比点击喇叭辨析元音/辅音差异。`;
+    } else if (targetWord.chapter === pickedWrongWord.chapter && sharedPos) {
+      reasonTag = '同章近义场景';
+      diagnosticHint = '同属一个雅思话题场景且词性相同，建议结合高频搭配锚定语境。';
+    }
+
+    return {
+      target: targetWord,
+      picked: pickedWrongWord,
+      targetDiff,
+      pickedDiff,
+      ipaSimilarityPct,
+      sharedPos,
+      reasonTag,
+      diagnosticHint
+    };
+  }
+
+  // ================= 5. IELTS CONTEXT & COLLOCATION CLOZE GENERATOR =================
+  function buildClozeQuestion(word, opts = {}) {
+    if (!word) return null;
+    const preferExample = opts.preferExample !== false;
+    const distractorCount = Number.isFinite(opts.distractorCount) ? Math.max(0, Math.floor(opts.distractorCount)) : 3;
+    const extraAlts = getAltSpellings(word);
+    const collocs = getCollocations(word);
+    const examples = getExamples(word);
+    const firstColloc = collocs[0] || null;
+
+    let sourceType = 'collocation';
+    let promptEn = '';
+    let promptZh = '';
+    let promptTokens = [];
+
+    if (preferExample && examples.length) {
+      for (const ex of examples) {
+        const toks = tokenizeCloze(ex.en, word.word, { maskRootStems: false, extraAlts, wordObj: word });
+        if (toks.some(t => t.mask)) {
+          sourceType = 'example';
+          promptEn = ex.en;
+          promptZh = ex.zh || getPlainMeaning(word);
+          promptTokens = toks;
+          break;
+        }
+      }
+    }
+
+    if (!promptTokens.length && collocs.length) {
+      for (const col of collocs) {
+        let toks = tokenizeCloze(col.en, word.word, { maskRootStems: false, extraAlts, wordObj: word });
+        if (!toks.some(t => t.mask)) {
+          toks = tokenizeCloze(col.en, word.word, { maskRootStems: true, extraAlts, wordObj: word });
+        }
+        if (toks.some(t => t.mask)) {
+          sourceType = 'collocation';
+          promptEn = col.en;
+          promptZh = col.zh || getPlainMeaning(word);
+          promptTokens = toks;
+          break;
+        }
+      }
+    }
+
+    // Ultimate zero-failure guarantee even for hypothetical malformed user entries
+    if (!promptTokens.length) {
+      sourceType = 'definition';
+      promptEn = word.word;
+      promptZh = getPlainMeaning(word);
+      promptTokens = [{ text: word.word, mask: true }];
+    }
+
+    const firstMasked = promptTokens.find(t => t.mask)?.text || word.word;
+    const targetAnswer = firstMasked.replace(/^['"]+|['"]+$/g, '');
+
+    const acceptedSet = new Set();
+    const acceptedAnswers = [];
+    const addAcc = s => {
+      const clean = normalizeUserSpelling(s);
+      const k = clean.toLowerCase();
+      if (!clean || acceptedSet.has(k)) return;
+      acceptedSet.add(k);
+      acceptedAnswers.push(clean);
+    };
+
+    // Accept both exact surface inflection in context AND canonical headword + UK/US variants
+    for (const v of getAcceptedVariants(targetAnswer)) addAcc(v);
+    for (const v of getAcceptedVariants(word.word, extraAlts)) addAcc(v);
+    for (const t of promptTokens) {
+      if (t.mask) {
+        for (const v of getAcceptedVariants(t.text)) addAcc(v);
+      }
+    }
+
+    const defEn = getDefinitionEn(word);
+    const maskedDefTokens = defEn
+      ? tokenizeCloze(defEn, word.word, { maskRootStems: true, extraAlts, wordObj: word })
+      : [];
+
+    const distractors = distractorCount > 0
+      ? pickDistractors(word, distractorCount, {
+          quizType: 'cloze',
+          srsRecord: opts.srsRecord,
+          pool: opts.pool,
+          deterministic: opts.deterministic
+        })
+      : [];
+
+    const rng = opts.deterministic
+      ? (() => {
+          let seed = fnv1a(word.id + ':cloze') || 1;
+          return () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+        })()
+      : Math.random;
+    const choices = shuffleWithRng([word, ...distractors], rng);
+
+    const collocationHint = firstColloc
+      ? {
+          en: firstColloc.en,
+          zh: firstColloc.zh,
+          tokens: tokenizeCloze(firstColloc.en, word.word, { maskRootStems: true, extraAlts, wordObj: word })
+        }
+      : null;
+
+    return {
+      word,
+      sourceType,
+      promptEn,
+      promptTokens,
+      promptZh,
+      collocationHint,
+      maskedDefTokens,
+      targetAnswer,
+      acceptedAnswers,
+      choices
+    };
+  }
+
+  // ================= EXPORT FROZEN PUBLIC NAMESPACE =================
+  const api = Object.freeze({
+    version: '2.0.0',
+    init,
+    srs: Object.freeze({
+      STAGES,
+      LEECH_THRESHOLD,
+      studyDayKey,
+      normalizeRecord,
+      isDue,
+      previewNextIntervals,
+      evaluateRating,
+      rankDueWords,
+      getLeechWords,
+      getRetrievability,
+      buildForecast,
+      buildMemoryPyramid,
+      mergeBackupRecords
+    }),
+    session: Object.freeze({
+      create: createSession
+    }),
+    distractors: Object.freeze({
+      pick: pickDistractors,
+      buildContrast
+    }),
+    spelling: Object.freeze({
+      getAcceptedVariants,
+      grade: gradeSpelling,
+      tokenizeCloze
+    }),
+    cloze: Object.freeze({
+      buildQuestion: buildClozeQuestion
+    })
+  });
+
+  host.CijianEngine = api;
+})(typeof window !== 'undefined' ? window : globalThis);

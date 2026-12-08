@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """
-构建「词间 · 雅思词汇真经」离线（file:// 双击直开）资源包。
+构建「词间 · 雅思词汇真经」在线/离线统一增强数据包与可分发离线 ZIP (build-offline.py)。
 
 功能：
-1. 生成 app/offline-data.js      （合并 v30/course.json + app/phrases.json + app/image-versions.json）
-2. 生成 app/sounds/sfx-bundle.js （内联 manifest.json + 实录按键 WAV 采样）
-3. 生成 app/fonts-inline.css     （内联 Inter + Cijian IPA 字体，绕过 file:// CORS 限制）
-4. 可选 --zip                    （打包干净、零冗余的可分发离线压缩包 dist/词间-雅思词汇真经-离线版.zip）
+1. 调用 scripts/enrich-lexicon.py 生成全书 22 章 · 3,623 词增强词库与四维知识图谱：
+   - 生成 app/lexicon-data.json   （供 HTTP/HTTPS 在线模式高速 fetch，替代 3.28MB 旧版 course.json + phrases.json）
+   - 生成 app/offline-data.js     （供 file:// 双击直开模式加载 window.CIJIAN_OFFLINE_DATA，自动回填兼容 phrases 映射）
+2. 生成 app/zh-audio-manifest.js  （体积削减 ~66% 的精简中文云扬音频清单，运行时无损还原 window.CijianChineseAudioManifest）
+3. 同步更新 vocabulary-data.js    （修复 3 处陈旧错配短语，同步 22 章英文标题、精校美式 IPA、英美双拼写 alt 及均衡版音频路径）
+4. 生成 app/sounds/sfx-bundle.js  （内联 manifest.json + 实录按键 WAV 采样，供 file:// 与离线兜底）
+5. 生成 app/fonts-inline.css      （仅内联核心 inter-latin + inter-italic-latin + cijian-ipa，省去 ~113KB 冗余扩展字体）
+6. 可选 --zip                     （打包零冗余可分发离线包 dist/词间-雅思词汇真经-离线版.zip，剔除开发参考词典与双份重复英文 MP3）
 
 用法：
-  python scripts/build-offline.py          # 仅刷新离线 JS/CSS 产物
-  python scripts/build-offline.py --zip    # 刷新产物并生成可分发 ZIP
+  python scripts/build-offline.py          # 刷新在线/离线数据与资源产物
+  python scripts/build-offline.py --zip    # 刷新产物并生成去冗余可分发离线 ZIP
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import importlib.util
 import json
 import os
 import re
@@ -25,13 +31,14 @@ import time
 import zipfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 ROOT = Path(__file__).resolve().parent.parent
 
-# Fields actually read by app/store.js and app/app.js
-REQUIRED_WORD_FIELDS = ("id", "chapter", "word", "ipa", "meaningZh", "imageUrl", "audioUrl")
-OPTIONAL_WORD_FIELDS = ("definitionEn", "exampleEn", "exampleZh", "phrases", "phraseTranslations")
-
 PRECOMPRESSED_EXTS = {".webp", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".mp3", ".mp4", ".woff2", ".woff", ".zip"}
+
+# Core fonts needed for 100% of English + IPA rendering in file:// offline mode
+INLINE_FONT_ALLOWLIST = {"inter-latin.woff2", "inter-italic-latin.woff2", "cijian-ipa.woff2"}
 
 # Clean runtime files included in the distributable offline ZIP
 ZIP_ROOT_FILES = [
@@ -60,6 +67,21 @@ ZIP_V30_ASSETS_FILES = [
     "icon-512.png",
 ]
 
+# Build-time reference dictionaries in v30/uploads excluded from end-user offline ZIP
+EXCLUDED_UPLOADS_FILES = {
+    "word-atlas-reference.json",
+    "ecdict-reference.json",
+    "ECDICT_LICENSE.txt",
+    "WORDNET_LICENSE.txt",
+    "rounded-photo-frames.json",
+    "course-phrases.json",
+    "tatoeba-examples.json",
+    "tatoeba-english-examples.json",
+    "wordnet-examples.json",
+    "wiktionary-definitions.json",
+    "wordnet-definitions.json",
+}
+
 
 def js_safe_json(obj: object) -> str:
     raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -70,49 +92,172 @@ def js_safe_json(obj: object) -> str:
     )
 
 
-def compact_word(word: dict) -> dict:
-    out = {}
-    for k in REQUIRED_WORD_FIELDS:
-        v = word.get(k)
-        if v is not None and v != "":
-            out[k] = v
-    for k in OPTIONAL_WORD_FIELDS:
-        v = word.get(k)
-        if v:
-            out[k] = v
-    return out
+def load_enrich_module():
+    enrich_path = ROOT / "scripts" / "enrich-lexicon.py"
+    spec = importlib.util.spec_from_file_location("enrich_lexicon", enrich_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load {enrich_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def build_offline_data() -> Path:
-    course_path = ROOT / "v30" / "course.json"
-    phrases_path = ROOT / "app" / "phrases.json"
-    versions_path = ROOT / "app" / "image-versions.json"
+def build_lexicon_bundles() -> tuple[dict, Path, Path]:
+    enrich_mod = load_enrich_module()
+    enriched = enrich_mod.build_enriched_lexicon()
 
-    course_doc = json.loads(course_path.read_text(encoding="utf-8"))
-    course = course_doc["course"]
-    phrases = json.loads(phrases_path.read_text(encoding="utf-8")) if phrases_path.exists() else {}
-    img_versions = json.loads(versions_path.read_text(encoding="utf-8")) if versions_path.exists() else {}
-
-    payload = {
-        "version": 1,
-        "course": {
-            "chapters": course["chapters"],
-            "words": [compact_word(w) for w in course["words"]],
-        },
-        "phrases": phrases,
-        "imageVersions": img_versions,
+    contract_payload = {
+        "version": 2,
+        "course": enriched["course"],
+        "imageVersions": enriched["imageVersions"],
     }
 
-    out_path = ROOT / "app" / "offline-data.js"
-    content = (
+    # 1. Write app/lexicon-data.json (for HTTP/HTTPS fetch)
+    lex_path = ROOT / "app" / "lexicon-data.json"
+    lex_json = json.dumps(contract_payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+    lex_path.write_text(lex_json, encoding="utf-8", newline="\n")
+    words_cnt = len(contract_payload["course"]["words"])
+    print(f"[OK] {lex_path.relative_to(ROOT)} ({lex_path.stat().st_size / 1024:.1f} KB, {words_cnt} words)")
+
+    # 2. Write app/offline-data.js (for file:// & offline fallback; self-hydrates d.phrases for backward compatibility)
+    off_path = ROOT / "app" / "offline-data.js"
+    off_content = (
         "/* Auto-generated by scripts/build-offline.py — do not edit by hand */\n"
-        "window.CIJIAN_OFFLINE_DATA="
-        + js_safe_json(payload)
-        + ";\n"
+        "window.CIJIAN_OFFLINE_DATA=(function(d){"
+        "if(!d.phrases){d.phrases={};var ws=d.course&&d.course.words||[];"
+        "for(var i=0;i<ws.length;i++){var c=ws[i].collocations;if(c&&c[0])d.phrases[ws[i].id]=c[0];}}"
+        "return d;})("
+        + js_safe_json(contract_payload)
+        + ");\n"
     )
-    out_path.write_text(content, encoding="utf-8", newline="\n")
-    print(f"[OK] {out_path.relative_to(ROOT)} ({out_path.stat().st_size / 1024:.1f} KB, {len(course['words'])} words)")
-    return out_path
+    off_path.write_text(off_content, encoding="utf-8", newline="\n")
+    print(f"[OK] {off_path.relative_to(ROOT)} ({off_path.stat().st_size / 1024:.1f} KB, {words_cnt} words)")
+    return enriched, lex_path, off_path
+
+
+def build_zh_audio_manifest() -> tuple[dict, Path]:
+    src_path = ROOT / "v30" / "assets" / "chinese-audio-manifest.js"
+    raw_txt = src_path.read_text(encoding="utf-8")
+    src_doc = json.loads(raw_txt.split("window.CijianChineseAudioManifest=", 1)[1].strip().rstrip(";"))
+
+    zh_prefix = "/uploads/chinese-yunyang/"
+    en_prefix = "/uploads/pronunciation-jenny-balanced/"
+
+    compact_clips: list[list[str]] = []
+    for clip in src_doc.get("clips") or []:
+        u = clip["url"]
+        if u.startswith(zh_prefix) and u.endswith(".mp3"):
+            stem = u[len(zh_prefix) : -4]
+        else:
+            stem = u
+        compact_clips.append([clip["text"], stem])
+
+    std_en_ids: list[str] = []
+    extra_en_map: dict[str, str] = {}
+    for wid, u in (src_doc.get("english") or {}).items():
+        if u == f"{en_prefix}{wid}.mp3":
+            std_en_ids.append(wid)
+        else:
+            extra_en_map[wid] = u
+
+    compact_payload = {
+        "h": src_doc.get("chapters") or [],
+        "w": src_doc.get("wordCount", 3623),
+        "e": std_en_ids,
+        "x": extra_en_map,
+        "c": compact_clips,
+    }
+
+    out_path = ROOT / "app" / "zh-audio-manifest.js"
+    js_code = (
+        "/* Auto-generated by scripts/build-offline.py — compact Chinese & balanced-English audio manifest */\n"
+        "window.CijianChineseAudioManifest=(function(d){"
+        "var zp='/uploads/chinese-yunyang/',ep='/uploads/pronunciation-jenny-balanced/',e={},c=new Array(d.c.length);"
+        "for(var i=0;i<d.e.length;i++){var id=d.e[i];e[id]=ep+id+'.mp3';}"
+        "for(var k in d.x)if(Object.prototype.hasOwnProperty.call(d.x,k))e[k]=d.x[k];"
+        "for(var j=0;j<d.c.length;j++){var r=d.c[j],s=r[1];c[j]={text:r[0],url:s.charAt(0)==='/'?s:zp+s+'.mp3'};}"
+        "return{version:1,voice:'zh-CN-YunyangNeural',baseSpeed:1,targetLufs:-20,"
+        "scope:'all-simple-defaults-and-saved-meanings',personalVariantsComplete:true,"
+        "chapters:d.h,wordCount:d.w,clips:c,english:e,"
+        "speechTextPolicy:'ignore-parenthesis-marks-keep-content-v1'};"
+        "})("
+        + js_safe_json(compact_payload)
+        + ");\n"
+    )
+    out_path.write_text(js_code, encoding="utf-8", newline="\n")
+    saved_pct = (1.0 - out_path.stat().st_size / src_path.stat().st_size) * 100
+    print(
+        f"[OK] {out_path.relative_to(ROOT)} ({out_path.stat().st_size / 1024:.1f} KB, "
+        f"{len(compact_clips)} zh clips + {len(std_en_ids) + len(extra_en_map)} balanced en, -{saved_pct:.1f}%)"
+    )
+    return src_doc, out_path
+
+
+def update_vocabulary_data(enriched: dict, zh_manifest_doc: dict) -> Path:
+    vd_path = ROOT / "vocabulary-data.js"
+    vd_txt = vd_path.read_text(encoding="utf-8")
+    decoder = json.JSONDecoder()
+    pos = 0
+    vd_objs: dict[str, object] = {}
+    while pos < len(vd_txt):
+        m = re.search(r"([A-Za-z0-9_.$]+)\s*=\s*([{\[])", vd_txt[pos:])
+        if not m:
+            break
+        obj, end_idx = decoder.raw_decode(vd_txt, pos + m.start(2))
+        vd_objs[m.group(1)] = obj
+        pos = end_idx
+
+    vd_main = vd_objs["window.CIJIAN_VOCABULARY"]
+    vd_edits = vd_objs.get("window.CIJIAN_VOCABULARY.edits", {})
+    vd_images = vd_objs.get("window.CIJIAN_VOCABULARY.images", {})
+
+    en_by_id = {w["id"]: w for w in enriched["course"]["words"]}
+    balanced_en = zh_manifest_doc.get("english") or {}
+
+    # Sync all 22 chapter English titles
+    vd_main["chapters"] = [
+        {"id": c["id"], "name": c["name"], "en": c["en"]}
+        for c in enriched["course"]["chapters"]
+    ]
+
+    # Sync IPA, alt spellings, fixed collocation phrases, and unified v30 audio paths
+    updated_words = []
+    for vw in vd_main["words"]:
+        wid = vw["id"]
+        ew = en_by_id.get(wid)
+        if not ew:
+            updated_words.append(vw)
+            continue
+        col0 = ew["collocations"][0] if ew.get("collocations") else ["", ""]
+        bal_rel = balanced_en.get(wid)
+        if bal_rel:
+            audio_path = "./v30" + bal_rel
+        else:
+            audio_path = "./v30" + ew["audioUrl"] if ew["audioUrl"].startswith("/uploads/") else ew["audioUrl"]
+
+        new_w = {
+            "id": wid,
+            "chapter": ew["chapter"],
+            "word": ew["word"],
+            "ipa": ew["ipa"],
+            "audio": audio_path,
+            "senses": vw.get("senses") or [],
+            "phrase": {"en": col0[0], "zh": col0[1]},
+        }
+        if ew.get("alt"):
+            new_w["alt"] = ew["alt"]
+        updated_words.append(new_w)
+
+    vd_main["words"] = updated_words
+
+    out_txt = (
+        "window.CIJIAN_VOCABULARY = " + js_safe_json(vd_main) + ";\n"
+        "window.CIJIAN_VOCABULARY.edits = " + js_safe_json(vd_edits) + ";\n"
+        "window.CIJIAN_VOCABULARY.images = " + js_safe_json(vd_images) + ";\n"
+    )
+    vd_path.write_text(out_txt, encoding="utf-8", newline="\n")
+    print(f"[OK] {vd_path.relative_to(ROOT)} ({vd_path.stat().st_size / 1024:.1f} KB, synced IPA/phrases/chapters/alt)")
+    return vd_path
 
 
 def build_sfx_bundle() -> Path:
@@ -150,19 +295,30 @@ def build_inline_fonts() -> Path:
     fonts_css_path = ROOT / "app" / "fonts.css"
     css = fonts_css_path.read_text(encoding="utf-8")
 
-    def repl(match: re.Match) -> str:
-        rel = match.group(1).strip("'\"")
+    kept_blocks: list[str] = []
+    for block in re.findall(r"@font-face\s*\{[^}]+\}", css, flags=re.S):
+        m = re.search(r"url\(([^)]+\.woff2)\)", block)
+        if not m:
+            continue
+        rel = m.group(1).strip("'\"")
+        fname = Path(rel).name
+        if fname not in INLINE_FONT_ALLOWLIST:
+            continue
         font_path = ROOT / "app" / rel
         if not font_path.is_file():
             raise FileNotFoundError(f"Missing font file: {font_path}")
         b64 = base64.b64encode(font_path.read_bytes()).decode("ascii")
-        return f'url("data:font/woff2;base64,{b64}")'
+        inlined_block = re.sub(
+            r"url\([^)]+\.woff2\)",
+            f'url("data:font/woff2;base64,{b64}")',
+            block,
+        )
+        kept_blocks.append(inlined_block)
 
-    inlined = re.sub(r"url\(([^)]+\.woff2)\)", repl, css)
-    header = "/* Auto-generated by scripts/build-offline.py — inline WOFF2 fonts for file:// offline mode */\n"
+    header = "/* Auto-generated by scripts/build-offline.py — core inline WOFF2 fonts for file:// offline mode */\n"
     out_path = ROOT / "app" / "fonts-inline.css"
-    out_path.write_text(header + inlined, encoding="utf-8", newline="\n")
-    print(f"[OK] {out_path.relative_to(ROOT)} ({out_path.stat().st_size / 1024:.1f} KB)")
+    out_path.write_text(header + "\n".join(kept_blocks) + "\n", encoding="utf-8", newline="\n")
+    print(f"[OK] {out_path.relative_to(ROOT)} ({out_path.stat().st_size / 1024:.1f} KB, {len(kept_blocks)} core fonts)")
     return out_path
 
 
@@ -195,11 +351,10 @@ def collect_zip_entries() -> list[tuple[Path, str]]:
 
     add_dir(ROOT / "app")
     add_dir(ROOT / "assets")
-    add_dir(ROOT / "audio")
-
-    # Include v30/course.json (in case user runs a local server) + media uploads + needed v30/assets scripts
-    add_file(ROOT / "v30" / "course.json")
-    add_dir(ROOT / "v30" / "uploads")
+    # Note: root audio/ (17.88 MB) is 100% identical to v30/uploads/pronunciation-jenny/
+    # and vocabulary-data.js now resolves directly to ./v30/uploads/pronunciation-jenny(-balanced)/,
+    # eliminating 3,623 duplicate MP3 files from the distributable offline archive.
+    add_dir(ROOT / "v30" / "uploads", skip_names=EXCLUDED_UPLOADS_FILES)
     for fn in ZIP_V30_ASSETS_FILES:
         add_file(ROOT / "v30" / "assets" / fn)
 
@@ -216,7 +371,12 @@ def build_zip(out_path: Path, folder_name: str) -> Path:
         for src, rel in entries:
             arcname = f"{folder_name}/{rel}"
             compress = zipfile.ZIP_STORED if src.suffix.lower() in PRECOMPRESSED_EXTS else zipfile.ZIP_DEFLATED
-            zf.write(src, arcname=arcname, compress_type=compress, compresslevel=6 if compress == zipfile.ZIP_DEFLATED else None)
+            zf.write(
+                src,
+                arcname=arcname,
+                compress_type=compress,
+                compresslevel=6 if compress == zipfile.ZIP_DEFLATED else None,
+            )
 
     if out_path.exists():
         out_path.unlink()
@@ -228,7 +388,7 @@ def build_zip(out_path: Path, folder_name: str) -> Path:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Cijian offline file:// bundles and optional ZIP")
+    parser = argparse.ArgumentParser(description="Build Cijian enriched online/offline bundles and optional ZIP")
     parser.add_argument("--zip", action="store_true", help="Also build distributable offline ZIP package")
     parser.add_argument(
         "--out",
@@ -242,15 +402,16 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    build_offline_data()
+    enriched, _, _ = build_lexicon_bundles()
+    zh_doc, _ = build_zh_audio_manifest()
+    update_vocabulary_data(enriched, zh_doc)
     build_sfx_bundle()
     build_inline_fonts()
 
     if args.zip:
         build_zip(ROOT / args.out, args.folder)
-
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

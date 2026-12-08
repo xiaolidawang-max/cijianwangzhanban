@@ -41,10 +41,11 @@
     ch22: 'Time & Chronology'
   };
 
-  // Intervals in ms for SRS stages 0..5: 10m (again), 12h (vague), 3d / 7d / 15d / 30d (good)
+  // Intervals in ms for SRS v2 stages 0..8: 10m (again), 1d (vague/step1), 3d / 7d / 15d / 30d / 60d / 120d / 180d
   const DAY = 86400000;
-  const SRS_INTERVALS = [10 * 60000, 12 * 3600000, 3 * DAY, 7 * DAY, 15 * DAY, 30 * DAY];
-  const SRS_LABELS = ['10分钟', '12小时', '3天', '7天', '15天', '30天'];
+  const SRS_INTERVALS = [10 * 60000, DAY, 3 * DAY, 7 * DAY, 15 * DAY, 30 * DAY, 60 * DAY, 120 * DAY, 180 * DAY];
+  const SRS_LABELS = ['10分钟', '明天', '3天', '7天', '15天', '30天', '60天', '120天', '180天'];
+  const eng = () => window.CijianEngine || null;
 
   const ls = {
     get(key, fallback) { try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch (_) { return fallback; } },
@@ -61,6 +62,7 @@
     zh: true, autoSpeak: 'en', gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
     sidebar: true, rail: true, thumbs: false, dailyGoal: 30,
     hideWord: false, hideMeaning: false, sfx: true, sfxStyle: 'topre', sfxVolume: 0.75,
+    typingStyle: 'guided', clozeStyle: 'choice', sprintSize: 20,
     theaterChapters: []
   }, ls.get(OPT_KEY, {}));
   const saveOpts = () => ls.set(OPT_KEY, opts);
@@ -68,6 +70,9 @@
   let chapters = [], words = [], phrasesMap = {}, imgVersions = {};
   const byChapter = new Map(), byId = new Map(), chapterName = new Map(), chapterNo = new Map(), chapterEn = new Map();
   let searchCache = new Map();
+  let relationsCache = new Map();
+  let altCache = new Map();
+  let inAltLookup = false;
   let seenCache = null;
 
   const isFileProtocol = location.protocol === 'file:';
@@ -91,15 +96,23 @@
     });
   }
 
+  function unpackBundle(doc) {
+    const c = doc?.course || doc;
+    if (!c?.chapters?.length || !Array.isArray(c?.words)) return null;
+    return {
+      course: c,
+      phrases: doc.phrases || {},
+      imageVersions: doc.imageVersions || {}
+    };
+  }
+
   async function loadOfflineBundle() {
     if (!window.CIJIAN_OFFLINE_DATA) {
-      await loadScriptOnce('./offline-data.js?v=34', 'data-cijian-offline-data');
+      await loadScriptOnce('./offline-data.js?v=35', 'data-cijian-offline-data');
     }
-    const bundle = window.CIJIAN_OFFLINE_DATA;
-    if (!bundle?.course?.chapters?.length || !Array.isArray(bundle?.course?.words)) {
-      throw new Error('离线词库数据包格式异常');
-    }
-    return bundle;
+    const unpacked = unpackBundle(window.CIJIAN_OFFLINE_DATA);
+    if (!unpacked) throw new Error('离线词库数据包格式异常');
+    return unpacked;
   }
 
   async function loadData() {
@@ -108,43 +121,58 @@
       try {
         const bundle = await loadOfflineBundle();
         course = bundle.course;
-        phrasesMap = bundle.phrases || {};
-        imgVersions = bundle.imageVersions || {};
+        phrasesMap = bundle.phrases;
+        imgVersions = bundle.imageVersions;
       } catch (_) {
         throw new Error('离线词库加载失败：请先将整个压缩包完整解压到文件夹中，再双击 index.html 打开（不要直接在压缩软件预览里双击）');
       }
     } else {
-      let courseRes, phrasesRes, verRes;
       try {
-        [courseRes, phrasesRes, verRes] = await Promise.all([
-          fetch('../v30/course.json?v=31'),
-          fetch('./phrases.json?v=31').catch(() => null),
-          fetch('./image-versions.json?t=' + Date.now()).catch(() => null)
-        ]);
-      } catch (_) {
-        // Fallback to local offline bundle if network fetch is unavailable
-        try {
-          const bundle = await loadOfflineBundle();
-          course = bundle.course;
-          phrasesMap = bundle.phrases || {};
-          imgVersions = bundle.imageVersions || {};
-        } catch (__) {
-          throw new Error('词库网络连接失败，请刷新重试');
+        const lexRes = await fetch('./lexicon-data.json?v=35');
+        if (lexRes && lexRes.ok) {
+          const unpacked = unpackBundle(await lexRes.json());
+          if (unpacked) {
+            course = unpacked.course;
+            phrasesMap = unpacked.phrases;
+            imgVersions = unpacked.imageVersions;
+          }
         }
-      }
+      } catch (_) {}
       if (!course) {
-        if (!courseRes || !courseRes.ok) throw new Error('词库载入失败（' + (courseRes?.status || '未知') + '）');
-        course = (await courseRes.json()).course;
-        if (phrasesRes && phrasesRes.ok) {
-          try { phrasesMap = await phrasesRes.json(); } catch (_) { phrasesMap = {}; }
-        }
-        if (verRes && verRes.ok) {
-          try { imgVersions = await verRes.json(); } catch (_) { imgVersions = {}; }
+        let courseRes, phrasesRes, verRes;
+        try {
+          [courseRes, phrasesRes, verRes] = await Promise.all([
+            fetch('../v30/course.json?v=35'),
+            fetch('./phrases.json?v=35').catch(() => null),
+            fetch('./image-versions.json?v=35').catch(() => null)
+          ]);
+        } catch (_) {}
+        if (courseRes && courseRes.ok) {
+          course = (await courseRes.json()).course;
+          if (phrasesRes && phrasesRes.ok) {
+            try { phrasesMap = await phrasesRes.json(); } catch (_) { phrasesMap = {}; }
+          }
+          if (verRes && verRes.ok) {
+            try { imgVersions = await verRes.json(); } catch (_) { imgVersions = {}; }
+          }
+        } else {
+          try {
+            const bundle = await loadOfflineBundle();
+            course = bundle.course;
+            phrasesMap = bundle.phrases;
+            imgVersions = bundle.imageVersions;
+          } catch (__) {
+            throw new Error('词库网络连接失败，请刷新重试');
+          }
         }
       }
     }
     chapters = course.chapters;
     words = course.words;
+    byChapter.clear(); byId.clear(); chapterName.clear(); chapterNo.clear(); chapterEn.clear();
+    relationsCache = new Map();
+    altCache = new Map();
+    searchCache = new Map();
     chapters.forEach((c, i) => {
       byChapter.set(c.id, []);
       chapterName.set(c.id, c.name);
@@ -157,6 +185,8 @@
     }
     // Migrate legacy max-index progress (PROG_KEY) once into accurate per-word SEEN_KEY
     initSeenCache();
+    // Initialize CijianEngine if loaded
+    try { eng()?.init?.(storeApi); } catch (_) {}
     // One-time non-destructive typo fix for returning profiles that already cached earlier seeded note typos
     try {
       const fixes = [
@@ -283,6 +313,7 @@
   }
 
   function collocationsOf(w) {
+    if (!w) return [];
     const out = [];
     const seenEn = new Set();
     const add = (en, zh) => {
@@ -291,12 +322,94 @@
       seenEn.add(k);
       out.push({ en: en.trim(), zh: (zh || '').trim() });
     };
-    const coursePhr = Array.isArray(w.phrases) ? w.phrases : [];
-    const courseZh = Array.isArray(w.phraseTranslations) ? w.phraseTranslations : [];
-    coursePhr.forEach((p, i) => add(p, courseZh[i] || ''));
+    if (Array.isArray(w.collocations)) {
+      for (const item of w.collocations) {
+        if (Array.isArray(item)) add(item[0], item[1] || '');
+        else if (item && typeof item === 'object') add(item.en, item.zh || '');
+      }
+    }
     const p = phrasesMap[w.id];
     if (Array.isArray(p) && p[0]) add(p[0], p[1] || '');
+    const coursePhr = Array.isArray(w.phrases) ? w.phrases : [];
+    const courseZh = Array.isArray(w.phraseTranslations) ? w.phraseTranslations : [];
+    coursePhr.forEach((ph, i) => add(ph, courseZh[i] || ''));
     return out;
+  }
+
+  function examplesOf(w) {
+    if (!w) return [];
+    const out = [];
+    const seenEn = new Set();
+    const add = (en, zh) => {
+      const cleanEn = (en || '').trim();
+      const k = cleanEn.toLowerCase();
+      if (!k || seenEn.has(k)) return;
+      seenEn.add(k);
+      out.push({ en: cleanEn, zh: (zh || '').trim() });
+    };
+    if (Array.isArray(w.examples)) {
+      for (const item of w.examples) {
+        if (Array.isArray(item)) add(item[0], item[1] || '');
+        else if (item && typeof item === 'object') add(item.en, item.zh || '');
+      }
+    }
+    if (w.exampleEn) add(w.exampleEn, w.exampleZh || '');
+    return out;
+  }
+
+  function altSpellingsOf(w) {
+    if (!w || !w.word) return [];
+    const cached = altCache.get(w.id);
+    if (cached) return cached;
+    const base = w.word.trim().toLowerCase();
+    const set = new Set();
+    const out = [];
+    const push = v => {
+      const s = (v || '').trim();
+      const low = s.toLowerCase();
+      if (!s || low === base || set.has(low)) return;
+      set.add(low);
+      out.push(s);
+    };
+    let handledByEngine = false;
+    if (!inAltLookup && eng()?.spelling?.getAcceptedVariants) {
+      inAltLookup = true;
+      try {
+        const extra = eng().spelling.getAcceptedVariants(w.word, w.alt || []);
+        if (Array.isArray(extra)) {
+          extra.forEach(push);
+          handledByEngine = true;
+        }
+      } catch (_) {}
+      inAltLookup = false;
+    }
+    if (!handledByEngine && Array.isArray(w.alt)) w.alt.forEach(push);
+    altCache.set(w.id, out);
+    return out;
+  }
+
+  function relationsOf(w) {
+    const empty = { family: [], synonyms: [], antonyms: [], confusables: [] };
+    if (!w || !w.rel || typeof w.rel !== 'object') return empty;
+    let cached = relationsCache.get(w.id);
+    if (cached) return cached;
+    const resolveList = arr => {
+      if (!Array.isArray(arr)) return [];
+      const res = [];
+      for (const item of arr) {
+        const target = typeof item === 'number' ? words[item] : byId.get(String(item));
+        if (target && target.id !== w.id && !res.some(x => x.id === target.id)) res.push(target);
+      }
+      return res;
+    };
+    cached = {
+      family: resolveList(w.rel.f),
+      synonyms: resolveList(w.rel.s),
+      antonyms: resolveList(w.rel.a),
+      confusables: resolveList(w.rel.c)
+    };
+    relationsCache.set(w.id, cached);
+    return cached;
   }
 
   function noteOf(w) {
@@ -358,12 +471,19 @@
     let s = searchCache.get(w.id);
     if (s === undefined) {
       const col = collocationsOf(w).map(c => c.en + ' ' + c.zh).join(' ');
-      s = (w.word + '\n' + plainMeaning(w) + '\n' + plainExtras(w) + '\n' + definitionEn(w) + '\n' + noteOf(w) + '\n' + col).toLowerCase();
+      const ex = examplesOf(w).map(e => e.en + ' ' + e.zh).join(' ');
+      const alts = altSpellingsOf(w).join(' ');
+      s = (w.word + ' ' + alts + '\n' + plainMeaning(w) + '\n' + plainExtras(w) + '\n' + definitionEn(w) + '\n' + noteOf(w) + '\n' + col + '\n' + ex).toLowerCase();
       searchCache.set(w.id, s);
     }
     return s;
   }
   ['wordspace-simple-meanings-change', 'wordspace-word-notes-change'].forEach(ev => window.addEventListener(ev, () => { searchCache = new Map(); }));
+  window.addEventListener('storage', e => {
+    if (!e || !e.key) { seenCache = null; searchCache = new Map(); return; }
+    if (e.key === SEEN_KEY || e.key === PROG_KEY) seenCache = null;
+    if (e.key.startsWith('cijian-vocabulary-') || e.key.startsWith('wordspace.')) searchCache = new Map();
+  });
 
   // ================= favourites, progress, mastery, SRS, activity =================
   function favSet() {
@@ -436,9 +556,31 @@
   const masteryMap = () => ls.get(MASTERY_KEY, {}) || {};
   const srsMap = () => ls.get(SRS_KEY, {}) || {};
 
+  function srsRecordOf(id) {
+    const raw = srsMap()[id];
+    const st = masteryMap()[id] || '';
+    if (eng()?.srs?.normalizeRecord) return eng().srs.normalizeRecord(raw, st);
+    const stage = Number.isFinite(raw?.stage) ? Math.max(0, Math.min(SRS_INTERVALS.length - 1, Math.floor(raw.stage))) : (st === 'good' ? 2 : st === 'vague' ? 1 : 0);
+    const reviewedAt = Number.isFinite(raw?.reviewedAt) ? raw.reviewedAt : 0;
+    const dueAt = Number.isFinite(raw?.dueAt) ? raw.dueAt : (reviewedAt ? reviewedAt + SRS_INTERVALS[stage] : 0);
+    const lapses = Number.isFinite(raw?.lapses) && raw.lapses >= 0 ? Math.floor(raw.lapses) : 0;
+    return {
+      stage,
+      reviewedAt,
+      dueAt,
+      ef: Number.isFinite(raw?.ef) ? raw.ef : 2.5,
+      reps: Number.isFinite(raw?.reps) ? raw.reps : 0,
+      lapses,
+      leech: Boolean(raw?.leech || lapses >= 4),
+      relearnFrom: Number.isFinite(raw?.relearnFrom) ? raw.relearnFrom : 0,
+      pendingStep: Number.isFinite(raw?.pendingStep) ? raw.pendingStep : 0,
+      lastMode: raw?.lastMode || 'card',
+      confusedWith: Array.isArray(raw?.confusedWith) ? raw.confusedWith : []
+    };
+  }
+
   function computeGoodStage(id, now = Date.now()) {
     const m = masteryMap(), prev = srsMap()[id];
-    // Prevent accidental rapid double-clicks (<10m) from inflating SRS intervals (3d -> 7d -> 15d -> 30d)
     if (m[id] === 'good' && prev?.reviewedAt && (now - prev.reviewedAt) < 10 * 60000 && prev.stage >= 2) {
       return Math.min(prev.stage, SRS_INTERVALS.length - 1);
     }
@@ -446,10 +588,17 @@
   }
 
   function nextIntervalLabel(id, rating) {
+    if (eng()?.srs?.previewNextIntervals) {
+      try {
+        const map = eng().srs.previewNextIntervals(id, srsMap(), masteryMap(), Date.now());
+        if (map && map[rating]) return map[rating];
+      } catch (_) {}
+    }
     if (rating === 'again') return SRS_LABELS[0] + '后';
-    if (rating === 'vague') return SRS_LABELS[1] + '后';
+    if (rating === 'vague') return SRS_LABELS[1];
+    if (rating === 'easy') return SRS_LABELS[7] + '后';
     const next = computeGoodStage(id);
-    return SRS_LABELS[next] + '后';
+    return SRS_LABELS[next] + (SRS_LABELS[next].endsWith('天') || SRS_LABELS[next].endsWith('钟') ? '后' : '');
   }
 
   function clearWordRating(id) {
@@ -462,43 +611,156 @@
     return true;
   }
 
-  function rateWord(id, rating, toggleOff = false) {
-    const m = masteryMap(), s = srsMap(), now = Date.now();
-    if (toggleOff && m[id] === rating) {
+  function rateWord(id, rating, toggleOff = false, meta = {}) {
+    const m = masteryMap(), s = srsMap(), now = meta.nowMs || Date.now();
+    const mappedState = rating === 'easy' ? 'good' : rating;
+    if (toggleOff && m[id] === mappedState) {
       delete m[id];
       delete s[id];
       ls.set(MASTERY_KEY, m);
       ls.set(SRS_KEY, s);
-      return { state: '', goalReached: false, intervalLabel: '' };
+      return { state: '', rating: '', goalReached: false, intervalLabel: '', becameLeech: false, curedLeech: false };
     }
-    const prev = s[id] || { stage: 0, lapses: 0 };
+    let res = null;
+    if (eng()?.srs?.evaluateRating) {
+      try {
+        res = eng().srs.evaluateRating(id, rating, s, m, Object.assign({ nowMs: now }, meta));
+      } catch (_) { res = null; }
+    }
+    if (res && res.record) {
+      s[id] = res.record;
+      m[id] = res.masteryState || mappedState;
+      ls.set(MASTERY_KEY, m);
+      ls.set(SRS_KEY, s);
+      markSeenWord(id);
+      const goalReached = bumpActivity(id);
+      return {
+        state: m[id],
+        rating,
+        record: res.record,
+        goalReached,
+        intervalLabel: res.intervalLabel || nextIntervalLabel(id, rating),
+        becameLeech: Boolean(res.becameLeech),
+        curedLeech: Boolean(res.curedLeech),
+        isEarlyReview: Boolean(res.isEarlyReview)
+      };
+    }
+    const prev = srsRecordOf(id);
     let stage = 0;
     if (rating === 'again') {
       stage = 0;
-      s[id] = { stage: 0, reviewedAt: now, dueAt: now + SRS_INTERVALS[0], lapses: (prev.lapses || 0) + 1 };
+      const lapses = (prev.lapses || 0) + 1;
+      s[id] = Object.assign({}, prev, {
+        stage: 0, reviewedAt: now, dueAt: now + SRS_INTERVALS[0],
+        lapses, leech: lapses >= 4, pendingStep: 2,
+        relearnFrom: Math.max(prev.stage || 0, prev.relearnFrom || 0)
+      });
     } else if (rating === 'vague') {
-      stage = 1;
-      s[id] = { stage: 1, reviewedAt: now, dueAt: now + SRS_INTERVALS[1], lapses: prev.lapses || 0 };
+      stage = prev.stage >= 3 ? Math.max(1, prev.stage - 1) : 1;
+      s[id] = Object.assign({}, prev, {
+        stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], pendingStep: 1
+      });
+    } else if (rating === 'easy') {
+      stage = 7;
+      s[id] = Object.assign({}, prev, {
+        stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], ef: Math.max(prev.ef || 2.5, 2.8), reps: (prev.reps || 0) + 1, pendingStep: 0
+      });
     } else {
       stage = computeGoodStage(id, now);
-      s[id] = { stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], lapses: prev.lapses || 0 };
+      s[id] = Object.assign({}, prev, {
+        stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], reps: (prev.reps || 0) + 1, pendingStep: 0
+      });
     }
-    m[id] = rating;
+    m[id] = mappedState;
     ls.set(MASTERY_KEY, m);
     ls.set(SRS_KEY, s);
     markSeenWord(id);
     const goalReached = bumpActivity(id);
-    return { state: rating, goalReached, intervalLabel: SRS_LABELS[stage] + '后' };
+    const lbl = SRS_LABELS[stage];
+    return {
+      state: mappedState,
+      rating,
+      record: s[id],
+      goalReached,
+      intervalLabel: lbl + (lbl === '明天' ? '' : '后'),
+      becameLeech: Boolean(!prev.leech && s[id].leech),
+      curedLeech: false,
+      isEarlyReview: false
+    };
   }
 
-  function dueWords() {
+  function dueWords(rankOpts) {
     const m = masteryMap(), s = srsMap(), now = Date.now();
+    if (eng()?.srs?.rankDueWords) {
+      try { return eng().srs.rankDueWords(words, s, m, now, rankOpts); } catch (_) {}
+    }
     return words.filter(w => {
       const rec = s[w.id], st = m[w.id];
-      if (rec && rec.dueAt <= now) return true;
+      if (rec && (rec.dueAt <= now || (rec.pendingStep || 0) > 0)) return true;
       if ((st === 'again' || st === 'vague') && !rec) return true;
       return false;
     });
+  }
+
+  function leechWords() {
+    const s = srsMap();
+    if (eng()?.srs?.getLeechWords) {
+      try { return eng().srs.getLeechWords(words, s); } catch (_) {}
+    }
+    return words
+      .filter(w => { const r = s[w.id]; return r && (r.leech || (r.lapses || 0) >= 3); })
+      .sort((a, b) => ((s[b.id]?.lapses || 0) - (s[a.id]?.lapses || 0)));
+  }
+
+  function forecastDays(days = 14) {
+    const s = srsMap(), m = masteryMap(), now = Date.now();
+    if (eng()?.srs?.buildForecast) {
+      try { return eng().srs.buildForecast(words, s, m, days, now); } catch (_) {}
+    }
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const baseMs = startOfToday.getTime();
+    const buckets = Array.from({ length: days }, (_, i) => {
+      const d = new Date(baseMs + i * DAY);
+      const dateKey = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+      const label = i === 0 ? '今日' : i === 1 ? '明日' : (d.getMonth() + 1) + '/' + d.getDate();
+      return { offset: i, dateKey, label, isToday: i === 0, count: 0, overdueCount: 0 };
+    });
+    for (const w of words) {
+      const rec = s[w.id], st = m[w.id];
+      if (!rec && (st === 'again' || st === 'vague')) { buckets[0].count++; buckets[0].overdueCount++; continue; }
+      if (!rec || !Number.isFinite(rec.dueAt)) continue;
+      if (rec.dueAt <= now || (rec.pendingStep || 0) > 0) {
+        buckets[0].count++;
+        if (rec.dueAt <= now) buckets[0].overdueCount++;
+      } else {
+        const diffIdx = Math.floor((rec.dueAt - baseMs) / DAY);
+        if (diffIdx >= 0 && diffIdx < days) buckets[diffIdx].count++;
+      }
+    }
+    return buckets;
+  }
+
+  function memoryPyramid() {
+    const s = srsMap(), m = masteryMap(), now = Date.now();
+    if (eng()?.srs?.buildMemoryPyramid) {
+      try { return eng().srs.buildMemoryPyramid(words, s, m, now); } catch (_) {}
+    }
+    let longTerm = 0, stable = 0, consolidating = 0, vague = 0, relearning = 0, fresh = 0;
+    for (const w of words) {
+      const st = m[w.id], rec = s[w.id];
+      if (!st && !rec) { fresh++; continue; }
+      const stage = rec?.stage ?? (st === 'good' ? 2 : st === 'vague' ? 1 : 0);
+      if (st === 'again' || stage === 0) relearning++;
+      else if (st === 'vague' || stage === 1) vague++;
+      else if (stage >= 6) longTerm++;
+      else if (stage >= 4) stable++;
+      else consolidating++;
+    }
+    const learned = words.length - fresh;
+    const retained = longTerm + stable + consolidating;
+    const retentionPct = learned > 0 ? Math.round(retained / learned * 100) : 0;
+    return { longTerm, stable, consolidating, vague, relearning, fresh, total: words.length, retentionPct };
   }
 
   function nextDueInfo() {
@@ -593,21 +855,10 @@
   function ensureZhManifest() {
     if (window.CijianChineseAudioManifest) return Promise.resolve(true);
     if (!zhManifestPromise) {
-      zhManifestPromise = new Promise(resolve => {
-        const existing = document.querySelector('script[data-cijian-zh-manifest]');
-        if (existing) {
-          existing.addEventListener('load', () => { zhAudio.inst = null; zhAudio.hasManifest = false; resolve(Boolean(window.CijianChineseAudioManifest)); }, { once: true });
-          existing.addEventListener('error', () => resolve(false), { once: true });
-          return;
-        }
-        const s = document.createElement('script');
-        s.src = '../v30/assets/chinese-audio-manifest.js?v=31';
-        s.async = true;
-        s.dataset.cijianZhManifest = '1';
-        s.onload = () => { zhAudio.inst = null; zhAudio.hasManifest = false; resolve(Boolean(window.CijianChineseAudioManifest)); };
-        s.onerror = () => resolve(false);
-        document.head.append(s);
-      });
+      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=35', 'data-cijian-zh-manifest')
+        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=35', 'data-cijian-zh-manifest-legacy'))
+        .then(() => { zhAudio.inst = null; zhAudio.hasManifest = false; return Boolean(window.CijianChineseAudioManifest); })
+        .catch(() => false);
     }
     return zhManifestPromise;
   }
@@ -668,7 +919,7 @@
     const candidates = [...new Set([
       zhAudio()?.englishUrl(w),
       mediaUrl(w.audioUrl),
-      w?.id ? '../audio/' + encodeURIComponent(w.id) + '.mp3' : ''
+      (!isFileProtocol && w?.id) ? '../audio/' + encodeURIComponent(w.id) + '.mp3' : ''
     ].filter(Boolean))];
     for (const url of candidates) {
       if (token !== playToken) return false;
@@ -708,8 +959,8 @@
     if (zhUrl && await playUrl(zhUrl, token)) return true;
     if (token !== playToken || lastAudioError === 'NotAllowedError') return false;
     // Smooth browser zh-CN TTS fallback for brand-new custom meanings not in bundled clips
-    await speakZhFallback(spokenMeaning(w), token);
-    return token === playToken;
+    const ttsOk = await speakZhFallback(spokenMeaning(w), token);
+    return token === playToken && ttsOk;
   }
   async function playWord(w, withZh = opts.zh) {
     stopAudio();
@@ -718,9 +969,11 @@
     emitPlayState(true);
     let ok = false;
     try {
-      if (withZh || !window.CijianChineseAudioManifest) {
+      if (withZh) {
         await ensureZhManifest();
         if (token !== playToken) return false;
+      } else if (!window.CijianChineseAudioManifest) {
+        ensureZhManifest();
       }
       const zhP = withZh ? zhAudio()?.prepare(w, spokenMeaning(w)).catch(() => null) : null;
       if (opts.zhFirst && zhP) {
@@ -876,24 +1129,46 @@
       }
     }
     searchCache = new Map();
-    if (data.mastery && typeof data.mastery === 'object' && !Array.isArray(data.mastery)) {
-      const curM = masteryMap();
-      for (const [id, st] of Object.entries(data.mastery)) {
-        if (byId.has(id) && (st === 'again' || st === 'vague' || st === 'good')) curM[id] = st;
+    const inM = (data.mastery && typeof data.mastery === 'object' && !Array.isArray(data.mastery)) ? data.mastery : null;
+    const inS = (data.srs && typeof data.srs === 'object' && !Array.isArray(data.srs)) ? data.srs : null;
+    if (inM || inS) {
+      if (eng()?.srs?.mergeBackupRecords) {
+        try {
+          const merged = eng().srs.mergeBackupRecords(srsMap(), masteryMap(), inS || {}, inM || {});
+          if (merged?.mastery && merged?.srs) {
+            const cleanM = {}, cleanS = {};
+            for (const [id, st] of Object.entries(merged.mastery)) if (byId.has(id) && (st === 'again' || st === 'vague' || st === 'good')) cleanM[id] = st;
+            for (const [id, rec] of Object.entries(merged.srs)) if (byId.has(id) && rec && typeof rec === 'object') cleanS[id] = rec;
+            ls.set(MASTERY_KEY, cleanM);
+            ls.set(SRS_KEY, cleanS);
+          }
+        } catch (_) {}
+      } else {
+        const curM = masteryMap(), curS = srsMap();
+        if (inS) {
+          for (const [id, rec] of Object.entries(inS)) {
+            if (!byId.has(id) || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+            const localRec = curS[id];
+            const inAt = Number.isFinite(rec.reviewedAt) ? rec.reviewedAt : 0;
+            const locAt = Number.isFinite(localRec?.reviewedAt) ? localRec.reviewedAt : 0;
+            if (localRec && locAt > inAt) continue;
+            const stage = Number.isFinite(rec.stage) ? Math.max(0, Math.min(SRS_INTERVALS.length - 1, Math.floor(rec.stage))) : 0;
+            const reviewedAt = inAt > 0 ? Math.floor(inAt) : Date.now();
+            const dueAt = Number.isFinite(rec.dueAt) && rec.dueAt > 0 ? Math.floor(rec.dueAt) : reviewedAt + SRS_INTERVALS[stage];
+            const lapses = Number.isFinite(rec.lapses) && rec.lapses >= 0 ? Math.floor(rec.lapses) : 0;
+            curS[id] = Object.assign({}, rec, { stage, reviewedAt, dueAt, lapses });
+            if (inM && (inM[id] === 'again' || inM[id] === 'vague' || inM[id] === 'good')) curM[id] = inM[id];
+          }
+        }
+        if (inM) {
+          for (const [id, st] of Object.entries(inM)) {
+            if (!byId.has(id) || !(st === 'again' || st === 'vague' || st === 'good')) continue;
+            if (!curM[id] || (!inS?.[id] && !curS[id])) curM[id] = st;
+          }
+        }
+        ls.set(MASTERY_KEY, curM);
+        ls.set(SRS_KEY, curS);
       }
-      ls.set(MASTERY_KEY, curM);
-    }
-    if (data.srs && typeof data.srs === 'object' && !Array.isArray(data.srs)) {
-      const curS = srsMap();
-      for (const [id, rec] of Object.entries(data.srs)) {
-        if (!byId.has(id) || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
-        const stage = Number.isFinite(rec.stage) ? Math.max(0, Math.min(SRS_INTERVALS.length - 1, Math.floor(rec.stage))) : 0;
-        const reviewedAt = Number.isFinite(rec.reviewedAt) && rec.reviewedAt > 0 ? Math.floor(rec.reviewedAt) : Date.now();
-        const dueAt = Number.isFinite(rec.dueAt) && rec.dueAt > 0 ? Math.floor(rec.dueAt) : reviewedAt + SRS_INTERVALS[stage];
-        const lapses = Number.isFinite(rec.lapses) && rec.lapses >= 0 ? Math.floor(rec.lapses) : 0;
-        curS[id] = { stage, reviewedAt, dueAt, lapses };
-      }
-      ls.set(SRS_KEY, curS);
     }
     if (!seenCache) initSeenCache();
     let seenChanged = false;
@@ -976,6 +1251,15 @@
       if (o.autoSpeak === 'off' || o.autoSpeak === 'en' || o.autoSpeak === 'both') {
         opts.autoSpeak = o.autoSpeak;
       }
+      if (o.typingStyle === 'guided' || o.typingStyle === 'exam') {
+        opts.typingStyle = o.typingStyle;
+      }
+      if (o.clozeStyle === 'choice' || o.clozeStyle === 'fill') {
+        opts.clozeStyle = o.clozeStyle;
+      }
+      if ([0, 15, 20, 30].includes(o.sprintSize)) {
+        opts.sprintSize = o.sprintSize;
+      }
       if (typeof o.sfxStyle === 'string' && SFX_STYLES.some(s => s.id === o.sfxStyle)) {
         opts.sfxStyle = o.sfxStyle;
       }
@@ -983,55 +1267,84 @@
     }
   }
 
-  function exportNotesMarkdown() {
-    const m = masteryMap(), favs = favSet();
+  function pickExportWords(scope = 'default') {
+    const m = masteryMap(), s = srsMap(), favs = favSet();
+    if (scope === 'all') return [...words];
+    if (scope === 'due') { const d = new Set(dueWords().map(w => w.id)); return words.filter(w => d.has(w.id)); }
+    if (scope === 'hard') return words.filter(w => m[w.id] === 'again' || m[w.id] === 'vague');
+    if (scope === 'leech') { const l = new Set(leechWords().map(w => w.id)); return words.filter(w => l.has(w.id)); }
+    if (scope === 'fav') return words.filter(w => favs.has(w.id));
+    if (scope === 'note') return words.filter(w => noteOf(w).trim());
+    if (scope === 'custom') { const cs = customMeaningIds(); return words.filter(w => cs.has(w.id)); }
+    return words.filter(w => noteOf(w).trim() || m[w.id] === 'again' || m[w.id] === 'vague' || s[w.id]?.leech || favs.has(w.id));
+  }
+
+  function exportScopedMarkdown(scope = 'default') {
+    const m = masteryMap(), s = srsMap(), favs = favSet();
+    const allowSet = new Set(pickExportWords(scope).map(w => w.id));
+    if (!allowSet.size) return 0;
+    const scopeTitles = { all: '全书词汇精要', due: '今日到期复习清单', hard: '生词本', leech: '顽固高频错词本', fav: '收藏词汇', note: '个人笔记汇编', custom: '自编释义词汇', default: '个人笔记与生词本' };
     let total = 0;
-    const lines = ['# 词间 · 个人笔记与生词本', '', `导出日期：${todayKey(0)}`, ''];
+    const lines = [`# 词间 · ${scopeTitles[scope] || scopeTitles.default}`, '', `导出日期：${todayKey(0)}`, ''];
     for (const c of chapters) {
-      const picked = byChapter.get(c.id).filter(w => noteOf(w).trim() || m[w.id] === 'again' || m[w.id] === 'vague' || favs.has(w.id));
+      const picked = byChapter.get(c.id).filter(w => allowSet.has(w.id));
       if (!picked.length) continue;
       total += picked.length;
       lines.push(`## ${pad2(chapterNo.get(c.id))} ${c.name}（${picked.length} 词）`, '');
       for (const w of picked) {
         const tags = [];
-        if (m[w.id] === 'again') tags.push('不认识');
-        if (m[w.id] === 'vague') tags.push('模糊');
+        if (s[w.id]?.leech || (s[w.id]?.lapses || 0) >= 4) tags.push('顽固×' + (s[w.id]?.lapses || 4));
+        else if (m[w.id] === 'again') tags.push('不认识');
+        else if (m[w.id] === 'vague') tags.push('模糊');
         if (favs.has(w.id)) tags.push('★');
+        const alts = altSpellingsOf(w);
         const cols = collocationsOf(w);
-        lines.push(`- **${w.word}** ${w.ipa || ''} — ${plainMeaning(w)}${tags.length ? ' `[' + tags.join(' · ') + ']`' : ''}`);
-        if (cols.length) lines.push(`  - 搭配：${cols.map(col => `*${col.en}*` + (col.zh ? ' ' + col.zh : '')).join('；')}`);
+        const ex = examplesOf(w)[0];
+        lines.push(`- **${w.word}**${alts.length ? ' *(美/异: ' + alts.join(', ') + ')*' : ''} ${w.ipa || ''} — ${plainMeaning(w)}${tags.length ? ' `[' + tags.join(' · ') + ']`' : ''}`);
+        if (cols.length) lines.push(`  - 搭配：${cols.slice(0, 3).map(col => `*${col.en}*` + (col.zh ? ' ' + col.zh : '')).join('；')}`);
+        if (ex) lines.push(`  - 例句：${ex.en}${ex.zh ? '（' + ex.zh + '）' : ''}`);
         const n = noteOf(w).trim();
         if (n) lines.push(`  - 笔记：${n.replace(/\n+/g, ' / ')}`);
       }
       lines.push('');
     }
     if (!total) return 0;
-    downloadFile('cijian-notes-' + todayKey(0) + '.md', lines.join('\n'), 'text/markdown;charset=utf-8');
+    const suffix = scope && scope !== 'default' ? '-' + scope : '';
+    downloadFile('cijian-notes' + suffix + '-' + todayKey(0) + '.md', lines.join('\n'), 'text/markdown;charset=utf-8');
     return total;
   }
+  function exportNotesMarkdown() { return exportScopedMarkdown('default'); }
 
-  function exportAnkiCsv() {
-    const m = masteryMap(), favs = favSet();
-    const picked = words.filter(w => m[w.id] === 'again' || m[w.id] === 'vague' || favs.has(w.id) || noteOf(w).trim());
+  function exportScopedAnkiCsv(scope = 'default') {
+    const picked = pickExportWords(scope);
     if (!picked.length) return 0;
     const esc = s => '"' + String(s || '').replace(/"/g, '""') + '"';
     const rows = [
       '#separator:comma',
       '#html:false',
-      '#columns:Word,IPA,Meaning,Definition,Collocation,Note,Chapter'
+      '#columns:Word,AltSpelling,IPA,Meaning,Definition,Collocation,ExampleEn,ExampleZh,Note,Chapter'
     ];
     for (const w of picked) {
       const cols = collocationsOf(w);
+      const ex = examplesOf(w)[0];
       rows.push([
-        w.word, w.ipa || '', plainMeaning(w), definitionEn(w),
-        cols.map(col => col.en + (col.zh ? ' — ' + col.zh : '')).join(' ; '),
+        w.word,
+        altSpellingsOf(w).join(' / '),
+        w.ipa || '',
+        plainMeaning(w),
+        definitionEn(w),
+        cols.slice(0, 3).map(col => col.en + (col.zh ? ' — ' + col.zh : '')).join(' ; '),
+        ex?.en || '',
+        ex?.zh || '',
         noteOf(w).trim().replace(/\n+/g, ' ; '),
         chapterName.get(w.chapter)
       ].map(esc).join(','));
     }
-    downloadFile('cijian-anki-' + todayKey(0) + '.csv', '\uFEFF' + rows.join('\n'), 'text/csv;charset=utf-8');
+    const suffix = scope && scope !== 'default' ? '-' + scope : '';
+    downloadFile('cijian-anki' + suffix + '-' + todayKey(0) + '.csv', '\uFEFF' + rows.join('\n'), 'text/csv;charset=utf-8');
     return picked.length;
   }
+  function exportAnkiCsv() { return exportScopedAnkiCsv('default'); }
 
   // ================= hybrid Web Audio SFX engine (MIT real multi-sample WAV sprites + Pentatonic + Minimal) =================
   const SFX_STYLES = [
@@ -1065,7 +1378,7 @@
   function loadSfxBundle() {
     if (window.CIJIAN_SFX_BUNDLE) return Promise.resolve(window.CIJIAN_SFX_BUNDLE);
     if (!sfxBundlePromise) {
-      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=34', 'data-cijian-sfx-bundle')
+      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=35', 'data-cijian-sfx-bundle')
         .then(() => window.CIJIAN_SFX_BUNDLE || null)
         .catch(() => null);
     }
@@ -1383,19 +1696,21 @@
     } catch (_) {}
   }
 
-  window.CijianStore = Object.freeze({
-    POS_KEY, ACT_KEY, SFX_STYLES,
+  const storeApi = Object.freeze({
+    POS_KEY, ACT_KEY, SRS_KEY, MASTERY_KEY, SFX_STYLES,
     ls, opts, saveOpts, loadData, pad2, todayKey,
     get chapters() { return chapters; },
     get words() { return words; },
     byChapter, byId, chapterName, chapterNo, chapterEn,
-    splitGlosses, meaningGroups, collocationsOf,
+    splitGlosses, meaningGroups, extraSenses, collocationsOf, examplesOf, altSpellingsOf, relationsOf,
     noteOf, saveNote, saveMeanings, resetMeanings,
     spokenMeaning, plainMeaning, plainExtras, definitionEn, mediaUrl, haystack,
     favSet, toggleFav, progress, markSeenWord, seenCount,
-    masteryMap, rateWord, clearWordRating, nextIntervalLabel, dueWords, nextDueInfo, hardWords, masteredCountIn, masteryStats,
+    masteryMap, srsMap, srsRecordOf, rateWord, clearWordRating, nextIntervalLabel,
+    dueWords, nextDueInfo, hardWords, leechWords, forecastDays, memoryPyramid, masteredCountIn, masteryStats,
     bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
     zhAudio, ensureZhManifest, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx,
-    exportAllBackup, parseBackupFile, applyBackupData, exportNotesMarkdown, exportAnkiCsv
+    exportAllBackup, parseBackupFile, applyBackupData, exportNotesMarkdown, exportAnkiCsv, exportScopedMarkdown, exportScopedAnkiCsv
   });
+  window.CijianStore = storeApi;
 })();

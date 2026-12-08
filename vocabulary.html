@@ -2,20 +2,29 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f2eb">
-  <title>单词查询 · 词间</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f6f2">
+  <title>极简词表与打印 · 词间</title>
   <link rel="icon" href="assets/cijian.ico">
-  <link rel="stylesheet" href="./v30/assets/site-design.css?v=editorial-v8">
-  <link rel="stylesheet" href="vocabulary.css?v=editorial-v5">
-  <script src="./v30/assets/cijian-theme.js?v=editorial-v3"></script>
-  <script src="./v30/assets/chapter-review.js?v=31" defer></script>
-  <script src="./v30/assets/export-personal-meanings.js?v=31" defer></script>
-  <script src="./v30/assets/word-notes-store.js?v=34" defer></script>
-  <script src="./v30/assets/simple-meanings-store.js?v=34" defer></script>
-  <script src="vocabulary-data.js?v=32" defer></script>
-  <script src="vocabulary.js?v=editorial-v6" defer></script>
-  <script src="./v30/assets/cijian-motion.js?v=editorial-v3" defer></script>
+  <link rel="stylesheet" href="./v30/assets/site-design.css?v=35">
+  <link rel="stylesheet" href="vocabulary.css?v=35">
+  <script>
+    (function () {
+      var el = document.createElement('link');
+      el.rel = 'stylesheet';
+      el.href = location.protocol === 'file:' ? './app/fonts-inline.css?v=35' : './app/fonts.css?v=35';
+      document.head.appendChild(el);
+    })();
+  </script>
+  <script src="./v30/assets/cijian-theme.js?v=35"></script>
+  <script src="./v30/assets/chapter-review.js?v=35" defer></script>
+  <script src="./v30/assets/export-personal-meanings.js?v=35" defer></script>
+  <script src="./v30/assets/word-notes-store.js?v=35" defer></script>
+  <script src="./v30/assets/simple-meanings-store.js?v=35" defer></script>
+  <script src="./app/personal-edits.js?v=35" defer></script>
+  <script src="vocabulary-data.js?v=35" defer></script>
+  <script src="vocabulary.js?v=35" defer></script>
+  <script src="./v30/assets/cijian-motion.js?v=35" defer></script>
 </head>
 <body>
   <a class="vocab-skip" href="#vocabulary">跳到词汇表</a>
@@ -71,6 +80,10 @@
       <path d="m10 3-.6 2.2-1.7 1-2.2-.6-2 3.4 1.6 1.6v2.8l-1.6 1.6 2 3.4 2.2-.6 1.7 1 .6 2.2h4l.6-2.2 1.7-1 2.2.6 2-3.4-1.6-1.6v-2.8l1.6-1.6-2-3.4-2.2.6-1.7-1L14 3z"/>
       <circle cx="12" cy="12" r="3"/>
     </symbol>
+    <symbol id="icon-print" viewBox="0 0 24 24">
+      <path d="M7 8V4h10v4M6 17H4a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2"/>
+      <rect x="7" y="14" width="10" height="6" rx="1"/>
+    </symbol>
   </svg>
   <template id="cell-edit-button">
     <button class="cell-edit-trigger" type="button" aria-haspopup="dialog" aria-controls="word-editor">
@@ -100,6 +113,10 @@
         <button id="play-chapter" type="button">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-play"></use></svg>
           <span>全章朗读</span>
+        </button>
+        <button id="print-chapter" class="print-btn" type="button" title="打印当前词表（可先点列标题眼睛图标隐藏英文或中文，打印 A4 默写自测卷）">
+          <svg class="ui-icon" aria-hidden="true"><use href="#icon-print"></use></svg>
+          <span>打印默写词表</span>
         </button>
       </div>
     </div>

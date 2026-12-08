@@ -1,2 +1,4 @@
-# Keep the launcher’s CRLF line endings in GitHub ZIP downloads.
+# Keep Windows batch scripts and offline instructions in CRLF line endings in GitHub ZIP downloads.
 创建桌面快捷方式.cmd -text whitespace=cr-at-eol
+打包离线版.cmd -text whitespace=cr-at-eol
+离线使用说明.txt text eol=crlf
