@@ -13,7 +13,9 @@
 
 点击**专注阅读**暂时收起导航和词列。退出后，词列和目录会恢复进入前的状态。桌面端的试听和连播按钮在配图下方，手机端在词卡底部。
 
-在词列中点选单词或点击卡片编号跳转，已评过的词会保留进度。跳过的词会在本组结束前补回。独立词表支持英美拼写查询，回车可打开首个匹配词。
+卡片编号是词在本章的位置，顶部的分组进度只统计完成的词。从章节中间开始时，前面的词可以另成一组。点击上一个或下一个词、按方向键、左右滑动都能跨组，手动翻页不会自动评分。连播在当前组结束时停止。
+
+在词列中点选单词或点击卡片编号跳转，已评过的词会保留进度。跳过的词会在本组结束前补回。词表支持英美拼写查询，回车可打开首个匹配词。
 
 ## 练习与快捷键
 
@@ -46,10 +48,11 @@
 python scripts/enrich-lexicon.py --check
 python scripts/build-offline.py --check
 node scripts/test-learning-engine.js
+node scripts/test-backup-merge.js
 node scripts/test-sw.js
 ```
 
-安装 Playwright 及其 Chromium 浏览器后，可运行 `node scripts/test-study-flow.cjs` 检查分组进度、撤销、刷新、键盘导航和不同屏宽的布局。设置环境变量 `CIJIAN_BROWSER=msedge` 可使用已安装的 Edge。
+安装 Playwright 及其 Chromium 浏览器后，可运行 `node scripts/test-study-flow.cjs` 检查分组进度、跨组翻页、撤销、刷新、键盘导航、跨标签页笔记和不同屏宽的布局。设置环境变量 `CIJIAN_BROWSER=msedge` 可使用已安装的 Edge。
 
 词库规则在 `scripts/enrich-lexicon.py`，词条覆盖数据在 `app/personal-edits.js`。运行 `python scripts/build-offline.py` 同步词库、发音清单、内嵌字体、音效和独立词表数据。添加 `--zip` 可在 `dist/` 生成完整离线包。更新前端资源时，需同步两个页面、动态加载地址及 `sw.js` 中的版本号。
 

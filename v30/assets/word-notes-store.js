@@ -87,15 +87,17 @@
       try {
         const word = known(item.id);
         const text = normalizeText(item.text);
-        prepared.push({ id: item.id, word, text });
+        const updatedAt = typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt))
+          ? item.updatedAt : null;
+        prepared.push({ id: item.id, word, text, updatedAt });
       } catch (_) {}
     }
     if (!prepared.length) return 0;
     return withLock(() => {
       const entries = Object.assign(Object.create(null), readStrict().entries);
       const ts = now();
-      for (const { id, word, text } of prepared) {
-        if (text) entries[id] = { word, text, updatedAt: ts };
+      for (const { id, word, text, updatedAt } of prepared) {
+        if (text) entries[id] = { word, text, updatedAt: updatedAt || ts };
         else delete entries[id];
       }
       const updated = envelope(entries), raw = JSON.stringify(updated);

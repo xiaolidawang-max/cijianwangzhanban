@@ -9,7 +9,8 @@ async function run() {
   const browser = await chromium.launch({ channel: process.env.CIJIAN_BROWSER || undefined });
   const errors = [];
   try {
-    const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 720 } });
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 720 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(pathToFileURL(resolve(__dirname, '../index.html')).href);
@@ -156,6 +157,78 @@ async function run() {
       }, width);
     }
     console.log('PASS  Favorite removal, chapter switch, headword sizing');
+    // Reproduce a session that started on latitude and then visited longitude.
+    await page.evaluate(() => { location.hash = '#/study?w=latitude'; });
+    await checkTarget('latitude');
+    await page.locator('.peer-btn.prev').click();
+    await checkTarget('longitude');
+    assert.equal((await snapshot()).snap.batchWordIds.length, 11);
+    assert.match(await page.locator('.peer-btn.next').innerText(), /latitude/);
+    await page.reload();
+    await checkTarget('longitude');
+    await press('ArrowRight');
+    await checkTarget('latitude');
+    await press('ArrowLeft');
+    await checkTarget('longitude');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.card-footer .foot-left').waitFor();
+    await page.locator('.study-stage .card').evaluate(card => {
+      const finger = x => new Touch({ identifier: 1, target: card, clientX: x, clientY: 160 });
+      card.dispatchEvent(new TouchEvent('touchstart', { touches: [finger(300)] }));
+      card.dispatchEvent(new TouchEvent('touchend', { changedTouches: [finger(100)] }));
+    });
+    await checkTarget('latitude');
+    assert.equal((await snapshot()).snap.cleared.length, 0);
+    console.log('PASS  Cross-group click, keyboard, swipe and refresh at longitude');
+
+    await page.evaluate(() => { location.hash = '#/lookup?scope=all'; });
+    const query = page.getByRole('searchbox', { name: '搜索单词' });
+    await query.fill('jeopardize');
+    await query.press('Enter');
+    await page.waitForSelector('#detail[open]');
+    assert.equal(await page.locator('#d-word').textContent(), 'jeopardise');
+    await press('Escape');
+    await page.locator('#detail').waitFor({ state: 'hidden' });
+    assert.match(await page.locator('td.w').first().textContent(), /jeopardize/);
+    console.log('PASS  Immediate search by alternate spelling');
+    const draft = 'unsaved note across tabs';
+    const note = page.locator('#detail .note-box');
+    const other = await page.context().newPage();
+    await other.goto(pathToFileURL(resolve(__dirname, '../index.html')).href);
+    await other.locator('#headword').waitFor();
+    await query.fill('atmosphere');
+    await query.press('Enter');
+    await note.fill(draft);
+    // Wait for an actual storage event rather than assuming the tabs are synchronized.
+    await page.evaluate(() => {
+      window.testFavoriteSync = false;
+      function changed(e) {
+        if (e.key !== 'wordspace.favorites.v1') return;
+        removeEventListener('storage', changed);
+        window.testFavoriteSync = true;
+      }
+      addEventListener('storage', changed);
+    });
+    await other.evaluate(() => window.CijianStore.toggleFav(window.CijianStore.words[0].id));
+    await page.waitForFunction(() => window.testFavoriteSync);
+    assert.equal(await note.inputValue(), draft);
+    assert.ok(await note.evaluate(el => document.activeElement === el));
+    await press('Control+Enter');
+    await page.waitForFunction(() => document.querySelector('.note-save-state')?.textContent === '已保存');
+    await press('Escape');
+    await page.locator('#detail').waitFor({ state: 'hidden' });
+    await page.locator('.top-actions [title="遮住中文"]').click();
+    await page.locator('.list tbody tr').first().press('Enter');
+    await page.locator('#detail .note-card').waitFor();
+    assert.equal(await note.count(), 0);
+    assert.ok(!(await page.locator('#detail').ariaSnapshot()).includes(draft));
+    await press('Escape');
+    await page.evaluate(() => { location.hash = '#/study?deck=fav'; });
+    await checkTarget('atmosphere');
+    await other.evaluate(() => window.CijianStore.toggleFav(window.CijianStore.words[0].id));
+    await page.locator('.empty-card').waitFor();
+    await other.close();
+    console.log('PASS  Note draft survives a second tab, hidden notes stay masked and favorites update');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

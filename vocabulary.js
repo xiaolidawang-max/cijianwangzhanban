@@ -19,6 +19,38 @@
   const meaningsStore = window.CijianSimpleMeaningsStore;
   const zhAudio = window.CijianChineseAudio ? window.CijianChineseAudio.create({ endpoint: '' }) : null;
   const FAVORITES_KEY = 'wordspace.favorites.v1';
+  // Match the main reader's deletion markers. A removed bundled note or
+  // definition otherwise reappears as soon as its custom override is gone.
+  const CLEARED_NOTES = 'cijian.app.cleared-notes.v1';
+  const RESET_SENSES = 'cijian.app.reset-senses.v1';
+  const bundledEdit = id => window.CIJIAN_PERSONAL_EDITS?.[id] ?? dataset?.edits?.[id];
+
+  function readIds(key) {
+    try {
+      const list = JSON.parse(localStorage.getItem(key));
+      return new Set(Array.isArray(list) ? list : []);
+    } catch { return new Set(); }
+  }
+
+  let clearedNotes = readIds(CLEARED_NOTES);
+  let resetSenses = readIds(RESET_SENSES);
+
+  function setResetMarker(key, id, reset) {
+    const datesKey = key.replace('.v1', '-at.v1');
+    const ids = new Set(JSON.parse(localStorage.getItem(key) || '[]'));
+    if (!reset && !ids.has(id)) return ids;
+    const dates = JSON.parse(localStorage.getItem(datesKey) || '{}');
+    if (reset) {
+      ids.add(id);
+      dates[id] = new Date().toISOString();
+    } else {
+      ids.delete(id);
+      delete dates[id];
+    }
+    localStorage.setItem(key, JSON.stringify([...ids]));
+    localStorage.setItem(datesKey, JSON.stringify(dates));
+    return ids;
+  }
 
   const wordImages = new Map();
   if (dataset?.images && typeof dataset.images === 'object') {
@@ -39,14 +71,6 @@
       .catch(() => {});
   }
 
-  function getFavoritesSet() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
-      return new Set(Array.isArray(parsed) ? parsed : []);
-    } catch {
-      return new Set();
-    }
-  }
 
   const words = byId('words');
   const chapterButton = byId('play-chapter');
@@ -113,6 +137,8 @@
   const chapterItems = new Map();
   const rowAudio = new Map();
   const hiddenFields = { word: false, meaning: false, note: false };
+  const noteGuard = () => hiddenFields.word || hiddenFields.meaning;
+  let detailMeaningPreference = false;
   const columnToggles = [
     { field: 'word', label: '英文单词', button: byId('toggle-word-column'), selector: '.headword', redraw: renderWord },
     { field: 'meaning', label: '中文意思', button: byId('toggle-meaning-column'), selector: '.sense-cell', redraw: renderSenses },
@@ -530,13 +556,14 @@
     }
     try {
       const saved = JSON.parse(localStorage.getItem(sensesKey(entry.id)));
-      if (Array.isArray(saved) && saved.every(sense => typeof sense?.pos === 'string' && typeof sense.meaning === 'string')) {
+      if (Array.isArray(saved) && saved.length && saved.every(sense => typeof sense?.pos === 'string' && typeof sense.meaning === 'string')) {
         return saved;
       }
     } catch {
       // Use book definitions if saved edits cannot be read.
     }
-    return window.CIJIAN_PERSONAL_EDITS?.[entry.id]?.senses ?? dataset.edits?.[entry.id]?.senses ?? entry.senses ?? [];
+    if (!resetSenses.has(entry.id) && bundledEdit(entry.id)?.senses) return bundledEdit(entry.id).senses;
+    return entry.senses ?? [];
   }
 
   function mayDiscardDraft() {
@@ -702,7 +729,7 @@
       const unified = notesStore?.get(id);
       if (typeof unified === 'string' && unified.length) return unified;
     } catch {}
-    const backedUpNote = window.CIJIAN_PERSONAL_EDITS?.[id]?.note ?? dataset.edits?.[id]?.note ?? '';
+    const backedUpNote = clearedNotes.has(id) ? '' : bundledEdit(id)?.note ?? '';
     try {
       const legacy = localStorage.getItem(noteKey(id));
       if (legacy !== null) return legacy;
@@ -716,7 +743,8 @@
     const note = readNote(entry.id);
     const inTable = cell.classList.contains('note');
     if (inTable) cell.classList.toggle('is-empty-note', !note);
-    if (hiddenFields.note && inTable) {
+    const guarded = inTable ? noteGuard() : hideDetailWord.checked || hideDetailMeaning.checked;
+    if (hiddenFields.note || guarded) {
       if (!note) {
         const placeholder = node('span', 'note-empty-placeholder', '—');
         placeholder.setAttribute('aria-label', '暂无笔记');
@@ -743,8 +771,8 @@
       editorForm('note-editor', [input], async () => {
         const clean = input.value.trim() ? input.value : '';
         if (notesStore) await notesStore.save(entry.id, clean);
-        // Preserve a cleared note over a bundled default without duplicating saved notes.
-        if (!notesStore || !clean) localStorage.setItem(noteKey(entry.id), clean);
+        clearedNotes = setResetMarker(CLEARED_NOTES, entry.id, !clean);
+        if (!notesStore && clean) localStorage.setItem(noteKey(entry.id), clean);
         else localStorage.removeItem(noteKey(entry.id));
       }, close));
   }
@@ -853,7 +881,8 @@
             await meaningsStore.reset(entry);
           }
         }
-        if (meaningsStore) localStorage.removeItem(sensesKey(entry.id));
+        resetSenses = setResetMarker(RESET_SENSES, entry.id, !saved.length);
+        if (meaningsStore || !saved.length) localStorage.removeItem(sensesKey(entry.id));
         else localStorage.setItem(sensesKey(entry.id), JSON.stringify(saved));
       }, close, [add]));
   }
@@ -982,6 +1011,7 @@
     detailEntries = [...visible];
     detailOriginId = restored?.originId || entry.id;
     detailScroll = restored?.pageScroll || { x: window.scrollX, y: window.scrollY };
+    hideDetailMeaning.checked = hiddenFields.meaning || detailMeaningPreference;
     if (restored) {
       hideDetailWord.checked = restored.hideWord;
       hideDetailMeaning.checked = restored.hideMeaning;
@@ -1097,7 +1127,7 @@
     query = normalize(search.value);
     const inAll = searchScope === 'all';
     const inFav = searchScope === 'favorites';
-    const favSet = inFav ? getFavoritesSet() : null;
+    const favSet = inFav ? readIds(FAVORITES_KEY) : null;
     const source = inAll
       ? allEntries
       : inFav
@@ -1239,14 +1269,19 @@
   function syncColumnUI(field) {
     const toggle = columnToggles.find(t => t.field === field);
     if (!toggle) return;
-    const hidden = hiddenFields[field];
+    const guarded = field === 'note' && noteGuard();
+    const hidden = hiddenFields[field] || guarded;
     const action = hidden ? '显示全部' : '隐藏';
     toggle.button.setAttribute('aria-pressed', String(hidden));
-    toggle.button.setAttribute('aria-label', action + toggle.label);
-    toggle.button.title = action + toggle.label;
+    toggle.button.disabled = guarded;
+    toggle.button.title = guarded ? '自测时自动遮住笔记，点单条笔记可查看' : action + toggle.label;
+    toggle.button.setAttribute('aria-label', toggle.button.title);
     toggle.button.querySelector('use').setAttribute('href', hidden ? '#icon-eye-off' : '#icon-eye');
     for (const btn of mobileMaskButtons) {
-      if (btn.dataset.proxyToggle === field) btn.setAttribute('aria-pressed', String(hidden));
+      if (btn.dataset.proxyToggle !== field) continue;
+      btn.setAttribute('aria-pressed', String(hidden));
+      btn.disabled = guarded;
+      btn.title = toggle.button.title;
     }
   }
 
@@ -1267,6 +1302,10 @@
     hiddenFields[field] = !hiddenFields[field];
     syncColumnUI(field);
     redrawColumn(field);
+    if (field !== 'note') {
+      syncColumnUI('note');
+      redrawColumn('note');
+    }
   }
 
   /* ================= A4 PRINT STUDIO & ANTI-SPOILER ENGINE ================= */
@@ -1330,7 +1369,7 @@
     }
     if (psOptChecks) psOptChecks.checked = preset.checks;
     if (psOptHideNotes) {
-      const lockNotes = preset.cols === 2 || maskWord;
+      const lockNotes = preset.cols === 2 || maskWord || (preset.maskMeaning ?? hiddenFields.meaning);
       psOptHideNotes.checked = preset.hideNotes || lockNotes || hiddenFields.note || hiddenFields.meaning;
       psOptHideNotes.disabled = lockNotes;
       psOptHideNotes.closest('.ps-opt')?.classList.toggle('is-disabled', lockNotes);
@@ -1379,7 +1418,7 @@
 
     const targetWord = preset.maskWord === null ? hiddenFields.word : preset.maskWord;
     const targetMeaning = preset.maskMeaning === null ? hiddenFields.meaning : preset.maskMeaning;
-    const hideNotes = Boolean(psOptHideNotes?.checked || preset.cols === 2 || targetWord);
+    const hideNotes = Boolean(psOptHideNotes?.checked || preset.cols === 2 || targetWord || targetMeaning);
 
     if (hiddenFields.word !== targetWord) {
       hiddenFields.word = targetWord;
@@ -1488,9 +1527,37 @@
     if (visible.length) openDetail(visible[0]);
     else if (searchScope !== 'all') setSearchScope('all');
   });
-  window.addEventListener('storage', () => searchIndex.clear());
+  // Apply changes from the reader tab without tearing down an open editor,
+  // replacing a print preview or changing the current detail queue.
+  let refreshPending = false;
+  function refreshSharedData() {
+    if (!refreshPending || editDialog.open || detailDialog.open || printDialog?.open || studioPrinting) return;
+    refreshPending = false;
+    clearedNotes = readIds(CLEARED_NOTES);
+    resetSenses = readIds(RESET_SENSES);
+    searchIndex.clear();
+    if (sequence) stopAudio();
+    render();
+  }
+  function queueSharedRefresh() {
+    if (refreshPending) return;
+    refreshPending = true;
+    setTimeout(refreshSharedData, 30);
+  }
+  window.addEventListener('storage', ({ key }) => {
+    if (key === FAVORITES_KEY && searchScope !== 'favorites') return;
+    if (key === null || [FAVORITES_KEY, CLEARED_NOTES, RESET_SENSES,
+      'wordspace.word-notes.v1', 'wordspace.simple-meanings.v1'].includes(key)
+      || key.startsWith('cijian-vocabulary-note:') || key.startsWith('cijian-vocabulary-senses:')) {
+      queueSharedRefresh();
+    }
+  });
+  for (const dialog of [editDialog, detailDialog, printDialog]) {
+    dialog?.addEventListener('close', () => requestAnimationFrame(refreshSharedData));
+  }
+  window.addEventListener('afterprint', refreshSharedData);
   window.addEventListener('pageshow', event => {
-    if (event.persisted) searchIndex.clear();
+    if (event.persisted) queueSharedRefresh();
   });
   scopeChapterBtn?.addEventListener('click', () => setSearchScope('chapter'));
   scopeAllBtn?.addEventListener('click', () => {
@@ -1550,9 +1617,12 @@
   }
   hideDetailWord.addEventListener('change', () => {
     renderDetailHeading(detailEntry);
+    renderNote(byId('detail-note'), detailEntry);
     setRowAudio(detailEntry, current?.id === detailEntry.id);
   });
   hideDetailMeaning.addEventListener('change', () => {
+    detailMeaningPreference = hideDetailMeaning.checked;
+    renderNote(byId('detail-note'), detailEntry);
     const senses = byId('detail-senses');
     renderSenses(senses, detailEntry);
     senses.scrollTop = 0;

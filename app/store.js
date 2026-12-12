@@ -63,6 +63,7 @@
   const memCache = new Map();
   const EMPTY_SENTINEL = Symbol('cijian-ls-empty');
   const quarantinedSet = new Set();
+  const quotaFailures = new Set();
 
   function emitStorageError(info) {
     storageErrorListeners.forEach(fn => { try { fn(info); } catch (_) {} });
@@ -147,11 +148,15 @@
       memCache.set(key, value);
       try {
         localStorage.setItem(key, JSON.stringify(value));
-        storageState.quotaExceeded = false;
+        quotaFailures.delete(key);
+        storageState.quotaExceeded = quotaFailures.size > 0;
         return true;
       } catch (err) {
         const quota = isQuotaError(err);
-        if (quota) storageState.quotaExceeded = true;
+        if (quota) {
+          quotaFailures.add(key);
+          storageState.quotaExceeded = true;
+        }
         else storageState.persistent = false;
         emitStorageError({ type: quota ? 'quota' : 'blocked', key, error: err });
         return false;
@@ -260,7 +265,7 @@
 
   async function loadOfflineBundle() {
     if (!window.CIJIAN_OFFLINE_DATA) {
-      await loadScriptOnce('./offline-data.js?v=38', 'data-cijian-offline-data');
+      await loadScriptOnce('./offline-data.js?v=39', 'data-cijian-offline-data');
     }
     const unpacked = unpackBundle(window.CIJIAN_OFFLINE_DATA);
     if (!unpacked) throw new Error('离线词库数据包格式异常');
@@ -280,7 +285,7 @@
       }
     } else {
       try {
-        const lexRes = await fetch('./lexicon-data.json?v=38');
+        const lexRes = await fetch('./lexicon-data.json?v=39');
         if (lexRes && lexRes.ok) {
           const unpacked = unpackBundle(await lexRes.json());
           if (unpacked) {
@@ -302,9 +307,9 @@
         let courseRes, phrasesRes, verRes;
         try {
           [courseRes, phrasesRes, verRes] = await Promise.all([
-            fetch('../v30/course.json?v=38'),
-            fetch('./phrases.json?v=38').catch(() => null),
-            fetch('./image-versions.json?v=38').catch(() => null)
+            fetch('../v30/course.json?v=39'),
+            fetch('./phrases.json?v=39').catch(() => null),
+            fetch('./image-versions.json?v=39').catch(() => null)
           ]);
         } catch (_) {}
         if (courseRes && courseRes.ok) {
@@ -401,22 +406,6 @@
     if (typeof iso !== 'string' || !iso) return 0;
     const t = Date.parse(iso);
     return Number.isFinite(t) ? t : 0;
-  }
-  function localNoteUpdatedAtMs(id) {
-    try {
-      const exp = notesStore()?.exportData?.();
-      const ts = parseIsoMs(exp?.entries?.[id]?.updatedAt);
-      if (ts > 0) return ts;
-    } catch (_) {}
-    return parseIsoMs(noteMetaMap()[id]);
-  }
-  function localMeaningUpdatedAtMs(id) {
-    try {
-      const exp = meaningStore()?.exportData?.();
-      const ts = parseIsoMs(exp?.entries?.[id]?.updatedAt);
-      if (ts > 0) return ts;
-    } catch (_) {}
-    return 0;
   }
   function reviewedOf(w) {
     const r = window.cijianChapterReview?.[w.id];
@@ -605,18 +594,6 @@
   async function saveNote(w, text) {
     const clean = typeof text === 'string' && text.trim() ? text.replace(/\r\n?/g, '\n') : '';
     const nowIso = new Date().toISOString();
-    const cleared = clearedNotesSet();
-    const clearedAt = clearedNotesAtMap();
-    if (!clean && personalEdits()[w.id]?.note) {
-      cleared.add(w.id); saveClearedNotes(cleared);
-      clearedAt[w.id] = nowIso; ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
-    } else if (clean && cleared.has(w.id)) {
-      cleared.delete(w.id); saveClearedNotes(cleared);
-      delete clearedAt[w.id]; ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
-    }
-    const meta = noteMetaMap();
-    if (clean) meta[w.id] = nowIso; else delete meta[w.id];
-    ls.set(NOTE_META_KEY, meta);
     if (notesStore()?.save) {
       await notesStore().save(w.id, clean);
       // Stop double-writing LEGACY_NOTE to conserve localStorage quota
@@ -627,41 +604,54 @@
         else localStorage.removeItem(LEGACY_NOTE(w.id));
       } catch (err) {
         emitStorageError({ type: isQuotaError(err) ? 'quota' : 'blocked', key: LEGACY_NOTE(w.id), error: err });
+        throw err;
       }
     }
+    // Record a deletion even for words without a bundled note. Otherwise an
+    // older backup can silently bring the deleted text back.
+    const cleared = clearedNotesSet();
+    const clearedAt = clearedNotesAtMap();
+    if (!clean) {
+      cleared.add(w.id); saveClearedNotes(cleared);
+      clearedAt[w.id] = nowIso; ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
+    } else if (cleared.delete(w.id)) {
+      saveClearedNotes(cleared);
+      delete clearedAt[w.id]; ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
+    }
+    const meta = noteMetaMap();
+    if (clean) meta[w.id] = nowIso; else delete meta[w.id];
+    ls.set(NOTE_META_KEY, meta);
     searchCache.delete(w.id);
   }
 
   async function saveMeanings(w, groups) {
     const clean = groups.map(g => ({ pos: (g.pos || '').trim(), text: (g.text || '').trim() })).filter(g => g.text);
     if (!clean.length) throw new Error('请至少填写一条中文释义。');
-    const rs = resetSensesSet();
-    if (rs.has(w.id)) {
-      rs.delete(w.id); saveResetSenses(rs);
-      const rsAt = resetSensesAtMap(); delete rsAt[w.id]; ls.set(RESET_SENSES_AT_KEY, rsAt);
-    }
     if (meaningStore()?.saveGroups) {
       await meaningStore().saveGroups(w, clean);
       try { localStorage.removeItem(LEGACY_SENSES(w.id)); } catch (_) {}
     } else {
       try { localStorage.setItem(LEGACY_SENSES(w.id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); }
-      catch (err) { emitStorageError({ type: isQuotaError(err) ? 'quota' : 'blocked', key: LEGACY_SENSES(w.id), error: err }); }
+      catch (err) { emitStorageError({ type: isQuotaError(err) ? 'quota' : 'blocked', key: LEGACY_SENSES(w.id), error: err }); throw err; }
+    }
+    const rs = resetSensesSet();
+    if (rs.delete(w.id)) {
+      saveResetSenses(rs);
+      const rsAt = resetSensesAtMap(); delete rsAt[w.id]; ls.set(RESET_SENSES_AT_KEY, rsAt);
     }
     searchCache.delete(w.id);
     try { eng()?.invalidateFeatures?.(w.id); } catch (_) {}
   }
 
   async function resetMeanings(w) {
-    try { localStorage.removeItem(LEGACY_SENSES(w.id)); } catch (_) {}
-    if (personalEdits()[w.id]?.senses) {
-      const rs = resetSensesSet();
-      rs.add(w.id);
-      saveResetSenses(rs);
-      const rsAt = resetSensesAtMap();
-      rsAt[w.id] = new Date().toISOString();
-      ls.set(RESET_SENSES_AT_KEY, rsAt);
-    }
     if (meaningStore()?.reset) await meaningStore().reset(w);
+    try { localStorage.removeItem(LEGACY_SENSES(w.id)); } catch (_) {}
+    const rs = resetSensesSet();
+    rs.add(w.id);
+    saveResetSenses(rs);
+    const rsAt = resetSensesAtMap();
+    rsAt[w.id] = new Date().toISOString();
+    ls.set(RESET_SENSES_AT_KEY, rsAt);
     searchCache.delete(w.id);
     try { eng()?.invalidateFeatures?.(w.id); } catch (_) {}
   }
@@ -1203,8 +1193,8 @@
   function ensureZhManifest() {
     if (window.CijianChineseAudioManifest) return Promise.resolve(true);
     if (!zhManifestPromise) {
-      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=38', 'data-cijian-zh-manifest')
-        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=38', 'data-cijian-zh-manifest-legacy'))
+      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=39', 'data-cijian-zh-manifest')
+        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=39', 'data-cijian-zh-manifest-legacy'))
         .then(() => {
           zhAudio.inst = null;
           zhAudio.hasManifest = false;
@@ -1467,19 +1457,35 @@
   function exportAllBackup() {
     const notes = {};
     const notesAt = {};
+    const clearedNotes = clearedNotesSet();
+    const clearedNotesAt = clearedNotesAtMap();
+    const resetSenses = resetSensesSet();
+    const resetSensesAt = resetSensesAtMap();
     const nMeta = noteMetaMap();
     let unifiedNoteEntries = {};
     try { unifiedNoteEntries = notesStore()?.exportData?.()?.entries || {}; } catch (_) {}
     for (const w of words) {
-      const n = noteOf(w).trim();
-      if (n) {
-        notes[w.id] = n;
-        const ts = unifiedNoteEntries[w.id]?.updatedAt || nMeta[w.id];
-        if (ts) notesAt[w.id] = ts;
-      }
+      // Only export persisted notes. Bundled examples aren't user edits.
+      const entry = unifiedNoteEntries[w.id];
+      let text = entry?.text;
+      if (!text) try { text = localStorage.getItem(LEGACY_NOTE(w.id)); } catch (_) {}
+      if (!text?.trim()) continue;
+      notes[w.id] = text;
+      const ts = entry?.updatedAt || nMeta[w.id];
+      if (ts) notesAt[w.id] = ts;
+      // Older vocabulary editors wrote directly to the shared stores.
+      clearedNotes.delete(w.id);
+      delete clearedNotesAt[w.id];
     }
     let simpleMeanings = null;
     try { simpleMeanings = meaningStore()?.exportData() || null; } catch (_) {}
+    for (const id of resetSenses) {
+      const entry = simpleMeanings?.entries?.[id];
+      if (entry && !window.CijianPackagedMeanings?.matches?.(id, entry)) {
+        resetSenses.delete(id);
+        delete resetSensesAt[id];
+      }
+    }
     if (!seenCache) initSeenCache();
     const seen = {};
     for (const [ch, set] of seenCache.entries()) if (set.size) seen[ch] = [...set];
@@ -1490,10 +1496,10 @@
       favorites: [...favSet()],
       notes,
       notesAt,
-      clearedNotes: [...clearedNotesSet()],
-      clearedNotesAt: clearedNotesAtMap(),
-      resetSenses: [...resetSensesSet()],
-      resetSensesAt: resetSensesAtMap(),
+      clearedNotes: [...clearedNotes],
+      clearedNotesAt,
+      resetSenses: [...resetSenses],
+      resetSensesAt,
       simpleMeanings,
       mastery: masteryMap(),
       srs: srsMap(),
@@ -1543,6 +1549,13 @@
   async function applyBackupData(data) {
     validateBackupEnvelope(data);
     const backupTsMs = parseIsoMs(data.exportedAt);
+    // Both stores export a full copy. Read each once, before changing anything.
+    const notes = (data.notes || data.clearedNotes) && notesStore()?.exportData?.()?.entries;
+    const meanings = (data.simpleMeanings || data.resetSenses) && meaningStore()?.exportData?.()?.entries;
+    const noteTimes = noteMetaMap();
+    const localNoteUpdatedAtMs = id => parseIsoMs(notes?.[id]?.updatedAt) || parseIsoMs(noteTimes[id]);
+    const localMeaningUpdatedAtMs = id => window.CijianPackagedMeanings?.matches?.(id, meanings?.[id])
+      ? 0 : parseIsoMs(meanings?.[id]?.updatedAt);
 
     if (Array.isArray(data.favorites)) {
       ls.set(FAV_KEY, [...new Set([...favSet(), ...data.favorites.filter(x => typeof x === 'string' && byId.has(x))])]);
@@ -1556,20 +1569,17 @@
       const inClearedAt = (data.clearedNotesAt && typeof data.clearedNotesAt === 'object') ? data.clearedNotesAt : {};
       for (const id of clearIds) {
         const incClearMs = parseIsoMs(inClearedAt[id]) || backupTsMs;
+        if (cleared.has(id) && parseIsoMs(clearedAt[id]) >= incClearMs) continue;
         const localNoteMs = localNoteUpdatedAtMs(id);
         const existingLocalNote = noteOf({ id }).trim();
-        const isSeededOnly = existingLocalNote && existingLocalNote === (personalEdits()[id]?.note || '').trim();
+        const isSeededOnly = !localNoteMs && existingLocalNote === (personalEdits()[id]?.note || '').trim();
         if (existingLocalNote && !isSeededOnly && (localNoteMs === 0 || localNoteMs >= incClearMs)) {
           continue;
         }
         cleared.add(id);
         if (incClearMs > 0) clearedAt[id] = new Date(incClearMs).toISOString();
-        if (notesStore()?.save) {
-          try { await notesStore().save(id, ''); } catch (_) {}
-          try { localStorage.removeItem(LEGACY_NOTE(id)); } catch (_) {}
-        } else {
-          try { localStorage.removeItem(LEGACY_NOTE(id)); } catch (_) {}
-        }
+        if (notesStore()?.save) await notesStore().save(id, '');
+        try { localStorage.removeItem(LEGACY_NOTE(id)); } catch (_) {}
       }
       saveClearedNotes(cleared);
       ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
@@ -1583,15 +1593,14 @@
       const inResetAt = (data.resetSensesAt && typeof data.resetSensesAt === 'object') ? data.resetSensesAt : {};
       for (const id of resetIds) {
         const incResetMs = parseIsoMs(inResetAt[id]) || backupTsMs;
+        if (rs.has(id) && parseIsoMs(rsAt[id]) >= incResetMs) continue;
         const localMeaningMs = localMeaningUpdatedAtMs(id);
         if (localMeaningMs > 0 && localMeaningMs >= incResetMs) continue;
         rs.add(id);
         if (incResetMs > 0) rsAt[id] = new Date(incResetMs).toISOString();
-        try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
         const w = byId.get(id);
-        if (w && meaningStore()?.reset) {
-          try { await meaningStore().reset(w); } catch (_) {}
-        }
+        if (w && meaningStore()?.reset) await meaningStore().reset(w);
+        try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
       }
       saveResetSenses(rs);
       ls.set(RESET_SENSES_AT_KEY, rsAt);
@@ -1608,26 +1617,29 @@
         const w = byId.get(id);
         if (!w || typeof text !== 'string' || !text.trim()) continue;
         const clean = text.replace(/\r\n?/g, '\n').slice(0, 5000);
-        const incMs = parseIsoMs(inNotesAt[id]) || backupTsMs;
+        const editedMs = parseIsoMs(inNotesAt[id]);
+        // Earlier v3 backups also included the bundled examples without dates.
+        if (!editedMs && clean.trim() === personalEdits()[id]?.note?.trim()) continue;
+        const incMs = editedMs || backupTsMs;
+        if (cleared.has(id) && parseIsoMs(clearedAt[id]) >= incMs) continue;
         const localMs = localNoteUpdatedAtMs(id);
         const localText = noteOf(w).trim();
-        if (localText && localMs > 0 && incMs > 0 && localMs > incMs) continue;
+        if (localText && localMs > 0 && localMs >= incMs) continue;
         cleared.delete(id);
         delete clearedAt[id];
         meta[id] = new Date(incMs || Date.now()).toISOString();
         if (!notesStore()?.save) {
-          try { localStorage.setItem(LEGACY_NOTE(id), clean); } catch (_) {}
-        } else {
-          try { localStorage.removeItem(LEGACY_NOTE(id)); } catch (_) {}
+          localStorage.setItem(LEGACY_NOTE(id), clean);
         }
-        batch.push({ id, text: clean });
+        batch.push({ id, text: clean, updatedAt: meta[id] });
       }
-      saveClearedNotes(cleared);
-      ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
-      ls.set(NOTE_META_KEY, meta);
       if (batch.length) {
         if (notesStore()?.saveBatch) await notesStore().saveBatch(batch);
         else for (const it of batch) await notesStore()?.save?.(it.id, it.text);
+        if (notesStore()?.save) for (const it of batch) localStorage.removeItem(LEGACY_NOTE(it.id));
+        saveClearedNotes(cleared);
+        ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
+        ls.set(NOTE_META_KEY, meta);
       }
     }
 
@@ -1641,34 +1653,27 @@
         if (!w || !entry || typeof entry !== 'object') continue;
         if (window.CijianPackagedMeanings?.matches?.(id, entry)) continue;
         const incMs = parseIsoMs(entry.updatedAt) || backupTsMs;
+        if (rs.has(id) && parseIsoMs(rsAt[id]) >= incMs) continue;
         const localMs = localMeaningUpdatedAtMs(id);
-        if (localMs > 0 && incMs > 0 && localMs > incMs) continue;
+        if (localMs > 0 && localMs >= incMs) continue;
+        const updatedAt = new Date(incMs || Date.now()).toISOString();
         if (Array.isArray(entry?.groups) && entry.groups.length) {
           const clean = entry.groups.map(g => ({ pos: String(g?.pos || '').trim().slice(0, 40), text: String(g?.text || '').trim().slice(0, 1000) })).filter(g => g.text).slice(0, 8);
           if (!clean.length) continue;
           rs.delete(id); delete rsAt[id];
-          if (!meaningStore()?.saveGroups) {
-            try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); } catch (_) {}
-          } else {
-            try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
-          }
-          batch.push({ word: w, groups: clean, updatedAt: entry.updatedAt });
+          batch.push({ word: w, groups: clean, updatedAt });
         } else if (typeof entry?.text === 'string' && entry.text.trim()) {
           const cleanTxt = entry.text.trim().slice(0, 1000);
           rs.delete(id); delete rsAt[id];
-          if (!meaningStore()?.saveGroups) {
-            try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify([{ pos: '', meaning: cleanTxt }])); } catch (_) {}
-          } else {
-            try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
-          }
-          batch.push({ word: w, text: cleanTxt, updatedAt: entry.updatedAt });
+          batch.push({ word: w, text: cleanTxt, updatedAt });
         }
       }
-      saveResetSenses(rs);
-      ls.set(RESET_SENSES_AT_KEY, rsAt);
       if (batch.length) {
         if (meaningStore()?.saveBatch) await meaningStore().saveBatch(batch);
         else for (const it of batch) await saveMeanings(it.word, it.groups || [{ pos: '', text: it.text }]);
+        if (meaningStore()?.saveGroups) for (const it of batch) localStorage.removeItem(LEGACY_SENSES(it.word.id));
+        saveResetSenses(rs);
+        ls.set(RESET_SENSES_AT_KEY, rsAt);
       }
     }
 
@@ -1676,6 +1681,8 @@
     const inM = (data.mastery && typeof data.mastery === 'object' && !Array.isArray(data.mastery)) ? data.mastery : null;
     const inS = (data.srs && typeof data.srs === 'object' && !Array.isArray(data.srs)) ? data.srs : null;
     if (inM || inS) {
+      // Earlier snapshots predate the imported schedule and could erase it on Ctrl+Z.
+      ratingUndoStack.length = 0;
       let mergedApplied = false;
       if (eng()?.srs?.mergeBackupRecords) {
         try {
@@ -1932,7 +1939,7 @@
   function loadSfxBundle() {
     if (window.CIJIAN_SFX_BUNDLE) return Promise.resolve(window.CIJIAN_SFX_BUNDLE);
     if (!sfxBundlePromise) {
-      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=38', 'data-cijian-sfx-bundle')
+      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=39', 'data-cijian-sfx-bundle')
         .then(() => window.CIJIAN_SFX_BUNDLE || null)
         .catch(() => { sfxBundlePromise = null; return null; });
     }

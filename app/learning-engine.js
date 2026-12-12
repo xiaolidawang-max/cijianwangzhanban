@@ -1135,6 +1135,31 @@
         : null;
     }
 
+    // Manual browsing follows the live review queue inside a batch. At either
+    // edge, use the original chapter order, even if the last card is a retry.
+    // Previewing must not open a batch, mutate its cursor or mark a word learned.
+    function neighbor(direction, chapterWords) {
+      if ((direction !== -1 && direction !== 1) || !current()) return null;
+      for (let i = cursor + direction; i >= 0 && i < queue.length; i += direction) {
+        const item = queue[i];
+        if (!item.isRetry || outstanding(item) || (item.isSpacingBuffer && outstanding(queue[i + 1]))) {
+          return { word: item.word, queueIndex: i, crossesBatch: false };
+        }
+      }
+      if (!Array.isArray(chapterWords) || !batchUniqueWords.length) return null;
+      const edge = direction < 0 ? batchUniqueWords[0] : batchUniqueWords.at(-1);
+      const pos = chapterWords.findIndex(w => w.id === edge.id);
+      const word = pos >= 0 ? chapterWords[pos + direction] : null;
+      return word ? { word, crossesBatch: true } : null;
+    }
+
+    function browse(direction, chapterWords) {
+      const target = neighbor(direction, chapterWords);
+      if (!target) return null;
+      // Land on the original entry, not a pending copy further along in the queue.
+      return target.crossesBatch ? jumpToWord(target.word.id, chapterWords, true) : jumpTo(target.queueIndex);
+    }
+
     function isBatchComplete() {
       return cursor >= queue.length && clearedSet.size + exhaustedSet.size === batchUniqueWords.length;
     }
@@ -1177,7 +1202,7 @@
       }
     }
 
-    function jumpToWord(id, chapterWords) {
+    function jumpToWord(id, chapterWords, original = false) {
       let pos = fullPool.findIndex(w => w.id === id);
       if (pos < 0 && batchSize && Array.isArray(chapterWords)) {
         // A session started mid-chapter has a suffix pool. Extend only on a backward
@@ -1199,7 +1224,7 @@
       if (pos < 0) return null;
       const number = !batchSize || pos < firstBatchSize ? 1 : 2 + Math.floor((pos - firstBatchSize) / batchSize);
       openBatch(number);
-      const pending = queue.findIndex(item => item.word.id === id && outstanding(item));
+      const pending = original ? -1 : queue.findIndex(item => item.word.id === id && outstanding(item));
       const target = pending >= 0 ? pending : queue.findIndex(item => item.word.id === id && !item.isRetry);
       return target >= 0 ? jumpTo(target) : null;
     }
@@ -1441,6 +1466,8 @@
       get batchSize() { return batchSize; },
       current,
       peek,
+      neighbor,
+      browse,
       step,
       advance,
       jumpTo,

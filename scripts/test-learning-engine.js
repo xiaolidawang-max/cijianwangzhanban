@@ -1063,6 +1063,59 @@ function testSprintNavigation({ Engine, words }) {
     assert.equal(session.summary().visitedUnique, session.summary().totalUnique);
   };
 
+  // A late start and a backward jump used to leave a false end at longitude.
+  const geography = words.slice(0, 42);
+  const longitude = Engine.session.create({ pool: geography.slice(11), batchSize: 20 });
+  const pristine = longitude.serialize();
+  assert.equal(longitude.neighbor(-1, geography).word.id, geography[10].id);
+  assert.deepEqual(longitude.serialize(), pristine, 'Previewing adjacent groups must be read-only');
+  assert.equal(longitude.browse(-1, geography).word.id, geography[10].id);
+  assert.equal(longitude.getProgress().batchTotal, 11);
+  const renewed = Engine.session.restore(longitude.serialize(), geography);
+  assert.equal(renewed.neighbor(1, geography).crossesBatch, true);
+  assert.equal(renewed.browse(1, geography).word.id, geography[11].id);
+  assert.equal(renewed.getProgress().visitedUnique, 0);
+  renewed.recordResult({ outcome: 'again' });
+  renewed.browse(-1, geography);
+  renewed.browse(-1, geography);
+  assert.equal(renewed.browse(1, geography).word.id, geography[11].id);
+  assert.equal(renewed.getProgress().pendingRetries, 1);
+  assert.equal(renewed.browse(1, geography).word.id, geography[12].id);
+
+  // The tail of a batch can be a retry of an earlier word, or a stale copy.
+  const edge = Engine.session.create({ pool: chapter, batchSize: 6 });
+  jump(edge, 4);
+  edge.recordResult({ outcome: 'again' });
+  assert.equal(edge.browse(1, chapter).word.id, chapter[4].id);
+  assert.ok(edge.current().isRetry);
+  assert.equal(edge.browse(1, chapter).word.id, chapter[6].id);
+  assert.equal(edge.browse(-1, chapter).word.id, chapter[5].id);
+  edge.browse(1, chapter);
+  edge.recordResult({ outcome: 'good' });
+  jump(edge, 5);
+  assert.equal(edge.browse(1, chapter).word.id, chapter[6].id, 'Skip a resolved retry');
+  assert.equal(edge.browse(-1, chapter).word.id, chapter[5].id);
+  assert.equal(edge.getProgress().visitedUnique, 1);
+
+  // Walk every chapter in both directions for all supported batch sizes.
+  const chapters = new Map();
+  for (const word of words) {
+    if (!chapters.has(word.chapter)) chapters.set(word.chapter, []);
+    chapters.get(word.chapter).push(word);
+  }
+  for (const items of chapters.values()) {
+    for (const batchSize of [15, 20, 30]) {
+      const walk = Engine.session.create({ pool: items, batchSize });
+      assert.equal(walk.neighbor(-1, items), null);
+      for (let i = 1; i < items.length; i++) assert.equal(walk.browse(1, items).word.id, items[i].id);
+      assert.equal(walk.browse(1, items), null);
+      for (let i = items.length - 2; i >= 0; i--) assert.equal(walk.browse(-1, items).word.id, items[i].id);
+      assert.equal(walk.browse(-1, items), null);
+      assert.equal(walk.getProgress().visitedUnique, 0);
+      assert.equal(walk.serialize().savedBatches.length, 0);
+    }
+  }
+
   // Jumping to the end must wrap to skipped cards, even past pending retries.
   const session = Engine.session.create({ pool: chapter, batchSize: 6 });
   session.recordResult({ outcome: 'again' });
