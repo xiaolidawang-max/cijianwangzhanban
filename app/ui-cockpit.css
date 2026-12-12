@@ -152,7 +152,8 @@ html[data-theme="dark"] [data-route="mine"].workspace {
 .ck-dial:hover .ck-dial-label { text-decoration: underline; text-underline-offset: 3px; }
 .ck-cover :focus-visible { outline: 2px solid var(--ck-gold); outline-offset: 3px; }
 .ck-collections { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 1.15rem 0; }
-.ck-collections a { display: grid; justify-items: center; gap: .3rem; color: var(--muted); font-size: .82rem; text-decoration: none; }
+.ck-collections a { display: grid; justify-items: center; align-content: start; gap: .3rem; color: var(--muted); font-size: .82rem; text-decoration: none; }
+.ck-collections small { text-align: center; font-size: .71rem; line-height: 1.4; text-wrap: balance; }
 .ck-collections a + a { border-left: 1px solid var(--line-2); }
 .ck-collections b { font: 500 1.8rem/1.05 Georgia,serif; color: var(--ink); }
 .ck-collections a:hover, .ck-collections a:hover b { color: var(--accent); }

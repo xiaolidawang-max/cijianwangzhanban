@@ -190,17 +190,23 @@
     }
   }
 
-  ['wordspace-simple-meanings-change', 'wordspace-word-notes-change'].forEach(ev => {
-    window.addEventListener(ev, e => {
-      const id = e?.detail?.wordId || e?.detail?.id;
-      if (id && richCache.has(id)) {
-        richCache.delete(id);
-      } else {
-        richCache = new Map();
-        preindexCursor = 0;
-        schedulePreindex();
-      }
-    });
+  function invalidateSearch(e) {
+    const id = e?.detail?.wordId || e?.detail?.id;
+    if (id) richCache.delete(id);
+    else {
+      richCache.clear();
+      preindexCursor = 0;
+      schedulePreindex();
+    }
+  }
+  window.addEventListener('wordspace-simple-meanings-change', invalidateSearch);
+  window.addEventListener('wordspace-word-notes-change', invalidateSearch);
+  window.addEventListener('storage', ({ key }) => {
+    if (!key || key.startsWith('cijian-vocabulary-') ||
+        ['wordspace.simple-meanings.v1', 'wordspace.word-notes.v1',
+          'cijian.app.cleared-notes.v1', 'cijian.app.reset-senses.v1'].includes(key)) {
+      invalidateSearch();
+    }
   });
 
   // Bounded Damerau-Levenshtein distance for typo tolerance (1-word & 2-word phrases)
@@ -285,8 +291,11 @@
     const sfxOn = S.opts.sfx !== false;
     const zhOn = Boolean(S.opts.zh);
     const activeCh = currentChapterId(S);
-    const chParam = activeCh ? '&c=' + encodeURIComponent(activeCh) : '';
     const savedPos = S.ls.get(S.POS_KEY, null);
+    // A chapter-only link resets the study position to its first word.
+    const keepPosition = savedPos?.chapter === activeCh && S.byId.get(savedPos.id)?.chapter === activeCh;
+    const chParam = keepPosition ? '&w=' + encodeURIComponent(savedPos.id)
+      : activeCh ? '&c=' + encodeURIComponent(activeCh) : '';
     const curRate = Number(S.opts.rate || 1);
     const curSprint = Number(S.opts.sprintSize || 0);
     const nextSprint = curSprint === 0 ? 15 : curSprint === 15 ? 20 : curSprint === 20 ? 30 : 0;
@@ -449,6 +458,7 @@
     let items = [];
     let currentWordPool = [];
     let debounceTimer = null;
+    let renderedQuery = '';
     let isComposing = false;
 
     // Cache session snapshots ONCE per open() -> eliminates O(N) rebuild on every keystroke!
@@ -516,7 +526,7 @@
           onclick: () => {
             const parsed = parseQuery(input.value, pillScope);
             if (parsed.explicitPrefix) input.value = parsed.query;
-            pillScope = (pillScope === sc.id && sc.id !== 'all') ? 'all' : sc.id;
+            pillScope = parsed.scope === sc.id ? 'all' : sc.id;
             compute();
             input.focus();
           },
@@ -543,6 +553,15 @@
       class: 'sp-list',
       role: 'listbox',
       'aria-label': '搜索结果与命令'
+    });
+    // Replacing rows under a stationary mouse fires mouseenter. Only real
+    // pointer movement should take selection away from the keyboard.
+    listEl.addEventListener('pointermove', event => {
+      if (event.pointerType === 'touch') return;
+      const row = event.target.closest('[role="option"]');
+      if (!row || row === listEl.children[activeIdx]) return;
+      activeIdx = Array.prototype.indexOf.call(listEl.children, row);
+      syncActive();
     });
 
     const inContextPage = () => /^#\/(lookup|mine)\b/.test(location.hash);
@@ -620,7 +639,31 @@
       return tier * 10 + prioBonus + Math.min(2.5, rec.wl.length * 0.08);
     }
 
+    function matchingChapters(query, tokens) {
+      const match = query.match(/^(?:第\s*|ch\s*)?0?(\d{1,2})\s*章?$/i);
+      return S.chapters.filter(c => {
+        const no = S.chapterNo.get(c.id);
+        if (match) return no === Number(match[1]);
+        const hay = (S.pad2(no) + ' ' + c.name + ' ' + (S.chapterEn.get(c.id) || '')).toLowerCase();
+        return tokens.every(t => hay.includes(t));
+      });
+    }
+
+    function matchingCommands(tokens, includeDescription) {
+      // Prefer whole command aliases, e.g. "print" must outrank "sprint".
+      const score = cmd => {
+        const aliases = cmd.keys.toLowerCase().split(/\s+/);
+        return tokens.filter(t => aliases.includes(t)).length;
+      };
+      return sessionCmds.filter(cmd => {
+        const hay = [cmd.name, cmd.keys, includeDescription ? cmd.sub : ''].join(' ').toLowerCase();
+        return tokens.every(t => hay.includes(t));
+      }).sort((a, b) => score(b) - score(a));
+    }
+
     function compute() {
+      clearTimeout(debounceTimer);
+      renderedQuery = input.value;
       const parsed = parseQuery(input.value, pillScope);
       const effScope = parsed.scope;
       const qStr = parsed.query;
@@ -639,27 +682,14 @@
       currentWordPool = [];
 
       if (effScope === 'cmd') {
-        const matchedCmds = tokens.length
-          ? sessionCmds.filter(c => {
-              const hay = (c.name + ' ' + c.sub + ' ' + c.keys).toLowerCase();
-              return tokens.every(t => hay.includes(t));
-            })
-          : sessionCmds;
+        const matchedCmds = tokens.length ? matchingCommands(tokens, true) : sessionCmds;
         footCount.textContent = `共 ${matchedCmds.length} 条快捷命令`;
         if (matchedCmds.length) {
           items.push({ kind: 'sec', label: '工作台命令面板' });
           matchedCmds.forEach(cmd => items.push({ kind: 'cmd', cmd, tokens }));
         }
       } else if (effScope === 'chapter') {
-        const chNumMatch = qLow.match(/^(?:第\s*|ch\s*)?0?(\d{1,2})\s*章?$/i);
-        const targetNo = chNumMatch ? Number(chNumMatch[1]) : 0;
-        const matchedChs = S.chapters.filter(c => {
-          if (!tokens.length) return true;
-          const no = S.chapterNo.get(c.id);
-          if (targetNo && no === targetNo) return true;
-          const hay = (S.pad2(no) + ' ' + c.name + ' ' + (S.chapterEn.get(c.id) || '')).toLowerCase();
-          return tokens.every(t => hay.includes(t));
-        });
+        const matchedChs = matchingChapters(qLow, tokens);
         footCount.textContent = `共 ${matchedChs.length} / ${S.chapters.length} 章`;
         if (matchedChs.length) {
           items.push({ kind: 'sec', label: '章节速跳目录' });
@@ -681,21 +711,11 @@
           sessionCmds.slice(0, 6).forEach(cmd => items.push({ kind: 'cmd', cmd, tokens: [] }));
         } else {
           const cmdHits = effScope === 'all' && tokens.length
-            ? sessionCmds.filter(c => {
-                const hay = (c.name + ' ' + c.keys).toLowerCase();
-                return tokens.every(t => hay.includes(t));
-              }).slice(0, 3)
+            ? matchingCommands(tokens, false).slice(0, 3)
             : [];
 
-          const chNumMatch = qLow.match(/^(?:第\s*|ch\s*)?0?(\d{1,2})\s*章?$/i);
-          const targetNo = chNumMatch ? Number(chNumMatch[1]) : 0;
           const chHits = effScope === 'all' && tokens.length
-            ? S.chapters.filter(c => {
-                const no = S.chapterNo.get(c.id);
-                if (targetNo && no === targetNo) return true;
-                const hay = (S.pad2(no) + ' ' + c.name + ' ' + (S.chapterEn.get(c.id) || '')).toLowerCase();
-                return tokens.every(t => hay.includes(t));
-              }).slice(0, 3)
+            ? matchingChapters(qLow, tokens).slice(0, 3)
             : [];
 
           const ranked = [];
@@ -712,10 +732,13 @@
           const shownWords = shownEntries.map(x => x.w);
           const bestRank = shownEntries[0]?.score ?? 999;
 
-          if (chHits.length) {
+          function appendChapters() {
+            if (!chHits.length) return;
             items.push({ kind: 'sec', label: '匹配章节' });
             chHits.forEach(c => items.push({ kind: 'chapter', c, tokens }));
           }
+          const wordFirst = bestRank < 15; // exact headword or alternative spelling
+          if (!wordFirst) appendChapters();
 
           // Fuzzy Typo Rescue: triggers on 0 hits OR when only weak deep-body matches (>=70) exist (incl. 2-word queries!)
           const canFuzzy = tokens.length >= 1 && tokens.length <= 2 && /^[a-zA-Z\-'\s]{3,28}$/.test(qLow);
@@ -738,10 +761,13 @@
             footCount.textContent = totalHits > 20 ? `命中 ${fmt(totalHits)} 词 · 显示前 20 条` : `命中 ${fmt(totalHits)} 词`;
           } else if (fuzzyHits.length) {
             footCount.textContent = `相近推荐 ${fuzzyHits.length} 词`;
+          } else if (chHits.length || cmdHits.length) {
+            footCount.textContent = [chHits.length && chHits.length + ' 章', cmdHits.length && cmdHits.length + ' 条命令'].filter(Boolean).join(' · ');
           } else {
             footCount.textContent = '无匹配结果';
           }
 
+          if (wordFirst) appendChapters();
           currentWordPool = [...fuzzyHits, ...shownWords];
 
           if (cmdHits.length) {
@@ -809,7 +835,8 @@
       const now = S.toggleFav(it.w.id);
       S.sfx(now ? 'star' : 'unstar');
       window.CijianTouchA11y?.announce?.((now ? '已收藏 ' : '已取消收藏 ') + it.w.word);
-      renderList();
+      if (!now && parseQuery(input.value, pillScope).scope === 'fav') compute();
+      else renderList();
     }
 
     function stepActive(delta) {
@@ -868,7 +895,6 @@
             class: 'sp-item' + (isSel ? ' active' : ''),
             role: 'option',
             'aria-selected': String(isSel),
-            onmouseenter: () => { activeIdx = idx; syncActive(); },
             onclick: e => pick(it, e.shiftKey)
           },
             h('span', { class: 'sp-cmd-ico', 'aria-hidden': 'true' }, icon(c.ic, 'sm')),
@@ -891,7 +917,6 @@
             class: 'sp-item' + (isSel ? ' active' : ''),
             role: 'option',
             'aria-selected': String(isSel),
-            onmouseenter: () => { activeIdx = idx; syncActive(); },
             onclick: e => pick(it, e.shiftKey)
           },
             h('span', { class: 'crumb-no num' }, 'Ch ' + S.pad2(S.chapterNo.get(c.id))),
@@ -919,7 +944,6 @@
           role: 'option',
           'aria-selected': String(isSel),
           'data-sp-word-id': w.id,
-          onmouseenter: () => { activeIdx = idx; syncActive(); },
           onclick: e => {
             if (e.target.closest('[data-sp-speak]')) {
               e.stopPropagation();
@@ -966,16 +990,27 @@
       debounceTimer = setTimeout(() => compute(), 45);
     }
 
-    input.addEventListener('compositionstart', () => { isComposing = true; });
+    dlg.addEventListener('close', () => clearTimeout(debounceTimer), { once: true });
+    input.addEventListener('compositionstart', () => {
+      clearTimeout(debounceTimer);
+      isComposing = true;
+    });
     input.addEventListener('compositionend', () => { isComposing = false; scheduleCompute(true); });
     input.addEventListener('input', e => {
       if (isComposing || e.isComposing) return;
       const v = input.value;
+      if (v === renderedQuery) {
+        clearTimeout(debounceTimer);
+        return;
+      }
       scheduleCompute(!v || v === '>' || v === '#');
     });
 
     input.addEventListener('keydown', e => {
       if (e.isComposing || isComposing || e.key === 'Process' || e.keyCode === 229) return;
+      // Fast typing, paste and IME commits can outrun the input debounce.
+      if (renderedQuery !== input.value && (['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)
+          || ((e.altKey || e.ctrlKey || e.metaKey) && /^[sp]$/i.test(e.key)))) compute();
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         stepActive(1);

@@ -1049,6 +1049,114 @@ function testSessionEdgeCasesAndPersistence(ctx) {
   assert.equal(Engine.session.restore({ v: 99, queue: [] }, mini), null);
 }
 
+function testForgetResult({ Engine, words }) {
+  const pool = words.slice(0, 8);
+  const [a, b, c] = pool;
+  const start = (size = 3) => Engine.session.create({ pool, batchSize: size });
+  const restore = snap => Engine.session.restore(JSON.parse(JSON.stringify(snap)), pool);
+  const counts = s => ({ ...s.summary().counts });
+  const empty = { good: 0, easy: 0, vague: 0, again: 0 };
+
+  // Grade, go back one card and clear the mark. A delayed click must never
+  // clear some other card, even if both words have results in the same batch.
+  const back = start();
+  back.recordResult({ outcome: 'good' });
+  assert.equal(back.forgetResult(a.id), false);
+  back.browse(-1, pool);
+  assert.equal(back.forgetResult(a.id), true);
+  assert.equal(back.current().word.id, a.id);
+  assert.equal(back.summary().clearedUnique, 0);
+  assert.equal(back.summary().firstTryOk, 0);
+  assert.equal(back.summary().promotedCount, 0);
+  assert.equal(back.serialize().lastRatedId, null);
+  assert.deepEqual(counts(back), empty);
+  const cleared = back.serialize();
+  assert.equal(back.forgetResult(a.id), false);
+  assert.deepEqual(back.serialize(), cleared);
+  const resumed = restore(cleared);
+  assert.equal(resumed.current().word.id, a.id);
+  resumed.recordResult({ outcome: 'easy' });
+  resumed.recordResult({ outcome: 'good' });
+  resumed.browse(-1, pool);
+  assert.equal(resumed.forgetResult(a.id), false);
+  assert.equal(resumed.summary().firstTryOk, 2);
+  resumed.browse(-1, pool);
+  assert.equal(resumed.forgetResult(a.id), true);
+  assert.equal(resumed.serialize().lastRatedId, b.id);
+  assert.deepEqual(counts(resumed), { ...empty, good: 1 });
+  resumed.recordResult({ outcome: 'good' });
+  assert.equal(resumed.current().word.id, c.id);
+
+  // Remove one of two pending retries after an incorrect retry. Both the
+  // cumulative counters and the missed drill must keep the other word intact.
+  const pending = start(6);
+  pending.recordResult({ outcome: 'again', wrongInput: 'oops' });
+  pending.recordResult({ outcome: 'again', pickedWrongId: c.id });
+  pending.jumpToWord(a.id);
+  pending.recordResult({ outcome: 'vague' });
+  pending.jumpToWord(a.id);
+  const snap = pending.serialize();
+  for (const legacy of [false, true]) {
+    if (legacy) delete snap.priorOutcomes;
+    const s = restore(snap);
+    assert.ok(s.current().isRetry);
+    assert.ok(s.forgetResult(a.id));
+    assert.equal(s.current().word.id, a.id);
+    assert.equal(s.current().isRetry, false);
+    assert.equal(s.getProgress().pendingRetries, 1);
+    assert.deepEqual(counts(s), { ...empty, again: 1 });
+    assert.equal(s.summary().missedItems.length, 1);
+    assert.equal(s.createMissedDrill().current().word.id, b.id);
+    assert.equal(s.serialize().queue.filter(q => q.id === a.id).length, 1);
+    s.jumpToWord(pool[6].id);
+    const reloaded = restore(s.serialize());
+    reloaded.jumpToWord(a.id);
+    assert.equal(reloaded.current().isRetry, false);
+    reloaded.recordResult({ outcome: 'good' });
+    assert.equal(reloaded.summary().firstTryOk, 1);
+    assert.equal(reloaded.summary().accuracyPct, 50);
+    assert.ok(reloaded.jumpToWord(b.id).isRetry);
+  }
+
+  // A replaced back-navigation rating must not be subtracted a second time.
+  const rerated = start();
+  rerated.recordResult({ outcome: 'again' });
+  rerated.recordResult({ outcome: 'again' });
+  rerated.jumpTo(0);
+  rerated.recordResult({ outcome: 'good', autoAdvance: false });
+  assert.ok(rerated.forgetResult(a.id));
+  assert.deepEqual(counts(rerated), { ...empty, again: 1 });
+
+  const tail = start();
+  tail.recordResult({ outcome: 'good' });
+  tail.recordResult({ outcome: 'good' });
+  tail.recordResult({ outcome: 'again' });
+  assert.ok(tail.current().isSpacingBuffer);
+  const buffer = restore(tail.serialize());
+  assert.ok(buffer.forgetResult(a.id));
+  assert.equal(buffer.current().word.id, a.id);
+  assert.equal(buffer.getProgress().pendingRetries, 1);
+  assert.ok(buffer.jumpToWord(c.id).isRetry);
+  tail.jumpToWord(c.id);
+  assert.ok(tail.forgetResult(c.id));
+  assert.equal(tail.getProgress().queueLength, 3);
+  assert.equal(tail.getProgress().pendingRetries, 0);
+  assert.equal(tail.summary().clearedUnique, 2);
+  tail.recordResult({ outcome: 'good' });
+  assert.ok(tail.isBatchComplete());
+  assert.equal(tail.forgetResult(c.id), false);
+
+  const capped = start(1);
+  capped.recordResult({ outcome: 'again' });
+  capped.recordResult({ outcome: 'again', autoAdvance: false });
+  assert.equal(capped.getProgress().exhaustedUnique, 1);
+  assert.ok(capped.forgetResult(a.id));
+  assert.equal(capped.getProgress().exhaustedUnique, 0);
+  assert.deepEqual(counts(capped), empty);
+  capped.recordResult({ outcome: 'again' });
+  assert.equal(capped.current().retryCount, 1);
+}
+
 function testSprintNavigation({ Engine, words }) {
   const chapter = words.slice(0, 13);
   const restore = session => Engine.session.restore(JSON.parse(JSON.stringify(session.serialize())), chapter);
@@ -1723,6 +1831,7 @@ async function main() {
   testDstRolloverAndForecast();
   testSessionEngine(ctx);
   testSessionEdgeCasesAndPersistence(ctx);
+  testForgetResult(ctx);
   testSprintNavigation(ctx);
   testSpellingAndAntiSpoiler(ctx);
   testSpellingClassifierAndNormalization(ctx);
@@ -1737,7 +1846,7 @@ async function main() {
   console.log(`       - Standalone v2 Schema Fallbacks ([[en, zh]] tuples, w.alt, w.rel.{f,s,a,c} ID & index-0): OK`);
   console.log(`       - SRS v2.1 (FSRS-Lite s/d, zombie-leech fix, mature vague fix, relearnFrom guard, EF=1.30 curve, early-review anchor, backup merge): OK`);
   console.log(`       - DST Wall-Clock Rollover & Forecast (America/New_York spring-forward & fall-back): OK`);
-  console.log(`       - Quantitative Session + Edge Cases (empty/1-word, tail buffer, back-nav highWaterCursor, exhaustedUnique, serialize/restore): OK`);
+  console.log(`       - Quantitative Session + Edge Cases (empty/1-word, tail buffer, back-nav highWaterCursor, forgetResult, exhaustedUnique, serialize/restore): OK`);
   console.log(`       - Spelling Normalization, UK/US + Compounds, Classifier Accuracy & Cloze Regex Boundaries: OK`);
   console.log(`       - Quality Sweep: 0 homophone collisions (${qual.homophoneGroupCount} groups), 0 gloss overlaps, ${qual.clozePosPct.toFixed(1)}% Cloze POS match, 0 definitionEn stem leaks`);
   console.log(`       - Full-Corpus Cloze & Smart Distractors: 100.00% (${stats.exampleBacked}/${ctx.words.length} example, ${stats.firstExampleBacked}/${ctx.words.length} examples[0] hit, ${stats.collocationModeBacked}/${ctx.words.length} collocation, 0 failures)`);

@@ -523,7 +523,11 @@
   function speakerButton(w, label, btnOpts = {}) {
     const maskWord = Boolean(btnOpts?.maskWord);
     return h('button', { type: 'button', class: 'icon-btn bare', 'data-sfx': 'none', 'aria-label': label || (maskWord ? '播放当前词发音' : '播放 ' + w.word + ' 的发音'), title: '只听英文发音',
-      onclick: e => { e.stopPropagation(); playWordCompat(w, false); } }, icon('speaker'));
+      onclick: e => {
+        e.stopPropagation();
+        if (view.dataset.mode === 'card' && !document.querySelector('dialog[open]')) cancelStudyTimers?.();
+        playWordCompat(w, false);
+      } }, icon('speaker'));
   }
 
   function progressRing(pct, size = 64) {
@@ -929,11 +933,12 @@
       finally { saving = false; }
     };
     const charCountEl = h('span', { class: 'note-char-count num' }, `${initialNote.length} / 5000`);
-    const saveStateEl = h('span', { class: 'note-save-state' }, initialNote.trim() ? '已保存' : '空白');
+    const initialState = S.isBundledNote(w) ? '内置笔记' : initialNote.trim() ? '已保存' : '空白';
+    const saveStateEl = h('span', { class: 'note-save-state' }, initialState);
     const box = h('textarea', { class: 'note-box', 'aria-label': '我的笔记', maxlength: '5000', placeholder: `写下联想、词根词缀、搭配或易错点…（${MOD}+Enter 快捷保存）`,
       oninput: () => {
         charCountEl.textContent = `${box.value.length} / 5000`;
-        saveStateEl.textContent = box.value === initialNote ? (box.value.trim() ? '已保存' : '空白') : '未保存';
+        saveStateEl.textContent = box.value === initialNote ? initialState : '未保存';
       },
       onkeydown: e => {
         if (isTypingBlocked(e)) return;
@@ -1024,17 +1029,21 @@
   let theaterRefreshFn = null;
   function performUndoRating() {
     if (typeof S.undoLastRating !== 'function') return false;
+    const pending = S.canUndoRating?.();
     const undone = S.undoLastRating();
-    if (!undone) return false;
+    if (!undone) {
+      if (pending) toast('这条评分已在其他页面更新，已保留最新记录');
+      return false;
+    }
+    restoreSavedSprintOnUndo(undone);
     S.sfx('tap');
     syncSidebar();
     const wObj = (undone.word && typeof undone.word === 'object') ? undone.word : S.byId.get(undone.id);
     const wordText = wObj?.word || (typeof undone.word === 'string' ? undone.word : '');
-    const label = wordText && !S.opts.hideWord && view.dataset.mode !== 'typing' ? `已撤销「${wordText}」的熟悉度标记` : '已撤销上次熟悉度标记';
+    const label = wordText && !theaterDlg.open && !S.opts.hideWord && !['typing', 'cloze', 'quiz'].includes(view.dataset.mode) ? `已撤销「${wordText}」的熟悉度标记` : '已撤销上次熟悉度标记';
     onRatingUndone?.(undone);
     if (detailDlg.open) renderDetail();
     if (theaterDlg.open) theaterRefreshFn?.();
-    lookupRender?.();
     toast(label);
     return true;
   }
@@ -1049,6 +1058,7 @@
   // ================= CINEMA CONTINUOUS THEATER (MULTI-CHAPTER + MEDIA SESSION + WAKE LOCK) =================
   let theaterResetIdleFn = null;
   function openTheater(initialChapterId, initialWordId, initialDeck = '') {
+    if (theaterDlg.open) return;
     cancelStudyTimers?.();
     S.stopAudio();
     const validDecks = ['due', 'hard', 'leech', 'fav', 'note', 'custom'];
@@ -1058,6 +1068,8 @@
     let drawerOpen = false, settingsOpen = false, blurW = false, blurM = false, playing = false, runId = 0, idx = 0;
     let anchorWordId = initialWordId || null, idleTimer = null;
     let deckSnapshot = null;
+    const ratingHistory = [];
+    let previewing = false;
     let wakeLockSentinel = null;
 
     async function acquireWakeLock() {
@@ -1082,7 +1094,12 @@
     function syncMediaSession(w) {
       if (!('mediaSession' in navigator)) return;
       try {
-        navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+        if (!w) {
+          navigator.mediaSession.metadata = null;
+          navigator.mediaSession.playbackState = 'none';
+          return;
+        }
+        navigator.mediaSession.playbackState = playing || previewing ? 'playing' : 'paused';
         if (w && typeof MediaMetadata === 'function') {
           const img = w.imageUrl ? S.mediaUrl(w.imageUrl) : '';
           let absImg = '';
@@ -1100,8 +1117,9 @@
       if (!('mediaSession' in navigator)) return;
       const setHandler = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch (_) {} };
       setHandler('play', () => { if (!playing) startPlay(); });
-      setHandler('pause', () => { if (playing) { stopPlay(); render(); } });
-      setHandler('stop', () => { if (playing) { stopPlay(); render(); } });
+      const pause = () => { if (playing || previewing) { stopPlay(); render(); } };
+      setHandler('pause', pause);
+      setHandler('stop', pause);
       setHandler('previoustrack', () => step(-1));
       setHandler('nexttrack', () => step(1));
     }
@@ -1110,7 +1128,7 @@
       for (const act of ['play', 'pause', 'stop', 'previoustrack', 'nexttrack']) {
         try { navigator.mediaSession.setActionHandler(act, null); } catch (_) {}
       }
-      try { navigator.mediaSession.playbackState = 'none'; } catch (_) {}
+      syncMediaSession(null);
     }
 
     function buildFreshQueue() {
@@ -1146,14 +1164,25 @@
     }
     theaterResetIdleFn = resetIdle;
 
-    function speakTheaterOnce(w) {
+    function playbackError() {
+      if (S.lastAudioError === 'PAUSED') return;
+      toast(S.lastAudioError === 'NotAllowedError' ? '浏览器已拦截发音，请点击播放重试' : '录音暂时无法播放，请稍后重试');
+    }
+    async function speakTheaterOnce(w, manual = false) {
       if (!w || playing) return;
-      const pref = S.opts.autoSpeak ?? 'en';
-      if (pref === 'en') playWordCompat(w, false);
-      else if (pref === 'both') playWordCompat(w, true);
+      const pref = manual ? (S.opts.zh ? 'both' : 'en') : (S.opts.autoSpeak ?? 'en');
+      if (pref === 'off') return;
+      const run = ++runId;
+      previewing = true;
+      syncMediaSession(w);
+      const ok = await playWordCompat(w, pref === 'both');
+      if (run !== runId || !theaterDlg.open) return;
+      previewing = false;
+      syncMediaSession(w);
+      if (!ok) playbackError();
     }
     function stopPlay() {
-      playing = false; runId++;
+      playing = previewing = false; runId++;
       S.stopAudio();
       clearTimeout(idleTimer);
       theaterDlg.classList.remove('th-idle');
@@ -1164,6 +1193,7 @@
       const q = queue();
       if (!q.length) { S.sfx('error'); toast('当前范围没有可连播的单词'); return; }
       const run = ++runId;
+      previewing = false;
       playing = true; render(); resetIdle();
       acquireWakeLock();
       try {
@@ -1176,24 +1206,23 @@
           anchorWordId = playedId;
           syncMediaSession(w);
           const reps = Math.max(1, S.opts.repeats || 1);
-          let ok = false;
           for (let r = 0; r < reps; r++) {
-            ok = await playWordCompat(w);
-            if (!playing || run !== runId) return;
-            if (!ok && S.lastAudioError === 'NotAllowedError') {
+            const ok = await playWordCompat(w);
+            if (!playing || run !== runId || !theaterDlg.open) return;
+            if (!ok || S.lastAudioError === 'PAUSED') {
               stopPlay(); render();
-              toast('音频被浏览器拦截，请点击页面或用 Chrome / Edge 打开');
+              playbackError();
               return;
             }
             if (r < reps - 1) await sleep(350);
-            if (!playing || run !== runId) return;
+            if (!playing || run !== runId || !theaterDlg.open) return;
           }
           S.markSeenWord(w);
           const goalReached = S.bumpActivity(w.id);
           syncSidebar();
           if (goalReached) toast('今日学习目标已达成！');
-          await sleep(ok ? Math.max(0.1, S.opts.gap ?? 0.6) * 1000 : 1200);
-          if (!playing || run !== runId) return;
+          await sleep(Math.max(0.1, S.opts.gap ?? 0.6) * 1000);
+          if (!playing || run !== runId || !theaterDlg.open) return;
           const nextList = queue();
           if (!nextList.length) { stopPlay(); render(); S.sfx('celebrate'); toast('沉浸连播已完成'); return; }
           const curPos = nextList.findIndex(x => x.id === playedId);
@@ -1248,6 +1277,10 @@
       if (!w) return;
       const prevId = w.id;
       const { state, goalReached, intervalLabel, canUndo } = callRateWord(w.id, r, { mode: 'theater' });
+      if (canUndo) {
+        ratingHistory.push({ deck: specialDeck, word: w, index: idx });
+        if (ratingHistory.length > 10) ratingHistory.shift();
+      }
       S.sfx(goalReached ? 'celebrate' : (r === 'easy' ? 'good' : state));
       syncSidebar();
       if (deckSnapshot && ['due', 'hard', 'leech'].includes(specialDeck)) {
@@ -1294,7 +1327,7 @@
       const ex = w && S.examplesOf ? S.examplesOf(w)[0] : null;
       const mState = w ? (S.masteryMap()[w.id] || '') : '';
       const srsRec = w && S.srsRecordOf ? S.srsRecordOf(w.id) : null;
-      const isEasyMastered = mState === 'good' && srsRec && srsRec.stage >= 7;
+      const isEasyMastered = mState === 'good' && srsRec?.lastRating === 'easy';
       const isFav = w ? S.favSet().has(w.id) : false;
       const deckNames = { due: '今日复习', hard: '生词本', leech: '顽固错词', fav: '我的收藏', note: '笔记词列', custom: '自编释义' };
       const scopeText = specialDeck ? (deckNames[specialDeck] || specialDeck) : selectedChs.size === 1 ? S.chapterName.get([...selectedChs][0]) : '已选 ' + selectedChs.size + ' 章';
@@ -1348,7 +1381,7 @@
           h('div', { class: 'th-ipa-row' },
             ipaNodes(w, 'th-ipa', 'th-uk-ipa'),
             h('button', { type: 'button', class: 'th-spk', 'data-sfx': 'none', 'aria-label': blurW ? '朗读当前词' : '朗读 ' + w.word, title: '试听当前词发音',
-              onclick: () => { if (playing) { stopPlay(); render(); } playWordCompat(w); } }, icon('speaker', 'sm'))),
+              onclick: () => { if (playing) { stopPlay(); render(); } speakTheaterOnce(w, true); } }, icon('speaker', 'sm'))),
           h('p', { class: 'th-meaning' }, S.plainMeaning(w)),
           col ? h('div', { class: 'th-colloc' },
             h('b', { lang: 'en' }, renderMaskedText(col.en, w, blurW ? 'soft' : 'none')),
@@ -1440,7 +1473,22 @@
       S.zhAudio()?.warm?.(list, idx, S.spokenMeaning);
     }
 
-    theaterRefreshFn = render;
+    // Undo restores the review queue too, including the position before a retry was moved.
+    theaterRefreshFn = () => {
+      const previous = ratingHistory.pop();
+      stopPlay();
+      if (['due', 'hard', 'leech'].includes(specialDeck)) {
+        if (previous?.deck === specialDeck && deckSnapshot) {
+          deckSnapshot = deckSnapshot.filter(x => x.id !== previous.word.id);
+          idx = Math.min(previous.index, deckSnapshot.length);
+          deckSnapshot.splice(idx, 0, previous.word);
+        } else {
+          deckSnapshot = buildFreshQueue();
+          idx = Math.max(0, deckSnapshot.findIndex(x => x.id === anchorWordId));
+        }
+      }
+      render();
+    };
 
     const onClickOutside = e => {
       if (drawerOpen && !e.target.closest('.th-drawer') && !e.target.closest('.th-scope-btn')) {
@@ -1454,6 +1502,8 @@
     const onKey = e => {
       if (isTypingBlocked(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       resetIdle();
+      if (e.repeat && /^[1-4sf ]$/i.test(e.key)) { e.preventDefault(); return; }
+      if (e.key === ' ' && e.target.closest('button')) return;
       if (e.key === 'Escape' && (drawerOpen || settingsOpen)) {
         e.preventDefault(); e.stopPropagation();
         drawerOpen = false; settingsOpen = false; render();
@@ -1473,10 +1523,17 @@
     theaterDlg.addEventListener('mousemove', onMove, { passive: true });
     theaterDlg.addEventListener('touchstart', onMove, { passive: true });
     theaterDlg.addEventListener('keydown', onKey);
+    const onPageHide = () => {
+      if (!theaterDlg.open) return;
+      stopPlay();
+      render();
+    };
+    window.addEventListener('pagehide', onPageHide);
     const onClose = () => {
       stopPlay();
       releaseWakeLock();
       clearMediaSessionHandlers();
+      window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisChange);
       theaterRefreshFn = null;
       theaterResetIdleFn = null;
@@ -1543,6 +1600,31 @@
 
   // ================= STUDY (4 IELTS MODES: CARD / CLOZE / TYPING / QUIZ + MICRO-SPRINT) =================
   const SPRINT_SS_KEY = 'cijian.sprint.v1';
+
+  // Ctrl+Z also works from the word list and statistics, where no card view is mounted.
+  // A different sprint started in the meantime must retain its own queue and cursor.
+  function restoreSavedSprintOnUndo(undone) {
+    const before = undone.sprintBefore;
+    const word = S.byId.get(undone.id);
+    if (!before || !word) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(SPRINT_SS_KEY));
+      const batch = saved?.snap?.batchNumber === before.batchNumber
+        ? saved.snap : saved?.snap?.savedBatches?.find(([n]) => n === before.batchNumber)?.[1];
+      if (!saved || saved.chapter !== word.chapter || saved.size !== before.batchSize ||
+          saved.size !== S.opts.sprintSize || batch?.batchStartedAt !== before.batchStartedAt) {
+        if (saved) undone.sprintBefore = null;
+        return;
+      }
+      sessionStorage.setItem(SPRINT_SS_KEY, JSON.stringify({
+        ...saved, wordId: undone.id, showSummary: false, snap: before
+      }));
+      const pos = S.ls.get(S.POS_KEY, null);
+      if (pos?.chapter === saved.chapter && pos.id === saved.wordId) {
+        S.ls.set(S.POS_KEY, { chapter: saved.chapter, id: undone.id });
+      }
+    } catch (_) { /* In private browsing the active view can still restore in memory. */ }
+  }
 
   routes.study = params => {
     const VALID_DECKS = ['due', 'hard', 'leech', 'fav', 'note', 'custom'];
@@ -1650,7 +1732,8 @@
     let auto = false, autoRun = 0, autoMutatedCurrent = false, listening = false, showPlaySettings = false;
     let typingRun = 0, rateAdvanceTimer = null, pendingRateGuard = null, dwellTimer = null, quizTimer = null, clozeTimer = null;
     let copyResizeObs = null;
-    cancelStudyTimers = () => {
+    cancelStudyTimers = (keepAuto = false) => {
+      if (auto && !keepAuto) stopAuto();
       clearTimeout(rateAdvanceTimer);
       clearTimeout(dwellTimer);
       clearTimeout(quizTimer);
@@ -1804,6 +1887,7 @@
       closeTopMore();
       if (narrowRailMQ.matches) {
         railDrawerOpen = !railDrawerOpen;
+        if (railDrawerOpen) cancelStudyTimers();
         S.sfx(railDrawerOpen ? 'toggleOn' : 'toggleOff');
       } else {
         S.opts.rail = !S.opts.rail;
@@ -1965,7 +2049,7 @@
       } else if (deck === 'fav') {
         crumbNo.textContent = '复习'; crumbTitle.textContent = '我的收藏'; crumbEn.textContent = `${n} 词`; activeChapterId = null;
       } else if (deck === 'note') {
-        crumbNo.textContent = '复习'; crumbTitle.textContent = '我的笔记'; crumbEn.textContent = `${n} 词`; activeChapterId = null;
+        crumbNo.textContent = '复习'; crumbTitle.textContent = '带笔记词'; crumbEn.textContent = `${n} 词`; activeChapterId = null;
       } else if (deck === 'custom') {
         crumbNo.textContent = '复习'; crumbTitle.textContent = '自编释义'; crumbEn.textContent = `${n} 词`; activeChapterId = null;
       } else {
@@ -2045,7 +2129,7 @@
             h('span', { class: 'rw', lang: 'en' }, w.word)),
           h('span', { class: 'rail-right' },
             h('button', { type: 'button', class: 'rail-spk', 'data-sfx': 'none', 'aria-label': maskRailEn ? '播放当前词发音' : '播放 ' + w.word, title: '听发音',
-              onclick: e => { e.stopPropagation(); playWordCompat(w, false); } }, icon('speaker', 'xs')),
+              onclick: e => { e.stopPropagation(); cancelStudyTimers(); playWordCompat(w, false); } }, icon('speaker', 'xs')),
             dotsEl));
         railRowById.set(w.id, { li, dotsEl, w });
         frag.append(li);
@@ -2072,7 +2156,13 @@
       try { history.replaceState(null, '', '#/study?' + q); } catch (_) {}
     }
 
-    function stopAuto() { auto = false; autoRun++; S.stopAudio(); setListening(false); syncAuto(); }
+    function stopAuto(stopPlayback = true) {
+      auto = false;
+      autoRun++;
+      if (stopPlayback) S.stopAudio();
+      setListening(S.isPlaying);
+      syncAuto();
+    }
     function selectChapter(id) {
       if (!deck && !customDrillPool && id === chapter) return;
       stopAuto(); cancelStudyTimers(); closeTopMore();
@@ -2120,7 +2210,6 @@
     onRatingUndone = undone => {
       cancelStudyTimers();
       const uw = (undone?.word && typeof undone.word === 'object') ? undone.word : S.byId.get(undone?.id);
-      if (auto) stopAuto();
       if (deck && sessionQueue) {
         sessionQueue = snapshotDeck(deck);
         if (uw) {
@@ -2129,20 +2218,23 @@
           else if (index >= sessionQueue.length) index = Math.max(0, sessionQueue.length - 1);
         }
         sessionCleared = Math.max(0, sessionCleared - 1);
-      } else if (uw && mode === 'card' && !customDrillPool && uw.chapter === chapter) {
+      } else if (uw && uw.chapter === chapter) {
         const before = undone.sprintBefore;
         if (before && before.batchSize === S.opts.sprintSize) {
-          const restored = E()?.session?.restore(before, list());
+          const restored = E()?.session?.restore(before, S.byChapter.get(chapter) || []);
           if (restored?.current()?.word?.id === uw.id) {
             sprintSession = restored;
             showSprintSummary = false;
-            syncIndexToWord(uw);
-            saveSprintSnapshot();
+            if (mode === 'card' && !customDrillPool) {
+              syncIndexToWord(uw);
+              saveSprintSnapshot();
+              persist();
+            }
           }
-        } else if (!sprintSession) {
+        } else if (!sprintSession && mode === 'card' && !customDrillPool) {
           syncIndexToWord(uw);
+          persist();
         }
-        persist();
       }
       syncTopActions(); syncLayout(); renderCrumb();
       if (mode === 'quiz') renderQuiz();
@@ -2177,25 +2269,31 @@
     // Active dwell threshold raised to 4.0s so accidental 1.5s page opens do not inflate daily streak (SRS-08 fixed!)
     function scheduleDwellActivity(w) {
       clearTimeout(dwellTimer);
-      if (!w || mode !== 'card' || document.hidden || showSprintSummary) return;
+      if (!w || auto || mode !== 'card' || document.hidden || showSprintSummary) return;
       dwellTimer = setTimeout(() => {
         if (document.hidden || drawerActive() || document.querySelector('dialog[open]') ||
           current()?.id !== w.id || mode !== 'card' || showSprintSummary) return;
-        const goalReached = S.bumpActivity(w.id);
-        syncSidebar();
-        const counter = stage.querySelector('.sprint-today');
-        if (counter) counter.textContent = '今日 ' + S.todayCount() + ' / ' + S.opts.dailyGoal;
-        if (goalReached) toast('今日学习目标已达成！');
+        recordCardActivity(w);
       }, 4000);
     }
 
+    function recordCardActivity(w) {
+      const goalReached = S.bumpActivity(w.id);
+      syncSidebar();
+      const counter = stage.querySelector('.sprint-today');
+      if (counter) counter.textContent = '今日 ' + S.todayCount() + ' / ' + S.opts.dailyGoal;
+      if (goalReached) toast('今日学习目标已达成！');
+    }
+
+    const onStudyPageHide = () => { cancelStudyTimers(); S.stopAudio(); };
+    window.addEventListener('pagehide', onStudyPageHide);
     const onReadingVisibility = () => scheduleDwellActivity(current());
     document.addEventListener('visibilitychange', onReadingVisibility);
     document.addEventListener('close', onReadingVisibility, true);
     const drawerObserver = new MutationObserver(records => {
       const open = shellEl.classList.contains('mobile-side-open');
       if (records.some(r => r.oldValue.split(/\s+/).includes('mobile-side-open') !== open)) {
-        if (open) clearTimeout(dwellTimer);
+        if (open) cancelStudyTimers();
         else onReadingVisibility();
       }
     });
@@ -2233,7 +2331,7 @@
       const delta = i - index;
       if (!keepAuto && Math.abs(delta) === 1 && stepSprint(delta)) return;
       if (finalizePendingTypingRemove()) {
-        cancelStudyTimers();
+        cancelStudyTimers(keepAuto);
         if (!keepAuto) { stopAuto(); S.sfx('flip'); }
         resetTypingWord();
         if (i < index && i >= 0) index = i;
@@ -2243,7 +2341,7 @@
       }
       const items = list();
       if (i < 0 || i >= items.length || i === index) return;
-      cancelStudyTimers();
+      cancelStudyTimers(keepAuto);
       if (!keepAuto) { stopAuto(); S.sfx('flip'); }
       const dir = i > index ? 'next' : 'prev';
       index = i; resetTypingWord();
@@ -2261,7 +2359,10 @@
     function clearCurrentRating() {
       const w = current();
       if (!w || typingAdvancing) return;
-      if (!S.clearWordRating(w.id)) return;
+      const before = mode === 'card' && !deck && !customDrillPool ? sprintSession?.serialize() : null;
+      if (!S.clearWordRating(w.id, before)) return;
+      cancelStudyTimers();
+      if (before && sprintSession.forgetResult(w.id)) saveSprintSnapshot();
       S.sfx('tap');
       if (deck === 'due' || deck === 'hard' || deck === 'leech') {
         sessionQueue = snapshotDeck(deck);
@@ -2392,22 +2493,21 @@
     function syncAuto() {
       if (!autoBtn) return;
       autoBtn.setAttribute('aria-pressed', String(auto));
-      autoBtn.title = auto ? '停止连播' : '连播当前列表';
+      autoBtn.title = auto ? '停止连播' : sprintSession && !customDrillPool ? '连播至本组末尾' : '连播当前列表';
     }
     async function listen() {
       if (auto) { stopAuto(); return; }
       if (listening || S.isPlaying) { S.stopAudio(); setListening(false); return; }
       const w = current();
       if (!w) return;
+      if (mode === 'card') cancelStudyTimers();
       setListening(true);
       try {
         const ok = await playWordCompat(w);
         if (!auto) setListening(S.isPlaying);
         if (ok) {
-          const goalReached = S.bumpActivity(w.id);
-          syncSidebar();
-          if (goalReached) toast('今日学习目标已达成！');
-        } else if (!auto && !S.isPlaying && S.lastAudioError) {
+          recordCardActivity(w);
+        } else if (!auto && !S.isPlaying && S.lastAudioError && S.lastAudioError !== 'PAUSED') {
           toast(S.lastAudioError === 'NotAllowedError' ? '音频被浏览器策略拦截，请用 Chrome / Edge 打开或点击重试' : '录音暂时无法播放');
         }
       } catch (_) {
@@ -2416,6 +2516,7 @@
     }
     async function runAuto() {
       if (!current()) return;
+      cancelStudyTimers();
       const run = ++autoRun;
       auto = true; syncAuto(); setListening(true);
       try {
@@ -2428,19 +2529,19 @@
           for (let r = 0; r < reps; r++) {
             ok = await playWordCompat(w);
             if (!auto || run !== autoRun) return;
-            if (!ok && S.lastAudioError === 'NotAllowedError') {
-              stopAuto();
-              toast('音频被浏览器策略拦截，请点击页面或重试播放');
+            if (!ok) {
+              // The old clip may have yielded to a different player. Do not stop its replacement.
+              stopAuto(false);
+              if (S.lastAudioError === 'NotAllowedError') toast('浏览器已拦截发音，请点击播放重试');
+              else if (S.lastAudioError && S.lastAudioError !== 'PAUSED') toast('录音暂时无法播放，连播已暂停');
               return;
             }
             if (r < reps - 1) await sleep(350);
             if (!auto || run !== autoRun) return;
           }
           S.markSeenWord(w);
-          const goalReached = S.bumpActivity(w.id);
-          syncSidebar();
-          if (goalReached) toast('今日学习目标已达成！');
-          await sleep(ok ? Math.max(0.1, S.opts.gap ?? 0.6) * 1000 : 1200);
+          recordCardActivity(w);
+          await sleep(Math.max(0.1, S.opts.gap ?? 0.6) * 1000);
           if (!auto || run !== autoRun) return;
           // RACE-01 Fix: if user rated & spliced queue during playback/gap, current() already points to the next word!
           if (autoMutatedCurrent) {
@@ -2449,9 +2550,9 @@
             continue;
           }
           if (mode === 'card' && !deck && !customDrillPool && sprintSession && !showSprintSummary) {
-            const curInfo = sprintSession.current();
-            if (!curInfo || curInfo.index >= curInfo.total - 1) { stopAuto(); toast('本组连播结束'); return; }
-            const nextInfo = sprintSession.step(1);
+            const next = sprintSession.neighbor(1, list());
+            if (!next || next.crossesBatch) { stopAuto(); toast('本组连播结束'); return; }
+            const nextInfo = sprintSession.jumpTo(next.queueIndex);
             if (nextInfo?.word) syncIndexToWord(nextInfo.word);
             saveSprintSnapshot();
             renderStage('next'); renderRail(); persist();
@@ -3591,7 +3692,7 @@
       const noteEl = note
         ? h('div', { class: 'note-card' },
             h('div', { class: 'note-card-head' },
-              h('p', { class: 'label' }, '我的笔记'),
+              h('p', { class: 'label' }, S.isBundledNote(w) ? '内置笔记' : '我的笔记'),
               h('button', { type: 'button', class: 'edit-inline', 'aria-label': '编辑笔记', title: '编辑笔记（N）',
                 onclick: e => { e.stopPropagation(); openNote(); } }, icon('edit'))),
             h('p', { class: 'note-text' }, renderMaskedText(note, w, maskMode)))
@@ -3602,7 +3703,8 @@
             h('span', { class: 'note-text' }, '写下联想或例句'));
 
       const def = S.definitionEn(w);
-      const stateLabel = mState === 'again' ? '不认识' : mState === 'vague' ? '模糊' : mState === 'good' ? '已掌握' : '';
+      const isEasyMastered = mState === 'good' && srsRec?.lastRating === 'easy';
+      const stateLabel = isEasyMastered ? '熟词' : mState === 'again' ? '不认识' : mState === 'vague' ? '模糊' : mState === 'good' ? '已掌握' : '';
       const statePlate = stateLabel ? h('span', { class: 'plate st-' + mState + ' plate-with-clear' },
         stateLabel,
         h('button', { type: 'button', class: 'plate-clear', 'aria-label': '清除熟悉度标记', title: '清除熟悉度标记', onclick: e => { e.stopPropagation(); clearCurrentRating(); } }, icon('close', 'xs'))) : null;
@@ -3689,7 +3791,6 @@
       cardPlaySettingsHost = h('div', { class: 'play-settings-host', hidden: !showPlaySettings }, showPlaySettings ? playSettingsPanel() : null);
       setListening(auto || S.isPlaying); syncAuto();
 
-      const isEasyMastered = mState === 'good' && srsRec && srsRec.stage >= 7;
       const srsGroup = h('div', { class: 'srs-group', role: 'group', 'aria-label': '标记熟悉度' },
         [['again', '不认识', '1'], ['vague', '模糊', '2'], ['good', '已掌握', '3'], ['easy', '熟词', '4']].map(([r, label, k]) => {
           const pressed = r === 'easy' ? isEasyMastered : (mState === r && !(r === 'good' && isEasyMastered));
@@ -4030,6 +4131,7 @@
       document.removeEventListener('click', onDocClickTopMore);
       narrowRailMQ.removeEventListener('change', onRailMQChange);
       wideCardMQ.removeEventListener('change', onAudioLayout);
+      window.removeEventListener('pagehide', onStudyPageHide);
       document.removeEventListener('visibilitychange', onReadingVisibility);
       document.removeEventListener('close', onReadingVisibility, true);
       drawerObserver.disconnect();
@@ -4251,7 +4353,7 @@
             h('th', null, '#'),
             S.opts.thumbs ? h('th', null, '配图') : null,
             h('th', null, h('span', { class: 'sr-only' }, '发音')),
-            h('th', null, '单词'), h('th', null, '中文释义'), h('th', null, '个人笔记'),
+            h('th', null, '单词'), h('th', null, '中文释义'), h('th', null, '笔记'),
             h('th', null, h('span', { class: 'sr-only' }, '收藏')), h('th', null, h('span', { class: 'sr-only' }, '详情')))),
           tbody)));
 
@@ -4378,7 +4480,7 @@
     const examples = S.examplesOf ? S.examplesOf(w) : (w.exampleEn ? [{ en: w.exampleEn, zh: w.exampleZh || '' }] : []);
     const mState = S.masteryMap()[w.id] || '';
     const srsRec = S.srsRecordOf ? S.srsRecordOf(w.id) : null;
-    const isEasyMastered = mState === 'good' && srsRec && srsRec.stage >= 7;
+    const isEasyMastered = mState === 'good' && srsRec?.lastRating === 'easy';
     const maskMode = ctx.maskWord ? 'soft' : 'none';
     const curNote = S.noteOf(w);
 
@@ -4393,7 +4495,7 @@
       noteSection = [
         h('div', { class: 'note-card' },
           h('div', { class: 'note-card-head' },
-            h('p', { class: 'label' }, '我的笔记'),
+            h('p', { class: 'label' }, S.isBundledNote(w) ? '内置笔记' : '我的笔记'),
             h('button', {
               type: 'button', class: 'btn quiet', style: 'height:26px;padding:0 .55rem;font-size:.75rem',
               onclick: e => {
@@ -4412,7 +4514,7 @@
       const noteBox = h('textarea', { class: 'note-box', 'aria-label': '我的笔记', maxlength: '5000', placeholder: `写下联想、搭配或易错点…（${MOD}+Enter 立刻保存，停顿自动保存）` });
       noteBox.value = curNote;
       const charCountEl = h('span', { class: 'note-char-count' }, `${noteBox.value.length} / 5000`);
-      const saveStateEl = h('span', { class: 'note-save-state' }, noteBox.value.trim() ? '已保存' : '');
+      const saveStateEl = h('span', { class: 'note-save-state' }, S.isBundledNote(w) ? '内置笔记' : noteBox.value.trim() ? '已保存' : '');
       noteBox.addEventListener('input', () => {
         noteDirty = true;
         charCountEl.textContent = `${noteBox.value.length} / 5000`;
@@ -4424,14 +4526,12 @@
         if (isTypingBlocked(e)) return;
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
-          if (await saveNoteIfDirty(false)) { S.sfx('star'); saveStateEl.textContent = noteBox.value.trim() ? '已保存' : ''; }
+          if (await saveNoteIfDirty(false)) S.sfx('star');
         }
       });
-      noteBox.addEventListener('blur', async () => {
-        if (await saveNoteIfDirty(true)) saveStateEl.textContent = noteBox.value.trim() ? '已保存' : '';
-      });
+      noteBox.addEventListener('blur', () => saveNoteIfDirty(true));
       noteSection = [
-        h('p', { class: 'label', style: 'margin-top:1.05rem' }, '我的笔记'),
+        h('p', { class: 'label', style: 'margin-top:1.05rem' }, '笔记'),
         noteBox,
         h('div', { class: 'note-row' },
           h('span', { class: 'note-meta' }, charCountEl, saveStateEl),

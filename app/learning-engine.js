@@ -1026,6 +1026,7 @@
     let exhaustedSet = new Set(); // wordIds that hit maxRetries without clean recall
     let retryCountMap = new Map();// wordId -> retries scheduled
     let lastOutcomeMap = new Map();// wordId -> latest outcome (prevents back-nav double-count)
+    let priorOutcomes = new Map(); // Counted attempts before a retry, excluding replaced ratings
     let missedMap = new Map();    // wordId -> { word, outcomes: [], wrongInputs: [], confusedWith: [] }
     let outcomeCounts = { good: 0, easy: 0, vague: 0, again: 0 };
 
@@ -1047,6 +1048,7 @@
       exhaustedSet = new Set();
       retryCountMap = new Map();
       lastOutcomeMap = new Map();
+      priorOutcomes = new Map();
       missedMap = new Map();
       outcomeCounts = { good: 0, easy: 0, vague: 0, again: 0 };
       return true;
@@ -1066,6 +1068,7 @@
       exhaustedSet = st.exhaustedSet;
       retryCountMap = st.retryCountMap;
       lastOutcomeMap = st.lastOutcomeMap;
+      priorOutcomes = st.priorOutcomes;
       missedMap = st.missedMap;
       outcomeCounts = st.outcomeCounts;
       // A v1 snapshot may have reached the tail after skipping unrated cards.
@@ -1247,6 +1250,8 @@
         if (isBackNavRerate) {
           const prevOut = lastOutcomeMap.get(wordId);
           if (outcomeCounts[prevOut] > 0) outcomeCounts[prevOut]--;
+        } else if (lastOutcomeMap.has(wordId)) {
+          priorOutcomes.set(wordId, [...(priorOutcomes.get(wordId) || []), lastOutcomeMap.get(wordId)]);
         }
         outcomeCounts[outcome] = (outcomeCounts[outcome] || 0) + 1;
         lastOutcomeMap.set(wordId, outcome);
@@ -1327,6 +1332,34 @@
         if (cursor > highWaterCursor) highWaterCursor = cursor;
       }
       return current();
+    }
+
+    function forgetResult(wordId) {
+      // Ignore stale events after the user has moved to a different word.
+      if (!wordId || queue[cursor]?.word.id !== wordId || !firstTryMap.has(wordId)) return false;
+      const original = queue.find(item => !item.isRetry && item.word.id === wordId);
+      if (!original) return false;
+
+      for (const outcome of [...(priorOutcomes.get(wordId) || []), lastOutcomeMap.get(wordId)]) {
+        if (outcomeCounts[outcome] > 0) outcomeCounts[outcome]--;
+      }
+      if (lastRatedId === wordId) lastRatedId = null;
+      for (const records of [clearedSet, exhaustedSet, retryCountMap, firstTryMap, lastOutcomeMap, priorOutcomes, missedMap]) {
+        records.delete(wordId);
+      }
+
+      // Remove this word's copies and the spacer paired with each tail retry.
+      // Preserve all other originals and retries, including the next due card.
+      const oldHighWater = highWaterCursor;
+      queue = queue.filter((item, i) => {
+        const next = queue[i + 1];
+        const remove = (item.isRetry && item.word.id === wordId)
+          || (item.isSpacingBuffer && next?.isRetry && next.word.id === wordId);
+        if (remove && i < oldHighWater) highWaterCursor--;
+        return !remove;
+      });
+      cursor = queue.indexOf(original);
+      return true;
     }
 
     function getProgress() {
@@ -1450,6 +1483,7 @@
         exhausted: [...exhaustedSet],
         retryCounts: [...retryCountMap.entries()],
         lastOutcome: [...lastOutcomeMap.entries()],
+        priorOutcomes: [...priorOutcomes].map(([id, outcomes]) => [id, [...outcomes]]),
         missed: [...missedMap.values()].map(m => ({
           id: m.word.id,
           outcomes: [...m.outcomes],
@@ -1473,6 +1507,7 @@
       jumpTo,
       jumpToWord,
       recordResult,
+      forgetResult,
       isBatchComplete,
       getProgress,
       getSummary,
@@ -1540,6 +1575,34 @@
       }
     }
 
+    const lastOutcomeMap = new Map(Array.isArray(snap.lastOutcome) ? snap.lastOutcome.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []);
+    const outcomeCounts = Object.assign({ good: 0, easy: 0, vague: 0, again: 0 }, snap.outcomeCounts && typeof snap.outcomeCounts === 'object' ? snap.outcomeCounts : {});
+    const priorOutcomes = new Map();
+    if (Array.isArray(snap.priorOutcomes)) {
+      for (const pair of snap.priorOutcomes) {
+        if (Array.isArray(pair) && lastOutcomeMap.has(pair[0]) && Array.isArray(pair[1])) {
+          priorOutcomes.set(pair[0], pair[1].filter(x => typeof x === 'string'));
+        }
+      }
+    } else {
+      // Older v1 snapshots combined retries and replaced ratings in missed[].
+      // Recover prior attempts only when the totals corroborate the attribution.
+      const extra = { ...outcomeCounts };
+      for (const outcome of lastOutcomeMap.values()) extra[outcome]--;
+      const candidates = new Map();
+      for (const [id, miss] of missedMap) {
+        const history = [...miss.outcomes];
+        if (history.at(-1) === lastOutcomeMap.get(id)) history.pop();
+        for (const outcome of history) {
+          if (!candidates.has(outcome)) candidates.set(outcome, []);
+          candidates.get(outcome).push(id);
+        }
+      }
+      for (const [outcome, ids] of candidates) {
+        if (ids.length !== extra[outcome]) continue;
+        for (const id of ids) priorOutcomes.set(id, [...(priorOutcomes.get(id) || []), outcome]);
+      }
+    }
     return {
       lastRatedId: snap.lastRatedId || null,
       poolCursor: clamp(Math.floor(snap.poolCursor || batchUniqueWords.length), 0, fullPool.length),
@@ -1553,9 +1616,10 @@
       clearedSet: new Set(Array.isArray(snap.cleared) ? snap.cleared.filter(x => typeof x === 'string') : []),
       exhaustedSet: new Set(Array.isArray(snap.exhausted) ? snap.exhausted.filter(x => typeof x === 'string') : []),
       retryCountMap: new Map(Array.isArray(snap.retryCounts) ? snap.retryCounts.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
-      lastOutcomeMap: new Map(Array.isArray(snap.lastOutcome) ? snap.lastOutcome.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
+      lastOutcomeMap,
+      priorOutcomes,
       missedMap,
-      outcomeCounts: Object.assign({ good: 0, easy: 0, vague: 0, again: 0 }, snap.outcomeCounts && typeof snap.outcomeCounts === 'object' ? snap.outcomeCounts : {})
+      outcomeCounts
     };
   }
 

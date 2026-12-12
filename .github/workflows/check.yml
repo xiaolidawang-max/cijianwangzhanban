@@ -27,13 +27,18 @@ jobs:
           node-version: 24
       - name: Backup merges and service worker
         run: node --test scripts/test-backup-merge.js scripts/test-sw.js
-      - name: Browser study flow, chapter boundaries and cross-tab notes
+      - name: Browser study flow, search, statistics, playback and cross-tab checks
         if: "!cancelled()"
         env:
           CIJIAN_BROWSER: chrome
         run: |
           npm install --prefix "$RUNNER_TEMP/checks" --no-save --ignore-scripts --no-fund --no-audit playwright@1.62.1
-          NODE_PATH="$RUNNER_TEMP/checks/node_modules" node scripts/test-study-flow.cjs
+          export NODE_PATH="$RUNNER_TEMP/checks/node_modules"
+          node scripts/test-study-flow.cjs
+          node scripts/test-interruptions.cjs
+          node scripts/test-theater.cjs
+          node scripts/test-spotlight.cjs
+          node scripts/test-stats.cjs
       - name: Corpus, images, audio and offline bundles
         if: "!cancelled()"
         run: |

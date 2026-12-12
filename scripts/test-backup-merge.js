@@ -159,3 +159,24 @@ test('successful smaller writes do not hide an unsaved review schedule', async (
   store.rateWord(store.words[1].id, 'good');
   assert.equal(store.storageStatus().quotaExceeded, false);
 });
+
+test('a second tab can grade between the mastery and schedule storage events', async () => {
+  const a = await device(), b = await device();
+  const [first, second] = a.store.words;
+  const write = a.storage.setItem;
+  let arrived = false;
+  a.storage.setItem = (key, value) => {
+    write(key, value);
+    if (!arrived) b.storage.setItem(key, value);
+    if (key === 'cijian.app.mastery.v1') arrived = true;
+  };
+  a.store.rateWord(first.id, 'good');
+  b.store.rateWord(second.id, 'vague');
+  assert.equal(b.store.masteryMap()[first.id], 'good');
+  assert.equal(b.store.srsMap()[first.id].dueAt, a.store.srsMap()[first.id].dueAt);
+  assert.equal(b.store.todayCount(), 2);
+  assert.equal(b.store.undoLastRating().id, second.id);
+  assert.equal(b.store.todayCount(), 1);
+  assert.equal(b.storage.getItem('cijian.app.pending-grade.v1'), null);
+  assert.equal(a.storage.getItem('cijian.app.pending-grade.v1'), null);
+});

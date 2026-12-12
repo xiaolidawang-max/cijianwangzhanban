@@ -13,7 +13,9 @@
 
 点击**专注阅读**暂时收起导航和词列。退出后，词列和目录会恢复进入前的状态。桌面端的试听和连播按钮在配图下方，手机端在词卡底部。
 
-卡片编号是词在本章的位置，顶部的分组进度只统计完成的词。从章节中间开始时，前面的词可以另成一组。点击上一个或下一个词、按方向键、左右滑动都能跨组，手动翻页不会自动评分。连播在当前组结束时停止。
+卡片编号是词在本章的位置，顶部的分组进度只统计完成的词。从章节中间开始时，前面的词可以另成一组。点击上一个或下一个词、按方向键、左右滑动都能跨组，手动翻页不会自动评分。连播在当前组结束时停止。系统暂停朗读或切入沉浸剧场时，词卡会停止连播，中断的发音不会计入学习量。
+
+撤销评分会同时恢复复习安排和分组进度。若其他标签页已改过同一个词的评分，撤销时会提示并保留新记录。清除词卡上的评分会取消这个词在本组的通关或重练状态，已阅读的记录保留。
 
 在词列中点选单词或点击卡片编号跳转，已评过的词会保留进度。跳过的词会在本组结束前补回。词表支持英美拼写查询，回车可打开首个匹配词。
 
@@ -54,7 +56,14 @@ node scripts/test-sw.js
 
 向主分支推送代码或打开、更新拉取请求时，GitHub Actions 会运行 [Cijian checks](https://github.com/xiaolidawang-max/cijianwangzhanban/actions/workflows/check.yml)。检查独立于 GitHub Pages 部署，不会改动学习记录。
 
-安装 Playwright 及其 Chromium 浏览器后，可运行 `node scripts/test-study-flow.cjs` 检查分组进度、跨组翻页、撤销、刷新、键盘导航、跨标签页笔记和不同屏宽的布局。设置环境变量 `CIJIAN_BROWSER=msedge` 可使用已安装的 Edge。
+安装 Playwright 及其 Chromium 浏览器后，可运行 `node scripts/test-study-flow.cjs` 检查分组进度、跨组翻页、撤销、刷新、键盘导航、跨标签页笔记和不同屏宽的布局。另外可运行以下测试。设置环境变量 `CIJIAN_BROWSER=msedge` 可使用已安装的 Edge。
+
+```sh
+node scripts/test-interruptions.cjs
+node scripts/test-theater.cjs
+node scripts/test-spotlight.cjs
+node scripts/test-stats.cjs
+```
 
 词库规则在 `scripts/enrich-lexicon.py`，词条覆盖数据在 `app/personal-edits.js`。运行 `python scripts/build-offline.py` 同步词库、发音清单、内嵌字体、音效和独立词表数据。添加 `--zip` 可在 `dist/` 生成完整离线包。更新前端资源时，需同步两个页面、动态加载地址及 `sw.js` 中的版本号。
 

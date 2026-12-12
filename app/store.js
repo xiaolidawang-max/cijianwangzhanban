@@ -6,6 +6,7 @@
   const SEEN_KEY = 'cijian.app.seen.v2';
   const MASTERY_KEY = 'cijian.app.mastery.v1';
   const SRS_KEY = 'cijian.app.srs.v1';
+  const PENDING_GRADE = 'cijian.app.pending-grade.v1';
   const ACT_KEY = 'cijian.app.activity.v1';
   const ACT_WORDS_KEY = 'cijian.app.actwords.v1';
   const OPT_KEY = 'cijian.app.opts.v1';
@@ -61,6 +62,8 @@
   const storageErrorListeners = new Set();
   const syncListeners = new Set();
   const memCache = new Map();
+  const sharedMaps = new Set([MASTERY_KEY, SRS_KEY, ACT_WORDS_KEY, ACT_KEY, SEEN_KEY, FAV_KEY]);
+  const cachedJson = new Map();
   const EMPTY_SENTINEL = Symbol('cijian-ls-empty');
   const quarantinedSet = new Set();
   const quotaFailures = new Set();
@@ -125,6 +128,7 @@
         emitStorageError({ type: 'blocked', key, error: err });
         return fallback;
       }
+      if (sharedMaps.has(key)) cachedJson.set(key, raw);
       if (raw == null) {
         memCache.set(key, EMPTY_SENTINEL);
         return fallback;
@@ -147,7 +151,9 @@
     set(key, value) {
       memCache.set(key, value);
       try {
-        localStorage.setItem(key, JSON.stringify(value));
+        const raw = JSON.stringify(value);
+        localStorage.setItem(key, raw);
+        if (sharedMaps.has(key)) cachedJson.set(key, raw);
         quotaFailures.delete(key);
         storageState.quotaExceeded = quotaFailures.size > 0;
         return true;
@@ -163,10 +169,25 @@
       }
     },
     invalidate(key) {
-      if (key) memCache.delete(key);
-      else memCache.clear();
+      if (key) { memCache.delete(key); cachedJson.delete(key); }
+      else { memCache.clear(); cachedJson.clear(); }
     }
   };
+
+  // The browser can still be dispatching one storage event per key after
+  // another tab grades a card. Compare raw maps before read-modify-write;
+  // avoid re-parsing the full history on every click or sidebar refresh.
+  function refreshBeforeWrite(...keys) {
+    if (!storageState.persistent) return;
+    for (const key of keys) {
+      if (!cachedJson.has(key) || quotaFailures.has(key)) continue;
+      try {
+        if (localStorage.getItem(key) === cachedJson.get(key)) continue;
+        ls.invalidate(key);
+        if (key === SEEN_KEY) seenCache = null;
+      } catch (_) { return; }
+    }
+  }
 
   const pad2 = n => String(n).padStart(2, '0');
   // Unified 04:00 AM local wall-clock study day (DST-safe, synchronized with CijianEngine.srs.studyDayKey)
@@ -265,7 +286,7 @@
 
   async function loadOfflineBundle() {
     if (!window.CIJIAN_OFFLINE_DATA) {
-      await loadScriptOnce('./offline-data.js?v=39', 'data-cijian-offline-data');
+      await loadScriptOnce('./offline-data.js?v=40', 'data-cijian-offline-data');
     }
     const unpacked = unpackBundle(window.CIJIAN_OFFLINE_DATA);
     if (!unpacked) throw new Error('离线词库数据包格式异常');
@@ -285,7 +306,7 @@
       }
     } else {
       try {
-        const lexRes = await fetch('./lexicon-data.json?v=39');
+        const lexRes = await fetch('./lexicon-data.json?v=40');
         if (lexRes && lexRes.ok) {
           const unpacked = unpackBundle(await lexRes.json());
           if (unpacked) {
@@ -307,9 +328,9 @@
         let courseRes, phrasesRes, verRes;
         try {
           [courseRes, phrasesRes, verRes] = await Promise.all([
-            fetch('../v30/course.json?v=39'),
-            fetch('./phrases.json?v=39').catch(() => null),
-            fetch('./image-versions.json?v=39').catch(() => null)
+            fetch('../v30/course.json?v=40'),
+            fetch('./phrases.json?v=40').catch(() => null),
+            fetch('./image-versions.json?v=40').catch(() => null)
           ]);
         } catch (_) {}
         if (courseRes && courseRes.ok) {
@@ -578,7 +599,7 @@
     return cached;
   }
 
-  function noteOf(w) {
+  function personalNoteOf(w) {
     try {
       const unified = notesStore()?.get(w.id);
       if (typeof unified === 'string' && unified.trim()) return unified;
@@ -587,8 +608,15 @@
       const legacy = localStorage.getItem(LEGACY_NOTE(w.id));
       if (legacy !== null) return legacy;
     } catch (_) {}
-    if (clearedNotesSet().has(w.id)) return '';
-    return personalEdits()[w.id]?.note || '';
+    return null;
+  }
+
+  function isBundledNote(w) {
+    return Boolean(personalEdits()[w.id]?.note) && personalNoteOf(w) === null && !clearedNotesSet().has(w.id);
+  }
+
+  function noteOf(w) {
+    return personalNoteOf(w) ?? (clearedNotesSet().has(w.id) ? '' : personalEdits()[w.id]?.note || '');
   }
 
   async function saveNote(w, text) {
@@ -694,6 +722,7 @@
       emitSync({ key: null });
       return;
     }
+    if (e.key === PENDING_GRADE) return;
     ls.invalidate(e.key);
     if (e.key === OPT_KEY) {
       Object.assign(opts, sanitizeOpts(ls.get(OPT_KEY, {}), byChapter.size ? byChapter : null));
@@ -712,6 +741,7 @@
     return new Set(Array.isArray(raw) ? raw.filter(x => typeof x === 'string') : []);
   }
   function toggleFav(id) {
+    refreshBeforeWrite(FAV_KEY);
     const set = favSet(); const on = !set.has(id);
     if (on) set.add(id); else set.delete(id);
     ls.set(FAV_KEY, [...set]);
@@ -755,6 +785,7 @@
     return obj;
   };
   function markSeenWord(wOrId) {
+    refreshBeforeWrite(SEEN_KEY);
     const w = typeof wOrId === 'string' ? byId.get(wOrId) : wOrId;
     if (!w || !w.chapter || !byChapter.has(w.chapter)) return;
     if (!seenCache) initSeenCache();
@@ -779,7 +810,13 @@
   const MAX_UNDO_STEPS = 10;
   const ratingUndoStack = [];
 
+  function ratingFingerprint(m, s, id) {
+    return JSON.stringify([m[id] || '', s[id] || null]);
+  }
+
   function pushRatingUndo(entry) {
+    // Only roll back our own write. A later grade from another tab takes priority.
+    entry.expected = ratingFingerprint(masteryMap(), srsMap(), entry.id);
     ratingUndoStack.push(entry);
     if (ratingUndoStack.length > MAX_UNDO_STEPS) ratingUndoStack.shift();
   }
@@ -839,53 +876,98 @@
     return SRS_LABELS[next] + (SRS_LABELS[next].endsWith('天') || SRS_LABELS[next].endsWith('钟') ? '后' : '');
   }
 
-  function clearWordRating(id) {
+  // Other renderers can observe a grade one localStorage key at a time. Keep
+  // its single-row change available until the last write has been published.
+  function writeGrade(id, m, s, now = null, undoDay = null) {
+    const day = undoDay || (now === null ? null : studyDayKey(now));
+    const had = day && ls.get(ACT_WORDS_KEY, {})?.[day]?.includes(id);
+    const delta = day ? (undoDay ? (had ? -1 : 0) : (had ? 0 : 1)) : 0;
+    const count = delta ? Math.max(0, (ls.get(ACT_KEY, {})?.[day] || 0) + delta) : 0;
+    const patch = { id, state: m[id], record: s[id], day, delta, count, at: Date.now() };
+    let raw;
+    try {
+      raw = JSON.stringify(patch);
+      localStorage.setItem(PENDING_GRADE, raw);
+    } catch (_) { raw = null; } // The normal storage adapter handles blocked or full storage.
+    try {
+      ls.set(MASTERY_KEY, m);
+      ls.set(SRS_KEY, s);
+      if (now !== null) {
+        markSeenWord(id);
+        return bumpActivity(id, now);
+      }
+      if (delta) applyActivityChange(patch);
+    } finally {
+      try {
+        if (raw && localStorage.getItem(PENDING_GRADE) === raw) localStorage.removeItem(PENDING_GRADE);
+      } catch (_) {}
+    }
+  }
+
+  function applyActivityChange({ id, day, delta, count }) {
+    const days = ls.get(ACT_WORDS_KEY, {}) || {};
+    const ids = new Set(Array.isArray(days[day]) ? days[day] : []);
+    if (delta > 0) ids.add(id);
+    else ids.delete(id);
+    ls.set(ACT_WORDS_KEY, { ...days, [day]: [...ids] });
+    ls.set(ACT_KEY, { ...ls.get(ACT_KEY, {}), [day]: count });
+  }
+
+  function refreshGrades() {
+    refreshBeforeWrite(MASTERY_KEY, SRS_KEY, ACT_WORDS_KEY, ACT_KEY);
+    let patch;
+    try { patch = JSON.parse(localStorage.getItem(PENDING_GRADE)); } catch (_) { return; }
+    if (!patch || !byId.has(patch.id) || !Number.isFinite(patch.at) || Math.abs(Date.now() - patch.at) > 3000) return;
+    const { id, state, record, day, delta, count } = patch;
+    if (![undefined, 'good', 'vague', 'again'].includes(state) ||
+        (record !== undefined && (!record || typeof record !== 'object' || Array.isArray(record))) ||
+        ![-1, 0, 1].includes(delta)) return;
+    const m = { ...masteryMap() }, s = { ...srsMap() };
+    if (state) m[id] = state;
+    else delete m[id];
+    if (record) s[id] = record;
+    else delete s[id];
+    ls.set(MASTERY_KEY, m);
+    ls.set(SRS_KEY, s);
+    if (delta && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isSafeInteger(count) && count >= 0) {
+      applyActivityChange(patch);
+    }
+  }
+
+  function clearWordRating(id, sprintBefore = null) {
+    refreshGrades();
     const m = { ...masteryMap() }, s = { ...srsMap() };
     if (!m[id] && !s[id]) return false;
-    pushRatingUndo({
-      id,
+    const previous = {
+      id, sprintBefore,
       word: byId.get(id)?.word || '',
       prevMastery: m[id] || '',
       prevSrs: s[id] ? JSON.parse(JSON.stringify(s[id])) : null,
       addedActivityDay: null
-    });
+    };
     delete m[id];
     delete s[id];
-    ls.set(MASTERY_KEY, m);
-    ls.set(SRS_KEY, s);
+    writeGrade(id, m, s);
+    pushRatingUndo(previous);
     return true;
   }
 
   function undoLastRating() {
     if (!ratingUndoStack.length) return null;
     const snap = ratingUndoStack.pop();
+    refreshGrades();
     const m = { ...masteryMap() }, s = { ...srsMap() };
+    if (ratingFingerprint(m, s, snap.id) !== snap.expected) return null;
     if (snap.prevMastery) m[snap.id] = snap.prevMastery;
     else delete m[snap.id];
     if (snap.prevSrs) s[snap.id] = snap.prevSrs;
     else delete s[snap.id];
-    ls.set(MASTERY_KEY, m);
-    ls.set(SRS_KEY, s);
-    if (snap.addedActivityDay) {
-      const k = snap.addedActivityDay;
-      const seenMap = { ...(ls.get(ACT_WORDS_KEY, {}) || {}) };
-      if (Array.isArray(seenMap[k])) {
-        const filtered = seenMap[k].filter(wid => wid !== snap.id);
-        if (filtered.length !== seenMap[k].length) {
-          seenMap[k] = filtered;
-          ls.set(ACT_WORDS_KEY, seenMap);
-          const a = { ...(ls.get(ACT_KEY, {}) || {}) };
-          if ((a[k] || 0) > 0) {
-            a[k] = Math.max(0, a[k] - 1);
-            ls.set(ACT_KEY, a);
-          }
-        }
-      }
-    }
+    writeGrade(snap.id, m, s, null, snap.addedActivityDay);
     return { id: snap.id, word: snap.word, restoredMastery: snap.prevMastery, sprintBefore: snap.sprintBefore };
   }
 
   function rateWord(id, rating, toggleOffOrOpts = false, metaArg = {}) {
+    refreshGrades();
     let toggleOff = false;
     let meta = {};
     if (toggleOffOrOpts && typeof toggleOffOrOpts === 'object') {
@@ -902,11 +984,7 @@
     const mappedState = rating === 'easy' ? 'good' : rating;
 
     if (toggleOff && prevMastery === mappedState) {
-      pushRatingUndo({ id, word: byId.get(id)?.word || '', prevMastery, prevSrs: prevSrsClone, addedActivityDay: null });
-      delete m[id];
-      delete s[id];
-      ls.set(MASTERY_KEY, m);
-      ls.set(SRS_KEY, s);
+      clearWordRating(id, meta.sprintBefore);
       return {
         state: '', rating: '', record: null, rec: null, prevMastery,
         goalReached: false, intervalLabel: '', becameLeech: false, curedLeech: false,
@@ -933,10 +1011,7 @@
     if (res && res.record) {
       s[id] = res.record;
       m[id] = res.masteryState || mappedState;
-      ls.set(MASTERY_KEY, m);
-      ls.set(SRS_KEY, s);
-      markSeenWord(id);
-      const goalReached = bumpActivity(id, now);
+      const goalReached = writeGrade(id, m, s, now);
       pushRatingUndo({
         id,
         word: byId.get(id)?.word || '',
@@ -992,10 +1067,7 @@
       });
     }
     m[id] = mappedState;
-    ls.set(MASTERY_KEY, m);
-    ls.set(SRS_KEY, s);
-    markSeenWord(id);
-    const goalReached = bumpActivity(id, now);
+    const goalReached = writeGrade(id, m, s, now);
     pushRatingUndo({
       id,
       word: byId.get(id)?.word || '',
@@ -1134,6 +1206,7 @@
   }
 
   function bumpActivity(wordId, nowMs = Date.now()) {
+    refreshBeforeWrite(ACT_WORDS_KEY, ACT_KEY);
     const k = studyDayKey(nowMs, 0);
     if (wordId) {
       const seenMap = ls.get(ACT_WORDS_KEY, {}) || {};
@@ -1193,8 +1266,8 @@
   function ensureZhManifest() {
     if (window.CijianChineseAudioManifest) return Promise.resolve(true);
     if (!zhManifestPromise) {
-      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=39', 'data-cijian-zh-manifest')
-        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=39', 'data-cijian-zh-manifest-legacy'))
+      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=40', 'data-cijian-zh-manifest')
+        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=40', 'data-cijian-zh-manifest-legacy'))
         .then(() => {
           zhAudio.inst = null;
           zhAudio.hasManifest = false;
@@ -1402,19 +1475,19 @@
       const zhP = withZh ? zhAudio()?.prepare(w, spokenMeaning(w)).catch(() => null) : null;
       if (opts.zhFirst && zhP) {
         const zhOk = await playZhSegment(w, zhP, token, playRate);
-        if (token !== playToken) return false;
+        if (token !== playToken || lastAudioError === 'PAUSED' || lastAudioError === 'NotAllowedError') return false;
         if (zhOk && !(await pauseAudio(200, token))) return false;
         const enOk = await playEnglishSegment(w, token, playRate);
-        ok = token === playToken && (zhOk || enOk);
+        ok = token === playToken && enOk;
       } else {
         const enOk = await playEnglishSegment(w, token, playRate);
         if (token !== playToken) return false;
-        let zhOk = false;
-        if (zhP && lastAudioError !== 'NotAllowedError' && lastAudioError !== 'PAUSED') {
-          if (enOk && !(await pauseAudio(200, token))) return false;
-          zhOk = await playZhSegment(w, zhP, token, playRate);
+        if (enOk && zhP) {
+          if (!(await pauseAudio(200, token))) return false;
+          await playZhSegment(w, zhP, token, playRate);
         }
-        ok = token === playToken && (enOk || zhOk);
+        // Optional translation may be unavailable, but a pause cancels the entire word.
+        ok = token === playToken && enOk && lastAudioError !== 'PAUSED' && lastAudioError !== 'NotAllowedError';
       }
     } finally {
       if (token === playToken) emitPlayState(false);
@@ -1454,18 +1527,14 @@
     return true;
   }
 
-  function exportAllBackup() {
+  function personalNotes() {
     const notes = {};
     const notesAt = {};
-    const clearedNotes = clearedNotesSet();
-    const clearedNotesAt = clearedNotesAtMap();
-    const resetSenses = resetSensesSet();
-    const resetSensesAt = resetSensesAtMap();
     const nMeta = noteMetaMap();
     let unifiedNoteEntries = {};
     try { unifiedNoteEntries = notesStore()?.exportData?.()?.entries || {}; } catch (_) {}
     for (const w of words) {
-      // Only export persisted notes. Bundled examples aren't user edits.
+      // Only count persisted notes. Bundled examples aren't user edits.
       const entry = unifiedNoteEntries[w.id];
       let text = entry?.text;
       if (!text) try { text = localStorage.getItem(LEGACY_NOTE(w.id)); } catch (_) {}
@@ -1473,9 +1542,20 @@
       notes[w.id] = text;
       const ts = entry?.updatedAt || nMeta[w.id];
       if (ts) notesAt[w.id] = ts;
-      // Older vocabulary editors wrote directly to the shared stores.
-      clearedNotes.delete(w.id);
-      delete clearedNotesAt[w.id];
+    }
+    return { notes, notesAt };
+  }
+
+  function exportAllBackup() {
+    const { notes, notesAt } = personalNotes();
+    const clearedNotes = clearedNotesSet();
+    const clearedNotesAt = clearedNotesAtMap();
+    const resetSenses = resetSensesSet();
+    const resetSensesAt = resetSensesAtMap();
+    // Older vocabulary editors wrote directly to the shared stores.
+    for (const id of Object.keys(notes)) {
+      clearedNotes.delete(id);
+      delete clearedNotesAt[id];
     }
     let simpleMeanings = null;
     try { simpleMeanings = meaningStore()?.exportData() || null; } catch (_) {}
@@ -1939,7 +2019,7 @@
   function loadSfxBundle() {
     if (window.CIJIAN_SFX_BUNDLE) return Promise.resolve(window.CIJIAN_SFX_BUNDLE);
     if (!sfxBundlePromise) {
-      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=39', 'data-cijian-sfx-bundle')
+      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=40', 'data-cijian-sfx-bundle')
         .then(() => window.CIJIAN_SFX_BUNDLE || null)
         .catch(() => { sfxBundlePromise = null; return null; });
     }
@@ -2308,12 +2388,12 @@
     get words() { return words; },
     byChapter, byId, chapterName, chapterNo, chapterEn,
     splitGlosses, meaningGroups, extraSenses, collocationsOf, examplesOf, altSpellingsOf, relationsOf,
-    noteOf, saveNote, saveMeanings, resetMeanings,
+    noteOf, isBundledNote, saveNote, saveMeanings, resetMeanings,
     spokenMeaning, plainMeaning, plainExtras, definitionEn, mediaUrl, haystack,
     favSet, toggleFav, progress, markSeenWord, seenCount,
     masteryMap, srsMap, srsRecordOf, rateWord, clearWordRating, undoLastRating, canUndoRating, nextIntervalLabel,
     dueWords, nextDueInfo, hardWords, leechWords, forecastDays, memoryPyramid, masteredCountIn, masteryStats,
-    bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
+    bumpActivity, todayCount, streakDays, countAllNotes, personalNotes, countCustomMeanings, customMeaningIds,
     zhAudio, ensureZhManifest, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx,
     exportAllBackup, parseBackupFile, applyBackupData, exportNotesMarkdown, exportAnkiCsv, exportScopedMarkdown, exportScopedAnkiCsv
   });

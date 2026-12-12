@@ -64,6 +64,14 @@
     return Number(n || 0).toLocaleString('en-US');
   }
 
+  // Reserve 0% and 100% for genuinely empty and complete collections.
+  function shareLabel(pct, places = 0) {
+    const step = 10 ** -places;
+    if (pct > 0 && pct < step) return '<' + step + '%';
+    if (pct < 100 && pct > 100 - step) return '>' + (100 - step) + '%';
+    return pct.toFixed(places) + '%';
+  }
+
   function speakerBtn(S, w, label) {
     return h('button', {
       type: 'button',
@@ -267,6 +275,7 @@
     const seen = S.chapters.reduce((sum, c) => sum + S.seenCount(p, c.id), 0);
     const seenPct = S.words.length ? (seen / S.words.length) * 100 : 0;
     const noteCount = S.countAllNotes();
+    const personalCount = S.personalNotes ? Object.keys(S.personalNotes().notes).length : null;
     const meaningCount = S.countCustomMeanings();
     const pyr = getMemoryPyramid(S);
     const mastery = S.masteryMap();
@@ -298,7 +307,8 @@
       });
       const { k, n } = cellMeta[idx];
       const goal = S.opts.dailyGoal || 30;
-      const badge = n >= goal ? ' · 已达成每日目标' : n > 0 ? ' · 有学习记录' : ' · 当日未打卡';
+      // Past days only store a count, not the goal in effect on that day.
+      const badge = k === todayDateKey && n >= goal ? ' · 已达成今日目标' : n > 0 ? '' : ' · 当日未打卡';
       replaceKids(hmDetailEl,
         h('b', null, k),
         h('span', null, `已学 ${n} 词${badge}`)
@@ -321,7 +331,9 @@
         'data-l': String(lvl),
         title: tip,
         'aria-label': tip,
-        onmouseenter: () => selectHmIndex(myIdx, false),
+        onpointermove: e => {
+          if (e.pointerType !== 'touch' && selectedHmIdx !== myIdx) selectHmIndex(myIdx, false);
+        },
         onclick: () => selectHmIndex(myIdx, true),
         onfocus: () => selectHmIndex(myIdx, false),
         onkeydown: e => {
@@ -418,10 +430,12 @@
               : h('a', { class: 'btn', href: chapterHref + '&mode=quiz' }, '做 10 题速测'))),
         dailyDial),
       h('nav', { class: 'ck-collections', 'aria-label': '复习与个人词表' },
-        [['#/study?deck=due', '今日复习', dueCount], ['#/study?deck=hard', '生词本', hardCount],
+        [['#/study?deck=due', '当前到期', dueCount], ['#/study?deck=hard', '生词本', hardCount],
          ['#/study?deck=leech', '顽固错词', leechCount], ['#/lookup?scope=fav', '我的收藏', favs.length],
-         ['#/lookup?scope=note', '个人笔记', noteCount], ['#/lookup?scope=custom', '自编释义', meaningCount]]
-          .map(([href, label, value]) => h('a', { href }, h('span', null, label), h('b', { class: 'num' }, fmt(value))))));
+         ['#/lookup?scope=note', '带笔记词', noteCount, personalCount == null ? '' : `自写 ${fmt(personalCount)} · 内置 ${fmt(Math.max(0, noteCount - personalCount))}`],
+         ['#/lookup?scope=custom', '自编释义', meaningCount]]
+          .map(([href, label, value, detail]) => h('a', { href }, h('span', null, label), h('b', { class: 'num' }, fmt(value)),
+            detail ? h('small', null, detail) : null))));
 
     const heroLeftPanel = h('section', { class: 'panel ck-calendar' },
       h('div', { class: 'ck-head-row' }, h('h2', null, '学习日历'),
@@ -444,7 +458,7 @@
       ['需重学', pyr.relearning || 0, 'var(--ck-coral)', '标记为不认识']
     ];
     const favStatVal = hero.querySelector('a[href="#/lookup?scope=fav"] b');
-    const seenLabel = seenPct > 0 && seenPct < 0.1 ? '<0.1%' : seenPct.toFixed(1) + '%';
+    const seenLabel = shareLabel(seenPct, 1);
     const heroRightPanel = h('section', { class: 'panel ck-memory' },
       h('div', { class: 'ck-head-row' }, h('h2', null, '记忆分布'),
         hardCount ? h('a', { class: 'ck-text-link', href: '#/lookup?scope=hard' }, '查看生词表', icon('arrow', 'xs')) : null),
@@ -455,7 +469,7 @@
       h('div', { class: 'ck-pyramid' },
         pyrTiers.map(([lbl, cnt, color, tip]) => {
           const pct = gradedTotal ? cnt / gradedTotal * 100 : 0;
-          const share = pct > 0 && pct < 1 ? '<1%' : Math.round(pct) + '%';
+          const share = shareLabel(pct);
           return h('div', { class: 'ck-pyr-row', title: tip },
             h('span', { class: 'ck-pyr-lbl' }, h('i', { style: 'background:' + color }), lbl),
             h('div', { class: 'ck-pyr-track' }, h('span', { class: 'ck-pyr-fill', style: 'width:' + pct + '%;background:' + color })),
@@ -486,6 +500,7 @@
 
       const buckets = getForecastDays(S, forecastSpan);
       const totalUpcoming = buckets.reduce((s, b) => s + (b.count || 0), 0);
+      const laterToday = Math.max(0, buckets[0].count - dueCount);
 
       if (totalUpcoming === 0 && gradedTotal === 0) {
         replaceKids(forecastHost,
@@ -535,7 +550,7 @@
         });
         replaceKids(readoutEl,
           h('b', { style: 'color:var(--ink)' }, b.dateKey),
-          ` · 待复习 ${cnt} 词`,
+          ` · ${b.isToday && laterToday ? '预计复习' : '待复习'} ${cnt} 词`,
           b.overdueCount ? `（含逾期 ${b.overdueCount} 词）` : null
         );
         if (showFloat) {
@@ -560,7 +575,9 @@
           ? '今日'
           : (b.dateKey || '').slice(5).replace('-', '/');
         const barCls = 'ck-fc-bar' + (cnt === 0 ? ' is-empty' : b.isToday ? (b.overdueCount > 0 ? ' is-overdue' : ' is-today') : '');
-        const desc = `${b.dateKey}（${b.label}）：待复习 ${cnt} 词` + (b.overdueCount ? `（含到期/逾期 ${b.overdueCount} 词）` : '');
+        const desc = `${b.dateKey}（${b.label}）：预计复习 ${cnt} 词`
+          + (b.isToday && laterToday ? `，当前到期 ${dueCount} 词，稍后到期 ${laterToday} 词` : '')
+          + (b.overdueCount ? `（含逾期 ${b.overdueCount} 词）` : '');
 
         const g = svgEl('g', {
           class: 'ck-fc-bar-group',
@@ -574,7 +591,10 @@
           cnt > 0 && slotW > String(cnt).length * 7 + 2 ? svgEl('text', { class: 'ck-fc-val', x: cx.toFixed(1), y: Math.max(15, y - 5).toFixed(1) }, String(cnt)) : null,
           showTick ? svgEl('text', { class: 'ck-fc-lbl' + (b.isToday ? ' is-today' : ''), x: cx.toFixed(1), y: (baseY + 18).toFixed(1) }, tickLabel) : null
         );
-        g.addEventListener('mouseenter', () => activateBar(i, true, false));
+        // Scrolling a focused chart into view can synthesize mouseenter on a different bar.
+        g.addEventListener('pointermove', e => {
+          if (e.pointerType !== 'touch' && !g.classList.contains('is-active')) activateBar(i);
+        });
         g.addEventListener('focus', () => activateBar(i, true, false));
         g.addEventListener('click', () => {
           activateBar(i, true, false);
@@ -609,14 +629,18 @@
       };
       const svgWrap = h('div', {
         class: 'ck-forecast-svg-wrap',
-        onmouseleave: () => { if (!svg.contains(document.activeElement)) resetBar(); },
+        onmouseleave: () => {
+          const focused = groupNodes.indexOf(document.activeElement);
+          if (focused >= 0) activateBar(focused);
+          else resetBar();
+        },
         onfocusout: e => { if (!svg.contains(e.relatedTarget)) resetBar(); }
       }, floatTip, svg);
 
       replaceKids(forecastHost,
         svgWrap,
         h('div', { class: 'ck-fc-foot' },
-          readoutEl,
+          h('div', null, readoutEl, laterToday ? h('div', null, `今天稍后还有 ${laterToday} 词到期`) : null),
           dueCount > 0
             ? h('a', { class: 'btn primary', style: 'height:28px;padding:0 .72rem;font-size:.77rem', href: '#/study?deck=due' }, `去复习 ${dueCount} 词`, icon('arrow', 'xs'))
             : h('span', null, '目前没有到期词'))
@@ -749,7 +773,7 @@
         const goodW = (r.goodN / t * 100).toFixed(1) + '%';
         const hardW = (r.hardN / t * 100).toFixed(1) + '%';
         const seenW = (r.seenOnlyN / t * 100).toFixed(1) + '%';
-        const pct = Math.round(r.masteryRatio * 100);
+        const pct = shareLabel(r.masteryRatio * 100);
         const chHref = '#/study?c=' + encodeURIComponent(r.c.id);
         return h('div', {
           class: 'ck-ch-card',
@@ -763,12 +787,12 @@
             h('span', { style: 'display:inline-flex;align-items:center;gap:.35rem;flex:none' },
               r.chDue ? h('span', { class: 'ck-ch-due-pill num', title: `本章有 ${r.chDue} 词今日到期` }, `到期 ${r.chDue}`) : null,
               h('small', { class: 'num' }, `已看 ${r.sn}/${r.tot}`))),
-          h('div', { class: 'ck-ch-bar', title: `已掌握 ${r.goodN} (${pct}%) · 生词/模糊 ${r.hardN} · 已浏览 ${r.sn}/${r.tot}` },
+          h('div', { class: 'ck-ch-bar', title: `已掌握 ${r.goodN} (${pct}) · 生词/模糊 ${r.hardN} · 已浏览 ${r.sn}/${r.tot}` },
             r.goodN ? h('span', { class: 'b-good', style: 'width:' + goodW }) : null,
             r.hardN ? h('span', { class: 'b-hard', style: 'width:' + hardW }) : null,
             r.seenOnlyN ? h('span', { class: 'b-seen', style: 'width:' + seenW }) : null),
           h('div', { class: 'ck-ch-meta num' },
-            h('span', null, `掌握 ${r.goodN} 词（${pct}%）` + (r.hardN ? ` · 生词 ${r.hardN}` : '')),
+            h('span', null, `掌握 ${r.goodN} 词（${pct}）` + (r.hardN ? ` · 生词 ${r.hardN}` : '')),
             h('span', { class: 'ck-ch-acts' },
               h('a', { class: 'ck-ch-mini', href: chHref }, '精读'),
               h('a', { class: 'ck-ch-mini', href: chHref + '&mode=quiz' }, '速测')))
@@ -836,10 +860,11 @@
       }
     });
 
+    const goals = [...new Set([15, 30, 50, 100, S.opts.dailyGoal])].sort((a, b) => a - b);
     const settingsPanel = h('section', { class: 'panel span-2 ck-options', 'aria-label': '学习偏好' },
       h('h2', null, '学习偏好'),
       h('div', { class: 'settings' },
-        h('div', { class: 'setting' }, h('span', null, '每日学习目标', h('small', null, '同一学习日内，重复学习同一个词只计一次')), segOf([[15, '15 词'], [30, '30 词'], [50, '50 词'], [100, '100 词']], S.opts.dailyGoal, v => { S.opts.dailyGoal = v; updateGoal(); })),
+        h('div', { class: 'setting' }, h('span', null, '每日学习目标', h('small', null, '同一学习日内，重复学习同一个词只计一次')), segOf(goals.map(n => [n, n + ' 词']), S.opts.dailyGoal, v => { S.opts.dailyGoal = v; updateGoal(); })),
         h('div', { class: 'setting' }, h('span', null, '切词自动朗读', h('small', null, '切到下一词时自动播放发音')), segOf([['off', '关'], ['en', '读英文'], ['both', '读中英']], S.opts.autoSpeak ?? 'en', v => { S.opts.autoSpeak = v; })),
         h('label', { class: 'setting', 'data-sfx': 'none' }, h('span', null, '试听时朗读中文', h('small', null, '先读英文，再读中文释义')), h('span', { class: 'switch' }, zhSwitch)),
         h('label', { class: 'setting', 'data-sfx': 'none' }, h('span', null, '点击与按键音效', h('small', null, '开启后可以选择音色和音量')), h('span', { class: 'switch' }, sfxSwitch)),
@@ -903,16 +928,16 @@
     const backupStatusHost = h('div');
     function renderBackupBadge() {
       const raw = S.ls.get(LAST_BACKUP_KEY, '') || '';
-      if (!raw) {
+      const dt = new Date(raw);
+      if (!raw || !Number.isFinite(dt.getTime())) {
         replaceKids(backupStatusHost,
           h('span', { class: 'ck-backup-status is-stale' }, '还没有导出过备份')
         );
         return;
       }
-      const dt = Date.parse(raw);
-      const daysAgo = Number.isFinite(dt) ? Math.floor((Date.now() - dt) / 86400000) : 0;
+      const daysAgo = Math.floor((Date.now() - dt.getTime()) / 86400000);
       const stale = daysAgo >= 7;
-      const dateText = String(raw).slice(0, 10);
+      const dateText = [dt.getFullYear(), S.pad2(dt.getMonth() + 1), S.pad2(dt.getDate())].join('-');
       replaceKids(backupStatusHost,
         h('span', { class: 'ck-backup-status' + (stale ? ' is-stale' : '') },
           stale ? `上次备份：${dateText}（已过 ${daysAgo} 天，建议更新备份）` : `上次本地备份：${dateText}`)
