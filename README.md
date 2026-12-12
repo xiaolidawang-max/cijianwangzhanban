@@ -52,6 +52,8 @@ node scripts/test-backup-merge.js
 node scripts/test-sw.js
 ```
 
+向主分支推送代码或打开、更新拉取请求时，GitHub Actions 会运行 [Cijian checks](https://github.com/xiaolidawang-max/cijianwangzhanban/actions/workflows/check.yml)。检查独立于 GitHub Pages 部署，不会改动学习记录。
+
 安装 Playwright 及其 Chromium 浏览器后，可运行 `node scripts/test-study-flow.cjs` 检查分组进度、跨组翻页、撤销、刷新、键盘导航、跨标签页笔记和不同屏宽的布局。设置环境变量 `CIJIAN_BROWSER=msedge` 可使用已安装的 Edge。
 
 词库规则在 `scripts/enrich-lexicon.py`，词条覆盖数据在 `app/personal-edits.js`。运行 `python scripts/build-offline.py` 同步词库、发音清单、内嵌字体、音效和独立词表数据。添加 `--zip` 可在 `dist/` 生成完整离线包。更新前端资源时，需同步两个页面、动态加载地址及 `sw.js` 中的版本号。

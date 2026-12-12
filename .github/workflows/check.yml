@@ -1,0 +1,44 @@
+name: Cijian checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cijian-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Study, storage and offline checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Backup merges and service worker
+        run: node --test scripts/test-backup-merge.js scripts/test-sw.js
+      - name: Browser study flow, chapter boundaries and cross-tab notes
+        if: "!cancelled()"
+        env:
+          CIJIAN_BROWSER: chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/checks" --no-save --ignore-scripts --no-fund --no-audit playwright@1.62.1
+          NODE_PATH="$RUNNER_TEMP/checks/node_modules" node scripts/test-study-flow.cjs
+      - name: Corpus, images, audio and offline bundles
+        if: "!cancelled()"
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/woff" fonttools brotli
+          PYTHONPATH="$RUNNER_TEMP/woff" python3 scripts/build-offline.py --check
+      - name: All chapters, retries, scoring and spelling
+        if: "!cancelled()"
+        run: node scripts/test-learning-engine.js
