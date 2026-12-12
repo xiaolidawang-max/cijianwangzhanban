@@ -19,25 +19,6 @@
   .theater-dialog { height: 100dvh; max-height: 100dvh; }
 }
 
-/* Study tools popover */
-.top-actions .top-more-btn { display: inline-grid; }
-
-.top-secondary {
-  display: none;
-  position: absolute; top: calc(100% + 8px); right: 0; z-index: 45;
-  flex-direction: column; align-items: stretch; gap: .32rem;
-  min-width: 10.5rem; padding: .48rem;
-  border-radius: var(--r); background: var(--paper);
-  border: 1px solid var(--line-2); box-shadow: var(--shadow-lg);
-}
-.top-secondary.is-open { display: flex; }
-.top-secondary .btn, .top-secondary .icon-btn {
-  width: 100%; height: 42px; justify-content: flex-start; padding: 0 .68rem; gap: .48rem;
-  font-size: .82rem; border-radius: var(--r-sm);
-}
-.top-secondary .icon-btn { display: inline-flex; align-items: center; }
-
-
 /* ================= DESKTOP ELASTIC HEIGHT FIT (1440x900 & 1280x800 100% Above the Fold) ================= */
 @media (min-width: 961px) {
   [data-mode="card"] .study-stage .card .card-body {
@@ -223,7 +204,6 @@
   .sprint-bar-left, .sprint-bar-right { gap: .5rem; }
   .sprint-bar progress { max-width: 22vw; width: 0; }
   .sprint-bar .plan-trigger { height: 36px; padding: 0 .55rem; font-size: .77rem; }
-  .sprint-bar:has(.sprint-relearn-pill) .sprint-today { display: none; }
   .sprint-relearn-pill { font-size: .68rem; }
   .foot-left { justify-content: space-between; }
   .ck-brief-main { flex-basis: auto; }
@@ -483,7 +463,6 @@
 
 /* ================= NARROW PHONE REFINEMENTS (<= 430px) ================= */
 @media (max-width: 365px) {
-  .sprint-bar .sprint-today { display: none; }
   .sprint-bar:has(.sprint-relearn-pill) progress { display: none; }
   .sprint-bar .plan-trigger { padding: 0 .35rem; }
   .foot-left { flex-wrap: nowrap; gap: .17rem; }

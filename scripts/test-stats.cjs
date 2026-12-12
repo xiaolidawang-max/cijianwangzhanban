@@ -18,7 +18,20 @@ async function run() {
     await page.goto(pathToFileURL(resolve(__dirname, '../app/index.html')).href + '#/mine');
     const text = selector => page.locator(selector).textContent();
     const notes = '.ck-collections a[href="#/lookup?scope=note"]';
+    const toggle = async (id, key = 'Enter') => {
+      const summary = page.locator('#ck-' + id + ' > summary');
+      const wasOpen = await summary.evaluate(el => el.parentElement.open);
+      await summary.press(key);
+      assert.equal(await summary.evaluate(el => el.parentElement.open), !wasOpen, id + ' keyboard toggle');
+    };
+    await page.locator('.ck-lead').waitFor();
+    assert.equal(await page.locator('.ck-fold').count(), 6);
+    assert.equal(await page.locator('.ck-fold[open], .ck-fold details').count(), 0);
+    assert.equal(await page.locator('.ck-scope-pills, .ck-collections a').count(), 0);
+    assert.equal(await page.locator('.ck-lead-actions').getByText('开始学习').isVisible(), true);
+    await toggle('words', 'Space');
     assert.match(await text(notes), /自写 0 · 内置 14/);
+    assert.equal(await page.locator(notes).isVisible(), true);
     assert.equal(await text('.ck-dial b'), '0');
     await page.evaluate(async () => {
       const S = window.CijianStore, now = Date.now(), day = 86400000;
@@ -40,6 +53,24 @@ async function run() {
       });
     });
     await page.reload();
+    await page.locator('.ck-lead').waitFor();
+    assert.match(await text('.ck-cover h2'), /先复习 1 个词/);
+    assert.equal(await page.locator('.ck-lead-actions a').first().getAttribute('href'), '#/study?deck=due');
+    assert.match(await text('.ck-lead-actions'), /继续学习/);
+    assert.match(await text('#ck-review summary'), /稍后还有 1 词到期/);
+    assert.equal(await page.locator('.ck-fold[open]').count(), 0);
+    await page.locator('.top-actions [aria-controls="ck-backup"]').click();
+    assert.equal(await page.locator('#ck-backup[open] > summary:focus').count(), 1);
+    assert.equal(await page.locator('.ck-export-cabin').isVisible(), true);
+    assert.match(await text('.ck-scope-pills'), /带笔记词 \(15\)/);
+    await page.locator('.top-actions [aria-controls="ck-settings"]').click();
+    assert.equal(await page.locator('#ck-settings[open] > summary:focus').count(), 1);
+    await toggle('settings');
+    await page.locator('.ck-dial').click();
+    assert.equal(await text('.ck-options [aria-pressed="true"]:focus'), '20 词');
+    await toggle('words');
+    await toggle('stats');
+    assert.equal(await page.locator('.ck-milestones .ck-ms-list').isVisible(), true);
     assert.match(await text(notes), /自写 2 · 内置 13/);
     assert.equal(await text(notes + ' b'), '15');
     assert.match(await text('.ck-backup-status'), /2026-02-04/);
@@ -53,10 +84,13 @@ async function run() {
     assert.doesNotMatch(await text('.ck-hm-detail'), /达成/);
     await goals.getByRole('button', { name: '30 词', exact: true }).click();
     assert.match(await text('.ck-dial'), /目标 30 词/);
+    assert.match(await text('#ck-settings summary'), /每日 30 词/);
     await page.locator('.hm-cell').first().press('End');
     assert.doesNotMatch(await text('.ck-hm-detail'), /达成/);
     assert.equal(await text('.ck-collections a[href="#/study?deck=due"] b'), '1');
+    await toggle('review');
     const bars = page.locator('.ck-fc-bar-group');
+    await bars.first().waitFor();
     await bars.first().focus();
     await bars.nth(3).dispatchEvent('mouseenter');
     assert.match(await text('.ck-fc-foot'), /预计复习 2 词.*逾期 1 词.*稍后还有 1 词到期/);
@@ -65,15 +99,19 @@ async function run() {
     assert.match(await text('.ck-fc-foot'), /2026-02-05/);
     await bars.nth(1).press('Home');
     assert.match(await text('.ck-fc-foot'), /2026-02-04/);
-    for (const width of [320, 390, 1280]) {
+    await toggle('chapters');
+    assert.equal(await page.locator('.ck-ch-card:visible').count(), 22);
+    assert.equal(await page.locator('.ck-fold[open]').count(), 6);
+    for (const width of [320, 390, 768, 1280]) {
       await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; }, width === 390);
       assert.ok(await page.locator('.ck-grid').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'layout ' + width);
     }
     assert.match(await text('.side-goal-copy'), /今日 20 \/ 30 词/);
     await page.evaluate(() => { location.hash = '#/study'; });
     assert.equal(await text('.sprint-today'), '今日 20 / 30');
     assert.deepEqual(errors, []);
-    console.log('PASS  Personal notes, local backup date, coverage, calendar, goals, due forecast and study totals');
+    console.log('PASS  Folded summaries, shortcuts, keyboard, personal notes, backup, coverage, calendar, goals, forecast and study totals');
   } finally {
     await browser.close();
   }

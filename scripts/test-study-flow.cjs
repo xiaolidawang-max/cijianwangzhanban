@@ -25,6 +25,39 @@ async function run() {
       Object.assign(window.CijianStore.opts, { sfx: false, autoSpeak: 'off' });
       window.CijianStore.saveOpts();
     });
+    const start = await snapshot();
+    const modes = page.locator('.mode-trigger');
+    const more = page.locator('.top-more-btn');
+    await modes.click();
+    assert.equal(await modes.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator('.mode-menu .i-check:visible').count(), 1);
+    await press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), '语境挖空');
+    await press('3');
+    await press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.matches('.mode-trigger')), true);
+    await more.click();
+    await press('1');
+    await press('ArrowRight');
+    await press('Escape');
+    assert.deepEqual(await snapshot(), start);
+    await page.locator('.sound-settings').click();
+    await page.getByRole('button', { name: '仅英文', exact: true }).click();
+    await page.getByRole('button', { name: '1.25×', exact: true }).click();
+    await press('Escape');
+    assert.match(await page.locator('button.play').textContent(), /英文试听/);
+    assert.equal(await page.evaluate(() => window.CijianStore.opts.rate), 1.25);
+    assert.equal(await page.locator('.pos-btn').count(), 1);
+    await page.locator('.pos-btn').click();
+    await page.locator('.pos-jump-input').fill('1e2');
+    await press('Enter');
+    await page.waitForFunction(() => document.querySelector('.pos-btn')?.textContent.includes('100'));
+    await page.locator('.pos-btn').click();
+    await page.locator('.pos-jump-input').fill('1');
+    await press('Enter');
+    await checkTarget('atmosphere');
+    console.log('PASS  Mode and tool menus isolate grading keys, audio choices persist and jump uses numeric value');
+
     const rail = page.locator('.word-rail');
     assert.equal(await rail.isVisible(), false);
     await press(']');
@@ -44,11 +77,35 @@ async function run() {
     assert.equal(await rail.isVisible(), true);
     assert.equal(await page.locator('.sidebar').isVisible(), true);
     await press(']');
+    await page.setViewportSize({ width: 640, height: 360 });
+    await more.click();
+    await press('End');
+    await page.waitForFunction(() => {
+      const item = document.activeElement;
+      const r = item.getBoundingClientRect();
+      return item.textContent.includes('快捷键') && item.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    await press('Escape');
+    await more.click();
+    assert.ok(await page.evaluate(() => {
+      const item = document.activeElement;
+      const r = item.getBoundingClientRect();
+      return item.textContent.includes('沉浸剧场') && item.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }));
+    await press('Escape');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.locator('.reference-tabs').getByText('例句', { exact: true }).click();
+    assert.ok(await page.evaluate(() => {
+      const first = document.querySelector('.reference-panel .example');
+      return first.getBoundingClientRect().top < document.querySelector('.card-footer').getBoundingClientRect().top - 25;
+    }));
+    await page.evaluate(() => window.scrollTo(0, 0));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('.focus-btn').click();
     assert.equal(await page.locator('.mobile-tabbar').isVisible(), false);
     await page.locator('.focus-btn').click();
     assert.ok(await page.locator('.mobile-tabbar').isVisible());
+    await page.locator('.top-more-btn').click();
     await page.locator('.rail-toggle').click();
     await page.waitForFunction(() => document.activeElement.matches('.rail-drawer-close'));
     const beforeDrawer = await snapshot();
@@ -56,7 +113,7 @@ async function run() {
     await press('ArrowRight');
     assert.deepEqual(await snapshot(), beforeDrawer);
     await press('Escape');
-    await page.waitForFunction(() => document.activeElement.matches('.rail-toggle'));
+    await page.waitForFunction(() => document.activeElement.matches('.top-more-btn'));
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.locator('.plate-col .foot-left').waitFor();
     console.log('PASS  Reading focus preserves pane settings, drawer isolates shortcuts and returns focus');
@@ -68,6 +125,9 @@ async function run() {
     assert.ok(await page.locator('.reference-panel .rel-chip').count());
     await choose('搭配');
     await press('1');
+    await more.click();
+    assert.equal(await page.locator('#toast .toast-action').isVisible(), false);
+    await press('Escape');
     await press('3');
     const previous = await snapshot();
     await press('3');
@@ -125,10 +185,12 @@ async function run() {
     await press('Shift+Tab');
     assert.equal(await page.evaluate(() => document.activeElement.matches('.exam-input')), false);
     await page.locator('.exam-input').fill('draft');
+    await page.locator('.mode-trigger').click();
     await page.getByRole('button', { name: '拼写听写', exact: true }).click();
     await page.getByRole('button', { name: '盲打听写', exact: true }).click();
     assert.equal(await page.locator('.exam-input').inputValue(), 'draft');
     console.log('PASS  Keyboard navigation and preserved draft in guided and exam typing');
+    await page.locator('.mode-trigger').click();
     await page.getByRole('button', { name: '词卡精读', exact: true }).click();
     await head.waitFor();
     for (const width of [320, 390, 768, 769, 960, 961, 1024, 1201, 1366, 1440]) {

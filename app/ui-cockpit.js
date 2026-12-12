@@ -9,6 +9,10 @@
   let chapterSort = 'order';
   let exportScope = 'hard';
   let activeForecastRO = null;
+  const expandedSections = new Set();
+  window.addEventListener('hashchange', () => {
+    if (location.hash.split('?')[0] !== '#/mine') expandedSections.clear();
+  });
 
   function store() {
     return window.CijianStore;
@@ -274,9 +278,6 @@
     const p = S.progress();
     const seen = S.chapters.reduce((sum, c) => sum + S.seenCount(p, c.id), 0);
     const seenPct = S.words.length ? (seen / S.words.length) * 100 : 0;
-    const noteCount = S.countAllNotes();
-    const personalCount = S.personalNotes ? Object.keys(S.personalNotes().notes).length : null;
-    const meaningCount = S.countCustomMeanings();
     const pyr = getMemoryPyramid(S);
     const mastery = S.masteryMap();
     const gradedTotal = (pyr.longTerm || 0) + (pyr.stable || 0) + (pyr.consolidating || 0) + (pyr.vague || 0) + (pyr.relearning || 0);
@@ -363,8 +364,8 @@
     ]);
     const milestones = [...milestoneNames.keys()];
     const nextMs = milestones.find(days => days > effectiveBest);
-    const milestonesEl = h('details', { class: 'ck-milestones' },
-      h('summary', null, '连续学习记录', h('span', null, nextMs ? '下一目标 ' + nextMs + ' 天' : '已完成全部目标')),
+    const milestonesEl = h('div', { class: 'ck-milestones' },
+      h('div', null, '连续学习记录', h('span', null, nextMs ? '下一目标 ' + nextMs + ' 天' : '已完成全部目标')),
       h('div', { class: 'ck-ms-list' }, milestones.map(days => {
         const unlocked = effectiveBest >= days;
         const label = days + ' 天';
@@ -382,17 +383,41 @@
     const isNew = !dueCount && !gradedTotal && !totalActiveDays && seen <= 1;
     const firstGroup = Number(S.opts.sprintSize || 0);
     const startSprint = () => nav(resumeHref);
-    const jumpTo = el => {
-      el.tabIndex = -1;
-      el.focus({ preventScroll: true });
-      el.scrollIntoView({ block: 'start' });
+    // Keep disclosures independent, including after a refresh from another tab.
+    const fold = (id, glyph, title, hint, ...content) => h('details', {
+      class: 'ck-fold', id: 'ck-' + id, open: expandedSections.has(id),
+      ontoggle: e => {
+        if (!e.currentTarget.isConnected) return;
+        if (e.currentTarget.open) {
+          expandedSections.add(id);
+          prepareSection(id);
+        }
+        else expandedSections.delete(id);
+      }
+    }, h('summary', null,
+      icon(glyph), h('span', { class: 'ck-fold-title' }, title),
+      h('span', { class: 'ck-fold-hint num' }, hint), icon('down', 'ck-chevron')),
+    h('div', { class: 'ck-panels' }, content));
+    // These two sections scan every word for legacy notes. Never make the
+    // daily overview or a change in learning preferences pay for that scan.
+    function prepareSection(id) {
+      if (id === 'words' && !collections.hasChildNodes()) renderCollections();
+      if (id === 'backup' && !scopeBarHost.hasChildNodes()) renderScopedExportBar();
+    }
+    const jumpTo = (el, focusGoal = false) => {
+      const section = el.closest('.ck-fold');
+      if (el === exportPanel) prepareSection('backup');
+      section.open = true;
+      const target = focusGoal && el.querySelector('.setting [aria-pressed="true"]');
+      (target || section.querySelector('summary')).focus({ preventScroll: true });
+      section.scrollIntoView({ block: 'start' });
     };
 
     const dailyProgress = svgEl('circle', { cx: 90, cy: 90, r: 74, pathLength: 100, class: 'ck-dial-fill' });
     const goalLabel = h('span', { class: 'ck-dial-label' });
     const dailyDial = h('button', {
       class: 'ck-dial num', type: 'button', title: '调整每日学习目标',
-      onclick: () => jumpTo(settingsPanel)
+      'aria-controls': 'ck-settings', onclick: () => jumpTo(settingsPanel, true)
     },
       svgEl('svg', { viewBox: '0 0 180 180', 'aria-hidden': 'true' },
         Array.from({ length: 60 }, (_, i) => svgEl('line', {
@@ -404,11 +429,13 @@
     const unseenCount = Math.max(0, S.words.length - seen);
     const eta = h('span', { class: 'ck-eta' });
     const goalHint = h('span', { class: 'ck-goal-hint' });
+    const goalSummary = h('span');
     function updateGoal() {
       const goal = S.opts.dailyGoal || 30;
       dailyProgress.setAttribute('stroke-dasharray', Math.min(100, todayN / goal * 100) + ' 100');
       dailyDial.setAttribute('aria-label', '今天已学 ' + todayN + ' 词，目标 ' + goal + ' 词，调整目标');
       goalLabel.textContent = '目标 ' + goal + ' 词';
+      goalSummary.textContent = '每日 ' + goal + ' 词';
       goalHint.textContent = todayN >= goal ? '已完成今日目标' : '距今日目标还差 ' + (goal - todayN) + ' 词';
       eta.textContent = unseenCount ? '每天看 ' + goal + ' 个新词，约 ' + Math.ceil(unseenCount / goal) + ' 天看完全书' : '已浏览全书';
       selectHmIndex(selectedHmIdx);
@@ -426,16 +453,24 @@
           h('div', { class: 'ck-lead-actions' },
             isNew ? h('button', { type: 'button', class: 'btn', onclick: startSprint }, '开始学习', icon('arrow', 'sm'))
               : h('a', { class: 'btn', href: dueCount ? '#/study?deck=due' : resumeHref }, dueCount ? '开始复习' : '继续学习', icon('arrow', 'sm')),
-            dueCount ? h('a', { class: 'btn', href: resumeHref }, '回到上次词卡')
+            dueCount ? h('a', { class: 'btn', href: resumeHref }, '继续学习')
               : h('a', { class: 'btn', href: chapterHref + '&mode=quiz' }, '做 10 题速测'))),
-        dailyDial),
-      h('nav', { class: 'ck-collections', 'aria-label': '复习与个人词表' },
+        dailyDial));
+
+    const collectionSummary = h('span');
+    const collections = h('nav', { class: 'ck-collections span-2', 'aria-label': '复习与个人词表' });
+    function renderCollections() {
+      const noteCount = S.countAllNotes();
+      const personalCount = S.personalNotes ? Object.keys(S.personalNotes().notes).length : null;
+      const meaningCount = S.countCustomMeanings();
+      replaceKids(collections,
         [['#/study?deck=due', '当前到期', dueCount], ['#/study?deck=hard', '生词本', hardCount],
          ['#/study?deck=leech', '顽固错词', leechCount], ['#/lookup?scope=fav', '我的收藏', favs.length],
          ['#/lookup?scope=note', '带笔记词', noteCount, personalCount == null ? '' : `自写 ${fmt(personalCount)} · 内置 ${fmt(Math.max(0, noteCount - personalCount))}`],
          ['#/lookup?scope=custom', '自编释义', meaningCount]]
           .map(([href, label, value, detail]) => h('a', { href }, h('span', null, label), h('b', { class: 'num' }, fmt(value)),
-            detail ? h('small', null, detail) : null))));
+            detail ? h('small', null, detail) : null)));
+    }
 
     const heroLeftPanel = h('section', { class: 'panel ck-calendar' },
       h('div', { class: 'ck-head-row' }, h('h2', null, '学习日历'),
@@ -457,7 +492,6 @@
       ['模糊', pyr.vague || 0, 'var(--ck-amber)', '标记为模糊'],
       ['需重学', pyr.relearning || 0, 'var(--ck-coral)', '标记为不认识']
     ];
-    const favStatVal = hero.querySelector('a[href="#/lookup?scope=fav"] b');
     const seenLabel = shareLabel(seenPct, 1);
     const heroRightPanel = h('section', { class: 'panel ck-memory' },
       h('div', { class: 'ck-head-row' }, h('h2', null, '记忆分布'),
@@ -484,6 +518,13 @@
     // ---- 3. Responsive 7 / 14-Day Review Forecast SVG Chart + Floating Tooltip + Empty Onboarding ----
     const forecastHost = h('div');
     const fcSpanSeg = h('div', { class: 'seg compact', role: 'group', 'aria-label': '预测天数' });
+    const outlook = getForecastDays(S, 14);
+    const laterToday = Math.max(0, outlook[0].count - dueCount);
+    const nextDay = outlook.slice(1).find(day => day.count);
+    const reviewSummary = laterToday ? `今天稍后还有 ${fmt(laterToday)} 词到期`
+      : nextDay ? `${nextDay.label}复习 ${fmt(nextDay.count)} 词`
+      : dueCount ? `现在可复习 ${fmt(dueCount)} 词`
+      : gradedTotal ? '近 14 天暂无到期词' : '标记词卡后自动安排';
 
     function renderForecastSection(hostWidth = 0) {
       replaceKids(fcSpanSeg, ...[[7, '7 天'], [14, '14 天']].map(([d, lbl]) =>
@@ -498,9 +539,8 @@
         }, lbl)
       ));
 
-      const buckets = getForecastDays(S, forecastSpan);
+      const buckets = outlook.slice(0, forecastSpan);
       const totalUpcoming = buckets.reduce((s, b) => s + (b.count || 0), 0);
-      const laterToday = Math.max(0, buckets[0].count - dueCount);
 
       if (totalUpcoming === 0 && gradedTotal === 0) {
         replaceKids(forecastHost,
@@ -669,7 +709,7 @@
 
     const forecastPanel = h('section', { class: 'panel' },
       h('div', { class: 'ck-head-row' },
-        h('h2', null, '复习安排'),
+        h('h2', null, '到期预测'),
         fcSpanSeg),
       forecastHost
     );
@@ -804,7 +844,6 @@
     const matrixPanel = h('section', { class: 'panel span-2' },
       h('div', { class: 'ck-head-row' },
         h('div', { style: 'display:flex;align-items:center;gap:.85rem;flex-wrap:wrap' },
-          h('h2', null, '章节进度'),
           h('div', { class: 'mastery-legend', style: 'font-size:.72rem' },
             h('span', null, h('i', { style: 'background:var(--accent)' }), '已掌握'),
             h('span', null, h('i', { style: 'background:var(--gold)' }), '生词/模糊'),
@@ -862,7 +901,6 @@
 
     const goals = [...new Set([15, 30, 50, 100, S.opts.dailyGoal])].sort((a, b) => a - b);
     const settingsPanel = h('section', { class: 'panel span-2 ck-options', 'aria-label': '学习偏好' },
-      h('h2', null, '学习偏好'),
       h('div', { class: 'settings' },
         h('div', { class: 'setting' }, h('span', null, '每日学习目标', h('small', null, '同一学习日内，重复学习同一个词只计一次')), segOf(goals.map(n => [n, n + ' 词']), S.opts.dailyGoal, v => { S.opts.dailyGoal = v; updateGoal(); })),
         h('div', { class: 'setting' }, h('span', null, '切词自动朗读', h('small', null, '切到下一词时自动播放发音')), segOf([['off', '关'], ['en', '读英文'], ['both', '读中英']], S.opts.autoSpeak ?? 'en', v => { S.opts.autoSpeak = v; })),
@@ -884,6 +922,8 @@
       const favBody = h('div');
 
       const renderFavBody = () => {
+        collectionSummary.textContent = hardCount || favItems.length
+          ? `生词 ${fmt(hardCount)} · 收藏 ${fmt(favItems.length)}` : '收藏、笔记与释义';
         favTitle.textContent = '收藏词汇 · ' + favItems.length;
         favReviewLink.hidden = !favItems.length;
         if (!favItems.length) {
@@ -907,8 +947,8 @@
                   S.sfx('unstar');
                   toast('已取消收藏 ' + w.word);
                   favItems = favItems.filter(x => x.id !== w.id);
-                  favStatVal.textContent = fmt(favItems.length);
-                  renderScopedExportBar();
+                  collections.querySelector('a[href="#/lookup?scope=fav"] b').textContent = fmt(favItems.length);
+                  if (scopeBarHost.hasChildNodes()) renderScopedExportBar();
                   syncSidebar();
                   renderFavBody();
                 }
@@ -926,10 +966,12 @@
 
     // ---- 8. Scoped Data Sovereignty, Accessible Import + Drag-Drop Restore Cabin ----
     const backupStatusHost = h('div');
+    const backupSummary = h('span');
     function renderBackupBadge() {
       const raw = S.ls.get(LAST_BACKUP_KEY, '') || '';
       const dt = new Date(raw);
       if (!raw || !Number.isFinite(dt.getTime())) {
+        backupSummary.textContent = '尚未备份';
         replaceKids(backupStatusHost,
           h('span', { class: 'ck-backup-status is-stale' }, '还没有导出过备份')
         );
@@ -938,6 +980,7 @@
       const daysAgo = Math.floor((Date.now() - dt.getTime()) / 86400000);
       const stale = daysAgo >= 7;
       const dateText = [dt.getFullYear(), S.pad2(dt.getMonth() + 1), S.pad2(dt.getDate())].join('-');
+      backupSummary.textContent = '上次备份 ' + dateText;
       replaceKids(backupStatusHost,
         h('span', { class: 'ck-backup-status' + (stale ? ' is-stale' : '') },
           stale ? `上次备份：${dateText}（已过 ${daysAgo} 天，建议更新备份）` : `上次本地备份：${dateText}`)
@@ -1038,12 +1081,9 @@
           }, icon('download', 'xs'), `导出 Markdown .md（${fmt(selCount)}）`))
       );
     }
-    renderScopedExportBar();
-
     const exportPanel = h('section', { class: 'panel span-2 ck-export-cabin' },
       h('div', { class: 'ck-export-top' },
         h('div', null,
-          h('h2', null, '备份与导出'),
           h('p', { style: 'margin:.18rem 0 0;color:var(--muted);font-size:.83rem' }, '进度与笔记保存在当前浏览器。换设备或清理浏览器数据前，请先导出 JSON 备份。'),
           backupStatusHost),
         h('div', { class: 'backup-actions' },
@@ -1074,6 +1114,7 @@
 
     const sideToggleEl = typeof hooks.makeSidebarToggle === 'function' ? hooks.makeSidebarToggle() : null;
     const homeBtnEl = typeof hooks.makeHomeBtn === 'function' ? hooks.makeHomeBtn() : null;
+    for (const id of expandedSections) prepareSection(id);
 
     replaceKids(viewEl,
       h('header', { class: 'topbar two-col' },
@@ -1083,8 +1124,8 @@
           h('h1', null, '我的学习数据'),
           h('span', { class: 'crumb-sub num' }, todayDateKey.replaceAll('-', ' / '))),
         h('div', { class: 'top-actions' },
-          h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(settingsPanel), 'aria-label': '学习偏好' }, icon('sliders', 'sm'), h('span', null, '学习偏好')),
-          h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(exportPanel), 'aria-label': '备份与导出' }, icon('download', 'sm'), h('span', null, '备份与导出')),
+          h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(settingsPanel), 'aria-label': '学习偏好', 'aria-controls': 'ck-settings' }, icon('sliders', 'sm'), h('span', null, '学习偏好')),
+          h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(exportPanel), 'aria-label': '备份与导出', 'aria-controls': 'ck-backup' }, icon('download', 'sm'), h('span', null, '备份与导出')),
           h('a', { class: 'btn quiet', href: '../vocabulary.html', 'aria-label': '打印词表' }, icon('print', 'sm'), h('span', null, '打印词表')),
           h('button', {
             type: 'button',
@@ -1094,14 +1135,12 @@
       h('div', { class: 'page-pad' },
         h('div', { class: 'ck-grid' },
           hero,
-          heroLeftPanel,
-          heroRightPanel,
-          forecastPanel,
-          leechPanel,
-          matrixPanel,
-          favoritesPanel,
-          settingsPanel,
-          exportPanel))
+          fold('review', 'loop', '复习安排', reviewSummary, forecastPanel, leechPanel),
+          fold('stats', 'spark', '学习记录', totalActiveDays ? `连续 ${curStreak} 天 · 已标记 ${fmt(gradedTotal)} 词` : '学习日历与记忆分布', heroLeftPanel, heroRightPanel),
+          fold('words', 'bookmark', '我的词表', collectionSummary, collections, favoritesPanel),
+          fold('chapters', 'list', '章节进度', seen ? `已浏览 ${fmt(seen)} / ${fmt(S.words.length)} 词` : `${S.chapters.length} 章 · ${fmt(S.words.length)} 词`, matrixPanel),
+          fold('settings', 'sliders', '学习偏好', goalSummary, settingsPanel),
+          fold('backup', 'download', '备份与导出', backupSummary, exportPanel)))
     );
   }
 

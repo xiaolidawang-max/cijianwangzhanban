@@ -99,19 +99,32 @@ html[data-theme="dark"] [data-route="mine"].workspace {
   --ck-green: #103f36;
   --ck-tint: #191d1b;
 }
-[data-route="mine"] > .page-pad { max-width: 1240px; align-self: center; padding: clamp(1rem, 2.5vw, 2.4rem) clamp(1rem, 3.1vw, 3.4rem) 4rem; }
-[data-route="mine"] .ck-grid {
+[data-route="mine"] > .page-pad { max-width: 1090px; align-self: center; padding: clamp(1rem, 2.5vw, 2.4rem) clamp(1rem, 3.1vw, 3.4rem) 4rem; }
+[data-route="mine"] .ck-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+.ck-fold { border-bottom: 1px solid var(--line); scroll-margin-top: calc(var(--topbar-h) + .85rem); min-width: 0; }
+.ck-fold > summary {
+  display: flex; align-items: center; gap: .82rem; padding: .9rem .88rem;
+  min-height: 4.2rem; cursor: pointer; list-style: none;
+  scroll-margin-top: calc(var(--topbar-h) + .85rem);
+}
+.ck-fold > summary::-webkit-details-marker { display: none; }
+.ck-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+.ck-fold > summary > .i { color: var(--accent-2); }
+.ck-fold-title { color: var(--ink); font-size: 1rem; font-weight: 600; letter-spacing: .045em; flex: none; }
+.ck-fold-hint { color: var(--muted); text-align: right; font-size: .85rem; margin-left: auto; text-wrap: balance; }
+.ck-fold > summary .ck-chevron { width: 16px; height: 16px; color: var(--muted); }
+.ck-fold[open] > summary .ck-chevron { transform: rotate(180deg); }
+.ck-fold[open] > summary .ck-fold-title, .ck-fold > summary:hover .ck-fold-title { color: var(--accent-2); }
+.ck-panels {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2rem clamp(1.4rem, 3.6vw, 3.6rem);
+  gap: 1.55rem clamp(1.4rem, 3.6vw, 3.6rem); padding: .65rem .88rem 1.7rem;
 }
-.ck-grid > .panel {
+.ck-panels > .panel {
   border: 0; border-radius: 0; box-shadow: none; background: none;
-  padding: 1.2rem 0 0; border-top: 1px solid var(--line-2);
-  min-width: 0; max-width: 100%; scroll-margin-top: calc(var(--topbar-h) + .8rem);
+  padding: 0; min-width: 0; max-width: 100%;
 }
-.ck-grid > .panel:focus { outline: none; }
-.ck-grid h2, .ck-grid > .panel h2 {
-  margin: 0; font-size: 1.16rem; font-weight: 650; letter-spacing: .05em;
+.ck-grid h2, .ck-panels .panel h2 {
+  margin: 0; font-size: 1.02rem; font-weight: 600; letter-spacing: .04em;
   color: var(--ink); line-height: 1.45;
 }
 .ck-head-row {
@@ -119,7 +132,7 @@ html[data-theme="dark"] [data-route="mine"].workspace {
   gap: .7rem; flex-wrap: wrap; margin-bottom: 1rem;
 }
 .ck-grid .panel > h2 { margin-bottom: .8rem; }
-.ck-lead { background: var(--ck-tint); overflow: hidden; border-radius: 14px; min-width: 0; box-shadow: 0 1px 0 var(--line-2); }
+.ck-lead { margin-bottom: 1rem; overflow: hidden; border-radius: 14px; min-width: 0; }
 .ck-cover {
   background: var(--ck-green); color: #fffdf6;
   display: grid; grid-template-columns: minmax(0, 1fr) auto;
@@ -151,7 +164,7 @@ html[data-theme="dark"] [data-route="mine"].workspace {
 .ck-dial-fill { stroke: var(--ck-gold); stroke-width: 4; transform: rotate(-90deg); transform-origin: center; }
 .ck-dial:hover .ck-dial-label { text-decoration: underline; text-underline-offset: 3px; }
 .ck-cover :focus-visible { outline: 2px solid var(--ck-gold); outline-offset: 3px; }
-.ck-collections { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 1.15rem 0; }
+.ck-collections { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 1.15rem 0; background: var(--ck-tint); border-radius: var(--r); }
 .ck-collections a { display: grid; justify-items: center; align-content: start; gap: .3rem; color: var(--muted); font-size: .82rem; text-decoration: none; }
 .ck-collections small { text-align: center; font-size: .71rem; line-height: 1.4; text-wrap: balance; }
 .ck-collections a + a { border-left: 1px solid var(--line-2); }
@@ -162,8 +175,8 @@ html[data-theme="dark"] [data-route="mine"].workspace {
 .ck-calendar-intro { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .15rem .5rem; margin: -.2rem 0 1rem; }
 .ck-calendar-intro b { font: 500 1.85rem/1.2 Georgia,serif; color: var(--accent-2); }
 .ck-milestones { margin-top: auto; color: var(--muted); font-size: .8rem; }
-.ck-milestones summary { border-top: 1px solid var(--line); padding: .68rem 0; cursor: pointer; color: var(--ink-2); }
-.ck-milestones summary span { float: right; color: var(--muted); }
+.ck-milestones > div:first-child { border-top: 1px solid var(--line); padding: .68rem 0; color: var(--ink-2); }
+.ck-milestones > div:first-child span { float: right; color: var(--muted); }
 .ck-ms-list { display: flex; gap: .42rem; flex-wrap: wrap; margin-bottom: .6rem; }
 .ck-milestones small { font-size: .76rem; }
 .ck-medal { display: inline-flex; align-items: center; gap: .17rem; padding: .22rem .42rem; border-radius: 5px; background: var(--paper-3); font-size: .77rem; }
@@ -389,7 +402,7 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
 .ck-grid .heatmap { min-width: 0; }
 .ck-grid .ck-ch-mini::after { display: none; }
 @media (max-width: 1050px) {
-  [data-route="mine"] .ck-grid, .ck-grid .ch-matrix { grid-template-columns: minmax(0, 1fr); }
+  .ck-panels, .ck-grid .ch-matrix { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 849px) {
   [data-route="mine"] .top-actions .btn span { display: none; }
@@ -397,7 +410,11 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
 }
 @media (max-width: 600px) {
   [data-route="mine"] > .page-pad { padding: .8rem .92rem 2rem; }
-  [data-route="mine"] .ck-grid { gap: 1.45rem; }
+  .ck-lead { margin-bottom: .65rem; }
+  .ck-panels { padding: .55rem .25rem 1.25rem; }
+  .ck-fold > summary { min-height: 3.8rem; padding: .8rem .28rem; gap: .58rem; }
+  .ck-fold-title { font-size: .94rem; }
+  .ck-fold-hint { font-size: .78rem; }
   .ck-cover { grid-template-columns: 1fr; align-items: start; position: relative; padding: 1.22rem; gap: 0; }
   .ck-dial { position: absolute; top: 1.02rem; right: .9rem; width: 5.65rem; margin: 0; font-size: .61rem; line-height: 1.2; letter-spacing: 0; gap: .12rem; }
   .ck-dial b { font-size: 1.45rem; }
@@ -425,6 +442,8 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
   .ck-grid .ck-leech-main { gap: .22rem; }
 }
 @media (max-width: 360px) {
+  .ck-fold > summary { gap: .4rem; padding-inline: .15rem; }
+  .ck-fold-hint { font-size: .74rem; }
   [data-route="mine"] .top-actions .btn { width: 31px; }
   .ck-cover { padding: 1rem; }
   .ck-cover h2 { font-size: 1.2rem; min-height: 3.2rem; }
