@@ -2,13 +2,13 @@
   'use strict';
 
   const SVGNS = 'http://www.w3.org/2000/svg';
-  const WELCOME_KEY = 'cijian.brief.welcomed.v1';
   const SNOOZE_KEY = 'cijian.brief.snooze.v1';
   const LAST_BACKUP_KEY = 'cijian.lastBackupAt.v1';
 
   let forecastSpan = 14;
   let chapterSort = 'order';
   let exportScope = 'hard';
+  let activeForecastRO = null;
 
   function store() {
     return window.CijianStore;
@@ -89,7 +89,16 @@
     }, icon('speaker'));
   }
 
-  // ================= SAFE DATA ADAPTERS (Seamless with Wave 1 Store Extensions) =================
+  function weekdayMon0FromKey(dateKey) {
+    const parts = String(dateKey || '').split('-').map(Number);
+    if (parts.length === 3 && parts.every(Number.isFinite)) {
+      const d = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+      return (d.getDay() + 6) % 7;
+    }
+    return (new Date().getDay() + 6) % 7;
+  }
+
+  // ================= SAFE DATA ADAPTERS =================
   function getSrsMap(S) {
     if (typeof S.srsMap === 'function') return S.srsMap() || {};
     return S.ls.get('cijian.app.srs.v1', {}) || {};
@@ -111,14 +120,13 @@
     for (const w of S.words) {
       const st = m[w.id];
       const rec = srs[w.id];
-      const stage = rec?.stage ?? -1;
+      if (!st && !rec) continue;
+      const stage = rec?.stage ?? (st === 'good' ? 2 : st === 'vague' ? 1 : 0);
       if (st === 'again' || stage === 0) relearning++;
       else if (st === 'vague' || stage === 1) vague++;
-      else if (st === 'good') {
-        if (stage >= 4) longTerm++;
-        else if (stage === 3) stable++;
-        else consolidating++;
-      }
+      else if (stage >= 6) longTerm++;
+      else if (stage >= 4) stable++;
+      else consolidating++;
     }
     const graded = longTerm + stable + consolidating + vague + relearning;
     const goodSum = longTerm + stable + consolidating;
@@ -134,10 +142,7 @@
     }
     const srs = getSrsMap(S);
     return S.words
-      .filter(w => {
-        const rec = srs[w.id];
-        return Boolean(rec && (rec.leech || (rec.lapses || 0) >= 4));
-      })
+      .filter(w => Boolean(srs[w.id]?.leech))
       .sort((a, b) => (srs[b.id]?.lapses || 0) - (srs[a.id]?.lapses || 0));
   }
 
@@ -146,45 +151,11 @@
       const arr = S.forecastDays(days);
       if (Array.isArray(arr) && arr.length) return arr;
     }
-    const srs = getSrsMap(S);
-    const m = S.masteryMap();
-    const now = Date.now();
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const t0 = startOfToday.getTime();
-    const DAY = 86400000;
-
-    const buckets = Array.from({ length: days }, (_, offset) => {
-      const d = new Date(t0 + offset * DAY);
-      const mm = S.pad2(d.getMonth() + 1);
-      const dd = S.pad2(d.getDate());
-      const dateKey = `${d.getFullYear()}-${mm}-${dd}`;
-      const label = offset === 0 ? '今日' : offset === 1 ? '明天' : `${mm}/${dd}`;
+    return Array.from({ length: days }, (_, offset) => {
+      const dateKey = S.todayKey(-offset);
+      const label = offset === 0 ? '今日' : offset === 1 ? '明日' : dateKey.slice(5);
       return { offset, dateKey, label, isToday: offset === 0, count: 0, overdueCount: 0 };
     });
-
-    for (const w of S.words) {
-      const rec = srs[w.id];
-      const st = m[w.id];
-      if (!rec) {
-        if (st === 'again' || st === 'vague') {
-          buckets[0].count++;
-          buckets[0].overdueCount++;
-        }
-        continue;
-      }
-      if (!Number.isFinite(rec.dueAt)) continue;
-      if (rec.dueAt <= now) {
-        buckets[0].count++;
-        buckets[0].overdueCount++;
-      } else {
-        const dayIdx = Math.floor((rec.dueAt - t0) / DAY);
-        if (dayIdx >= 0 && dayIdx < days) {
-          buckets[dayIdx].count++;
-        }
-      }
-    }
-    return buckets;
   }
 
   function bestStreakFromActivity(actObj) {
@@ -215,132 +186,19 @@
     return 0;
   }
 
-  function fallbackScopedExport(S, scope, format) {
-    let picked = [];
-    if (scope === 'all') picked = S.words;
-    else if (scope === 'due') picked = S.dueWords();
-    else if (scope === 'leech') picked = getLeechWords(S);
-    else if (scope === 'hard') picked = S.hardWords();
-    else if (scope === 'fav') { const f = S.favSet(); picked = S.words.filter(w => f.has(w.id)); }
-    else if (scope === 'note') picked = S.words.filter(w => (S.noteOf(w) || '').trim());
-    if (!picked.length) return 0;
-
-    const dl = (filename, content, mime) => {
-      const blob = new Blob([content], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    };
-
-    if (format === 'anki') {
-      const esc = s => '"' + String(s || '').replace(/"/g, '""') + '"';
-      const rows = [
-        '#separator:comma',
-        '#html:false',
-        '#columns:Word,IPA,Meaning,Definition,Collocation,Note,Chapter'
-      ];
-      for (const w of picked) {
-        const cols = S.collocationsOf(w);
-        rows.push([
-          w.word,
-          w.ipa || '',
-          S.plainMeaning(w),
-          S.definitionEn(w),
-          cols.map(c => c.en + (c.zh ? ' — ' + c.zh : '')).join(' ; '),
-          (S.noteOf(w) || '').trim().replace(/\n+/g, ' ; '),
-          S.chapterName.get(w.chapter)
-        ].map(esc).join(','));
-      }
-      dl(`cijian-anki-${scope}-${S.todayKey(0)}.csv`, '\uFEFF' + rows.join('\n'), 'text/csv;charset=utf-8');
-      return picked.length;
-    }
-
-    const m = S.masteryMap();
-    const favs = S.favSet();
-    const lines = [`# 词间 · 词汇导出（${scope} · ${picked.length} 词）`, '', `导出日期：${S.todayKey(0)}`, ''];
-    for (const w of picked) {
-      const tags = [];
-      if (m[w.id] === 'again') tags.push('不认识');
-      if (m[w.id] === 'vague') tags.push('模糊');
-      if (favs.has(w.id)) tags.push('★');
-      lines.push(`- **${w.word}** ${w.ipa || ''} — ${S.plainMeaning(w)}${tags.length ? ' `[' + tags.join(' · ') + ']`' : ''}`);
-      const cols = S.collocationsOf(w);
-      if (cols.length) lines.push(`  - 搭配：${cols.map(c => `*${c.en}*` + (c.zh ? ' ' + c.zh : '')).join('；')}`);
-      const n = (S.noteOf(w) || '').trim();
-      if (n) lines.push(`  - 笔记：${n.replace(/\n+/g, ' / ')}`);
-    }
-    dl(`cijian-notes-${scope}-${S.todayKey(0)}.md`, lines.join('\n'), 'text/markdown;charset=utf-8');
-    return picked.length;
-  }
-
-  // ================= 1. CONTEXTUAL BRIEF STRIP (#/study Top Non-Intrusive Guide) =================
+  // ================= 1. COMPACT 1-LINE CONTEXTUAL BRIEF STRIP (#/study Top) =================
   function renderBriefStrip(ctx = {}) {
     const S = store();
     if (!S || !S.words?.length) return null;
-    if (ctx.deck) return null; // Never distract inside an active review/leech/hard deck
+    if (ctx.deck) return null;
 
     const nav = hash => {
       if (typeof ctx.navigate === 'function') ctx.navigate(hash);
       else location.hash = hash;
     };
 
-    const p = S.progress();
-    const totalSeen = S.chapters.reduce((sum, c) => sum + S.seenCount(p, c.id), 0);
-    const todayN = typeof ctx.todayCount === 'number' ? ctx.todayCount : S.todayCount();
     const dueN = typeof ctx.dueCount === 'number' ? ctx.dueCount : S.dueWords().length;
     const leechN = typeof ctx.leechCount === 'number' ? ctx.leechCount : getLeechWords(S).length;
-    const curGoal = typeof ctx.dailyGoal === 'number' ? ctx.dailyGoal : (S.opts.dailyGoal || 30);
-
-    // Case A: Brand-new user welcome & 1-click goal picker
-    if (!S.ls.get(WELCOME_KEY, false) && totalSeen <= 1 && todayN === 0 && dueN === 0) {
-      let stripEl;
-      const goalBtns = [15, 30, 50].map(g =>
-        h('button', {
-          type: 'button',
-          class: 'num',
-          'aria-pressed': String(curGoal === g),
-          onclick: e => {
-            S.opts.dailyGoal = g;
-            S.saveOpts();
-            S.sfx('tap');
-            stripEl.querySelectorAll('.ck-brief-goals button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
-            ctx.onSetGoal?.(g);
-          }
-        }, g + ' 词')
-      );
-
-      stripEl = h('aside', { class: 'ck-brief ck-brief-welcome', role: 'region', 'aria-label': '新用户学习向导' },
-        h('div', { class: 'ck-brief-main' },
-          h('span', { class: 'ck-brief-ico', 'aria-hidden': 'true' }, icon('book', 'sm')),
-          h('div', { class: 'ck-brief-copy' },
-            h('b', null, `欢迎来到词间 · ${S.chapters.length} 章 ${fmt(S.words.length)} 词图文双语工作台`),
-            h('small', null, '按 Space 听双语发音 · H 开启遮挡自测（P 键窥视）· 1 / 2 / 3 标记熟悉度排期'))),
-        h('div', { class: 'ck-brief-acts' },
-          h('div', { class: 'ck-brief-goals', role: 'group', 'aria-label': '设定每日目标' },
-            h('span', null, '每日目标'),
-            goalBtns),
-          h('button', {
-            type: 'button',
-            class: 'icon-btn bare',
-            style: 'width:28px;height:28px',
-            'aria-label': '关闭欢迎提示',
-            title: '不再显示',
-            onclick: () => {
-              S.ls.set(WELCOME_KEY, true);
-              stripEl.remove();
-              ctx.onDismiss?.();
-            }
-          }, icon('close', 'xs')))
-      );
-      return stripEl;
-    }
-
-    // Case B: Returning learner daily due / stubborn leech reminder
     const snoozedToday = S.ls.get(SNOOZE_KEY, '') === S.todayKey(0);
     if (snoozedToday || (dueN <= 0 && leechN < 3)) return null;
 
@@ -354,30 +212,30 @@
     if (dueN > 0) {
       stripEl = h('aside', { class: 'ck-brief ck-brief-due', role: 'region', 'aria-label': '今日到期复习提醒' },
         h('div', { class: 'ck-brief-main' },
-          h('span', { class: 'ck-brief-ico', 'aria-hidden': 'true' }, icon('spark', 'sm')),
+          h('span', { class: 'ck-brief-ico', 'aria-hidden': 'true' }, icon('spark', 'xs')),
           h('div', { class: 'ck-brief-copy' },
-            h('b', null, `今日有 ${dueN} 个到期词汇正处于最佳记忆巩固窗口`),
-            h('small', null, leechN > 0 ? `其中包含 ${leechN} 个高频易忘顽固词，建议优先清空到期队列` : '趁遗忘临界点前完成复习，可将词汇稳步推入长期记忆'))),
+            h('b', null, `今天有 ${dueN} 个词待复习`),
+            h('small', null, '可随时返回当前词卡'))),
         h('div', { class: 'ck-brief-acts' },
-          h('button', { type: 'button', class: 'btn primary', style: 'height:30px;padding:0 .75rem;font-size:.79rem', onclick: () => nav('#/study?deck=due') },
+          h('button', { type: 'button', class: 'btn primary', style: 'height:28px;padding:0 .7rem;font-size:.77rem', onclick: () => nav('#/study?deck=due') },
             `立即复习（${dueN}）`, icon('arrow', 'xs')),
-          leechN > 0 ? h('button', { type: 'button', class: 'btn', style: 'height:30px;padding:0 .65rem;font-size:.78rem', onclick: () => nav('#/study?deck=leech') },
-            `攻克顽固词（${leechN}）`) : null,
-          h('button', { type: 'button', class: 'btn quiet', style: 'height:30px;padding:0 .52rem;font-size:.76rem', onclick: snoozeToday }, '稍后'))
+          leechN > 0 ? h('button', { type: 'button', class: 'btn', style: 'height:28px;padding:0 .6rem;font-size:.76rem', onclick: () => nav('#/study?deck=leech') },
+            `顽固词（${leechN}）`) : null,
+          h('button', { type: 'button', class: 'btn quiet', style: 'height:28px;padding:0 .48rem;font-size:.74rem', onclick: snoozeToday }, '稍后'))
       );
       return stripEl;
     }
 
     stripEl = h('aside', { class: 'ck-brief ck-brief-due', role: 'region', 'aria-label': '顽固错词攻坚提醒' },
       h('div', { class: 'ck-brief-main' },
-        h('span', { class: 'ck-brief-ico', 'aria-hidden': 'true' }, icon('flame', 'sm')),
+        h('span', { class: 'ck-brief-ico', 'aria-hidden': 'true' }, icon('flame', 'xs')),
         h('div', { class: 'ck-brief-copy' },
-          h('b', null, `词库中累计了 ${leechN} 个多次遗忘的顽固高频错词`),
-          h('small', null, '开启专项拼写或语境挖空冲刺，可精准扫除提分盲区'))),
+          h('b', null, `累计 ${leechN} 个顽固高频错词`),
+          h('small', null, '试试听写或语境填空'))),
       h('div', { class: 'ck-brief-acts' },
-        h('button', { type: 'button', class: 'btn primary', style: 'height:30px;padding:0 .75rem;font-size:.79rem', onclick: () => nav('#/study?deck=leech') },
+        h('button', { type: 'button', class: 'btn primary', style: 'height:28px;padding:0 .7rem;font-size:.77rem', onclick: () => nav('#/study?deck=leech') },
           `顽固词特训（${leechN}）`, icon('arrow', 'xs')),
-        h('button', { type: 'button', class: 'btn quiet', style: 'height:30px;padding:0 .52rem;font-size:.76rem', onclick: snoozeToday }, '稍后'))
+        h('button', { type: 'button', class: 'btn quiet', style: 'height:28px;padding:0 .48rem;font-size:.74rem', onclick: snoozeToday }, '稍后'))
     );
     return stripEl;
   }
@@ -386,6 +244,11 @@
   function renderMine(viewEl, hooks = {}) {
     const S = store();
     if (!S || !viewEl) return;
+
+    if (activeForecastRO) {
+      activeForecastRO.disconnect();
+      activeForecastRO = null;
+    }
 
     const toast = msg => {
       if (typeof hooks.toast === 'function') hooks.toast(msg);
@@ -407,7 +270,10 @@
     const saved = S.ls.get(S.POS_KEY, null);
     const cur = saved && S.byId.get(saved.id);
     const favs = [...S.favSet()].map(id => S.byId.get(id)).filter(Boolean);
-    const dueCount = S.dueWords().length;
+    const dueList = S.dueWords();
+    const dueCount = dueList.length;
+    const dueByChapter = new Map();
+    for (const dw of dueList) dueByChapter.set(dw.chapter, (dueByChapter.get(dw.chapter) || 0) + 1);
     const hardCount = S.hardWords().length;
     const leeches = getLeechWords(S);
     const leechCount = leeches.length;
@@ -418,57 +284,83 @@
     const meaningCount = S.countCustomMeanings();
     const pyr = getMemoryPyramid(S);
     const mastery = S.masteryMap();
+    const gradedTotal = (pyr.longTerm || 0) + (pyr.stable || 0) + (pyr.consolidating || 0) + (pyr.vague || 0) + (pyr.relearning || 0);
 
-    // ---- 1. Accessible 84-Day Calendar Heatmap & Streak Milestones ----
+    // ---- 1. Accessible 16-Week Calendar Heatmap (04:00 Aligned + Roving Tabindex!) ----
     const act = S.ls.get(S.ACT_KEY, {}) || {};
     const { best: bestStreak, totalDays: totalActiveDays } = bestStreakFromActivity(act);
     const curStreak = S.streakDays();
     const effectiveBest = Math.max(bestStreak, curStreak);
 
-    const todayDow = (new Date().getDay() + 6) % 7; // Mon=0..Sun=6
-    const totalSlots = 11 * 7 + (todayDow + 1);
+    const todayDateKey = S.todayKey(0);
+    const todayDow = weekdayMon0FromKey(todayDateKey); // Mon=0..Sun=6 synced to 04:00 AM study day!
+    const HM_WEEKS = 16;
+    const totalSlots = (HM_WEEKS - 1) * 7 + (todayDow + 1);
     const hmDetailEl = h('div', { class: 'ck-hm-detail num', role: 'status', 'aria-live': 'polite' });
     const cells = [];
-    let activeDays84 = 0, totalOps84 = 0;
-    const todayDateKey = S.todayKey(0);
+    const cellMeta = [];
+    let activeDaysSpan = 0, totalOpsSpan = 0;
+    let selectedHmIdx = totalSlots - 1;
 
-    function showHmDay(dateStr, count, cellEl) {
-      cells.forEach(c => c.classList.toggle('is-selected', c === cellEl));
+    function selectHmIndex(idx, moveFocus = false) {
+      if (idx < 0 || idx >= cells.length) return;
+      selectedHmIdx = idx;
+      cells.forEach((c, i) => {
+        const on = i === idx;
+        c.classList.toggle('is-selected', on);
+        c.setAttribute('tabindex', on ? '0' : '-1');
+      });
+      const { k, n } = cellMeta[idx];
       const goal = S.opts.dailyGoal || 30;
-      const badge = count >= goal ? ' · 已达成每日目标' : count > 0 ? ' · 有学习记录' : ' · 当日未打卡';
+      const badge = n >= goal ? ' · 已达成每日目标' : n > 0 ? ' · 有学习记录' : ' · 当日未打卡';
       replaceKids(hmDetailEl,
         h('span', null, '选中日期：'),
-        h('b', null, dateStr),
-        h('span', null, ` · 学习 ${count} 词${badge}`)
+        h('b', null, k),
+        h('span', null, ` · 学习 ${n} 词${badge}`)
       );
+      if (moveFocus) cells[idx]?.focus();
     }
 
-    for (let d = totalSlots - 1; d >= 0; d--) {
+    for (let d = totalSlots - 1, idx = 0; d >= 0; d--, idx++) {
       const k = S.todayKey(d);
       const n = act[k] || 0;
-      if (n > 0) { activeDays84++; totalOps84 += n; }
+      if (n > 0) { activeDaysSpan++; totalOpsSpan += n; }
       const lvl = n >= 20 ? 4 : n >= 10 ? 3 : n >= 4 ? 2 : n >= 1 ? 1 : 0;
       const tip = `${k} · 已学 ${n} 词`;
+      const myIdx = idx;
+      cellMeta.push({ k, n });
       const cell = h('span', {
         class: 'hm-cell' + (k === todayDateKey ? ' is-selected' : ''),
-        tabindex: '0',
-        role: 'button',
+        tabindex: k === todayDateKey ? '0' : '-1',
+        role: 'gridcell',
         'data-l': String(lvl),
-        'data-tip': tip,
         title: tip,
         'aria-label': tip,
-        onclick: () => showHmDay(k, n, cell),
-        onfocus: () => showHmDay(k, n, cell),
+        onmouseenter: () => selectHmIndex(myIdx, false),
+        onclick: () => selectHmIndex(myIdx, true),
+        onfocus: () => selectHmIndex(myIdx, false),
         onkeydown: e => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          let target = -1;
+          if (e.key === 'ArrowUp') target = myIdx - 1;
+          else if (e.key === 'ArrowDown') target = myIdx + 1;
+          else if (e.key === 'ArrowLeft') target = myIdx - 7;
+          else if (e.key === 'ArrowRight') target = myIdx + 7;
+          else if (e.key === 'Home') target = 0;
+          else if (e.key === 'End') target = cells.length - 1;
+          else if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            showHmDay(k, n, cell);
+            selectHmIndex(myIdx, false);
+            return;
+          }
+          if (target >= 0 && target < cells.length) {
+            e.preventDefault();
+            selectHmIndex(target, true);
           }
         }
       });
       cells.push(cell);
     }
-    showHmDay(todayDateKey, act[todayDateKey] || 0, cells[cells.length - 1]);
+    selectHmIndex(cells.length - 1, false);
 
     const MILESTONES = [
       [3, '3天 · 初识'],
@@ -493,6 +385,24 @@
       ))
     );
 
+    const startFiveMinSprint = () => {
+      S.opts.sprintSize = 15;
+      S.saveOpts();
+      S.sfx('tap');
+      nav('#/study?mode=card&c=' + encodeURIComponent(cur?.chapter || S.chapters[0].id));
+    };
+
+    const onboardCard = (gradedTotal === 0 && totalActiveDays === 0)
+      ? h('section', { class: 'ck-onboard-card span-2', 'aria-label': '新手启航向导' },
+          h('div', { class: 'ck-onboard-copy' },
+            h('p', { class: 'eyebrow' }, '今日学习'),
+            h('h3', null, '从 15 个单词开始'),
+            h('p', null, `以 15 词为一组精读并标记「不认识 / 模糊 / 已掌握 / 熟词」，系统会自动点亮下方的记忆金字塔、未来 14 天复习曲线与顽固词雷达。`)),
+          h('div', { class: 'ck-onboard-acts' },
+            h('button', { type: 'button', class: 'btn primary', onclick: startFiveMinSprint }, icon('zap', 'sm'), '学习 15 词'),
+            h('a', { class: 'btn', href: '#/study?mode=quiz&c=' + encodeURIComponent(S.chapters[0].id) }, icon('quiz', 'sm'), '先做 10 题摸底速测')))
+      : null;
+
     const heroLeftPanel = h('section', { class: 'panel' },
       h('h2', null, '正在学习与打卡热力'),
       h('div', { class: 'book' },
@@ -512,50 +422,64 @@
         progressRing(seenPct, 64),
         h('div', { class: 'heat-wrap' },
           h('div', { class: 'heat-head' },
-            h('span', null, '近 12 周活跃 ', h('b', { class: 'num' }, String(activeDays84)), ' 天 · 累计 ', h('b', { class: 'num' }, fmt(totalOps84)), ' 词'),
-            h('span', { class: 'hm-legend', 'aria-hidden': 'true' }, '少 ', [0, 1, 2, 3, 4].map(l => h('i', { class: 'hm-cell', 'data-l': String(l) })), ' 多')),
+            h('span', null, `近 ${HM_WEEKS} 周活跃 `, h('b', { class: 'num' }, String(activeDaysSpan)), ' 天 · 累计 ', h('b', { class: 'num' }, fmt(totalOpsSpan)), ' 词'),
+            h('span', { class: 'hm-legend', 'aria-hidden': 'true' }, '少 ', [0, 1, 2, 3, 4].map(l => h('i', { class: 'hm-legend-swatch', 'data-l': String(l) })), ' 多')),
           h('div', { class: 'hm-cal-row' },
             h('div', { class: 'hm-days', 'aria-hidden': 'true' }, h('span', null, '一'), h('span', null, ''), h('span', null, '三'), h('span', null, ''), h('span', null, '五'), h('span', null, ''), h('span', null, '日')),
-            h('div', { class: 'heatmap', role: 'group', 'aria-label': '近 12 周学习活跃热力图（可点击或按 Tab 查看每日明细）' }, cells)),
+            h('div', {
+              class: 'heatmap',
+              style: `--hm-cols:${HM_WEEKS}`,
+              role: 'grid',
+              'aria-label': `近 ${HM_WEEKS} 周学习活跃热力图（使用方向键查看每日明细）`
+            }, cells)),
           hmDetailEl)),
       milestonesEl
     );
 
-    // ---- 2. 5-Tier SRS Memory Pyramid & Retention Cockpit ----
+    // ---- 2. 5-Tier SRS Memory Pyramid (Scaled to Graded Pool + Book Coverage Sub-Bar) ----
     const unseenCount = Math.max(0, S.words.length - seen);
     const goalPerDay = Math.max(5, S.opts.dailyGoal || 30);
     const etaDays = unseenCount > 0 ? Math.ceil(unseenCount / goalPerDay) : 0;
-    const pyrTotal = Math.max(1, pyr.total || S.words.length);
+    const pyrBase = Math.max(1, gradedTotal);
     const pyrTiers = [
-      ['长期稳固', pyr.longTerm || 0, 'var(--ck-emerald)', '间隔 15–30 天以上'],
-      ['稳定掌握', pyr.stable || 0, 'var(--ck-teal)', '间隔 7 天以上'],
-      ['中期巩固', pyr.consolidating || 0, 'var(--ck-mint)', '间隔 3 天'],
-      ['短期模糊', pyr.vague || 0, 'var(--ck-amber)', '12 小时内待复现'],
-      ['重学 / 生词', pyr.relearning || 0, 'var(--ck-coral)', '10 分钟重学或高频遗忘']
+      ['长期稳固', pyr.longTerm || 0, 'var(--ck-emerald)', 'SRS 间隔 ≥ 60 天（已进入长时记忆）'],
+      ['稳定掌握', pyr.stable || 0, 'var(--ck-teal)', 'SRS 间隔 15–30 天（稳步巩固中）'],
+      ['中期巩固', pyr.consolidating || 0, 'var(--ck-mint)', 'SRS 间隔 3–7 天（短期向中期过渡）'],
+      ['短期模糊', pyr.vague || 0, 'var(--ck-amber)', 'SRS 间隔 1 天（近期需复现辨析）'],
+      ['重学 / 生词', pyr.relearning || 0, 'var(--ck-coral)', '10 分钟重学或高频遗忘词']
     ];
 
     const favStatVal = h('b', { class: 'num' }, String(favs.length));
-    const gradedTotal = (pyr.longTerm || 0) + (pyr.stable || 0) + (pyr.consolidating || 0) + (pyr.vague || 0) + (pyr.relearning || 0);
+    const bookTotal = Math.max(1, S.words.length);
+    const covGoodW = (((pyr.longTerm || 0) + (pyr.stable || 0) + (pyr.consolidating || 0)) / bookTotal * 100).toFixed(2);
+    const covHardW = (((pyr.vague || 0) + (pyr.relearning || 0)) / bookTotal * 100).toFixed(2);
+    const covSeenOnlyW = (Math.max(0, seen - gradedTotal) / bookTotal * 100).toFixed(2);
 
     const heroRightPanel = h('section', { class: 'panel' },
       h('h2', null, '五阶记忆金字塔与留存率'),
       h('div', { class: 'ck-pyr-hero' },
         h('div', { class: 'ck-pyr-kpi num' },
           h('b', null, gradedTotal > 0 ? (pyr.retentionPct || 0) + '%' : '—'),
-          h('span', null, gradedTotal > 0 ? '已标词汇记忆稳固率' : '标记熟悉度后自动统计稳固率')),
+          h('span', null, gradedTotal > 0 ? `已标 ${fmt(gradedTotal)} 词综合记忆稳固率` : '标记熟悉度后自动统计稳固率')),
         h('span', { class: 'ck-pyr-eta num' },
           etaDays > 0 ? `按每日 ${goalPerDay} 词 · 约 ${etaDays} 天学完全书` : '全书词汇已全部浏览！')),
       h('div', { class: 'ck-pyramid' },
         pyrTiers.map(([lbl, cnt, color, tip]) => {
-          const wPct = cnt > 0 ? Math.max(2, (cnt / pyrTotal) * 100).toFixed(2) : '0';
-          return h('div', { class: 'ck-pyr-row', title: `${lbl}：${cnt} 词（${tip}）` },
+          const sharePct = gradedTotal > 0 ? Math.round((cnt / pyrBase) * 100) : 0;
+          const wPct = cnt > 0 ? Math.max(4, (cnt / pyrBase) * 100).toFixed(1) : '0';
+          return h('div', { class: 'ck-pyr-row', title: `${lbl}：${cnt} 词（占已标词 ${sharePct}% · ${tip}）` },
             h('span', { class: 'ck-pyr-lbl' }, h('i', { style: `background:${color}` }), lbl),
             h('div', { class: 'ck-pyr-track' }, h('span', { class: 'ck-pyr-fill', style: `width:${wPct}%;background:${color}` })),
-            h('span', { class: 'ck-pyr-val num' }, fmt(cnt)));
+            h('span', { class: 'ck-pyr-val num' }, fmt(cnt), gradedTotal > 0 ? h('small', null, sharePct + '%') : null));
         }),
-        h('div', { style: 'display:flex;justify-content:space-between;font-size:.74rem;color:var(--faint);margin-top:.2rem', class: 'num' },
-          h('span', null, `已浏览 ${fmt(seen)} / ${fmt(S.words.length)} 词`),
-          h('span', null, `未标记新词 ${fmt(pyr.fresh ?? Math.max(0, S.words.length - seen))} 词`))),
+        h('div', { class: 'ck-cov-wrap' },
+          h('div', { class: 'ck-cov-head num' },
+            h('span', null, '全书进度 ', h('b', null, `${fmt(seen)} / ${fmt(S.words.length)}`), ` (${seenPct.toFixed(1)}%)`),
+            h('span', null, `未标记新词 ${fmt(pyr.fresh ?? Math.max(0, S.words.length - gradedTotal))} 词`)),
+          h('div', { class: 'ck-cov-track', 'aria-hidden': 'true' },
+            h('span', { style: `width:${covGoodW}%;background:var(--accent)` }),
+            h('span', { style: `width:${covHardW}%;background:var(--gold)` }),
+            h('span', { style: `width:${covSeenOnlyW}%;background:color-mix(in srgb, var(--faint) 40%, var(--paper-3))` })))),
       h('div', { class: 'ck-stats-6' },
         h('a', { class: 'stat', href: '#/study?deck=due' }, h('b', { class: 'num' }, String(dueCount)), h('span', null, '今日到期')),
         h('a', { class: 'stat', href: '#/study?deck=leech' }, h('b', { class: 'num' }, String(leechCount)), h('span', null, '顽固错词')),
@@ -565,35 +489,86 @@
         h('a', { class: 'stat', href: '#/lookup?scope=custom' }, h('b', { class: 'num' }, String(meaningCount)), h('span', null, '自编释义')))
     );
 
-    // ---- 3. Upcoming 7 / 14-Day Review Forecast SVG Bar Chart ----
+    // ---- 3. Responsive 7 / 14-Day Review Forecast SVG Chart + Floating Tooltip + Empty Onboarding ----
     const forecastHost = h('div');
     const fcSpanSeg = h('div', { class: 'seg compact', role: 'group', 'aria-label': '预测天数' });
 
-    function renderForecastSection() {
+    function renderForecastSection(hostWidth = 0) {
       replaceKids(fcSpanSeg, ...[[7, '未来 7 天'], [14, '未来 14 天']].map(([d, lbl]) =>
         h('button', {
           type: 'button',
           'aria-pressed': String(forecastSpan === d),
-          onclick: () => { forecastSpan = d; renderForecastSection(); }
+          onclick: () => { forecastSpan = d; renderForecastSection(forecastHost.clientWidth); }
         }, lbl)
       ));
 
       const buckets = getForecastDays(S, forecastSpan);
-      const maxVal = Math.max(10, ...buckets.map(b => b.count || 0));
       const totalUpcoming = buckets.reduce((s, b) => s + (b.count || 0), 0);
 
-      const W = 560, H = 176, padL = 22, padR = 22, topY = 24, baseY = 146, chartH = baseY - topY;
+      if (totalUpcoming === 0 && gradedTotal === 0) {
+        replaceKids(forecastHost,
+          h('div', { class: 'ck-fc-empty' },
+            h('b', null, '暂无未来复习排期曲线'),
+            h('p', null, '完成一组 15 词摸底微冲刺后，SRS v2 引擎将根据你的记忆稳定度自动规划未来 7 / 14 天复习负载。'),
+            h('button', { type: 'button', class: 'btn primary', onclick: startFiveMinSprint }, icon('zap', 'sm'), '学习 15 词')),
+          h('div', { class: 'ck-fc-foot' },
+            h('span', null, '未来 14 天预计待复习 0 词'),
+            h('span', null, '完成首批标记即刻生成曲线'))
+        );
+        return;
+      }
+
+      const effW = hostWidth || forecastHost.clientWidth || 540;
+      const isCompact = effW < 420;
+      const W = isCompact ? 340 : 560;
+      const H = isCompact ? 158 : 182;
+      const padL = 32, padR = 12, topY = 26, baseY = H - 28, chartH = baseY - topY;
+      const rawMax = Math.max(4, ...buckets.map(b => b.count || 0));
+      const maxVal = rawMax <= 10 ? Math.ceil(rawMax / 2) * 2 : Math.ceil(rawMax / 5) * 5;
       const slotW = (W - padL - padR) / buckets.length;
-      const barW = Math.min(28, Math.max(12, slotW * 0.58));
+      const barW = Math.min(isCompact ? 18 : 28, Math.max(9, slotW * 0.58));
 
       const readoutEl = h('span', { class: 'num' },
         `未来 ${forecastSpan} 天预计待复习共 `, h('b', { style: 'color:var(--ink)' }, fmt(totalUpcoming)), ' 词'
       );
+      const floatTip = h('div', { class: 'ck-fc-tip num', 'aria-hidden': 'true' });
 
-      const gridLines = [0, 0.5, 1].map(ratio => {
+      const ySteps = [0, 0.5, 1];
+      const gridLines = ySteps.flatMap(ratio => {
         const y = (baseY - chartH * ratio).toFixed(1);
-        return svgEl('line', { class: 'ck-fc-grid', x1: padL, y1: y, x2: W - padR, y2: y });
+        const val = Math.round(maxVal * ratio);
+        return [
+          svgEl('line', { class: 'ck-fc-grid', x1: padL, y1: y, x2: W - padR, y2: y }),
+          svgEl('text', { class: 'ck-fc-axis-lbl', x: padL - 6, y: (Number(y) + 3.5).toFixed(1) }, String(val))
+        ];
       });
+
+      const groupNodes = [];
+      let activeBarIdx = 0;
+
+      function activateBar(idx, showFloat = true, moveFocus = false) {
+        if (idx < 0 || idx >= buckets.length) return;
+        activeBarIdx = idx;
+        const b = buckets[idx];
+        const cnt = b.count || 0;
+        groupNodes.forEach((g, gi) => {
+          g.classList.toggle('is-active', gi === idx);
+          g.setAttribute('tabindex', gi === idx ? '0' : '-1');
+        });
+        replaceKids(readoutEl,
+          h('b', { style: 'color:var(--ink)' }, `${b.label}（${b.dateKey}）`),
+          ` · 待复习 ${cnt} 词`,
+          b.overdueCount ? `（含到期 ${b.overdueCount} 词）` : null
+        );
+        if (showFloat) {
+          const cxPct = ((padL + slotW * idx + slotW / 2) / W) * 100;
+          const clampedPct = Math.min(84, Math.max(16, cxPct));
+          floatTip.style.left = clampedPct.toFixed(1) + '%';
+          floatTip.textContent = `${b.label} ${b.dateKey.slice(5)} · ${cnt} 词` + (b.overdueCount ? ` (到期 ${b.overdueCount})` : '');
+          floatTip.classList.add('is-visible');
+        }
+        if (moveFocus) groupNodes[idx]?.focus();
+      }
 
       const barGroups = buckets.map((b, i) => {
         const cx = padL + slotW * i + slotW / 2;
@@ -602,46 +577,43 @@
         const y = baseY - hPx;
         const showTick = forecastSpan <= 7
           ? true
-          : (i === 0 || i === buckets.length - 1 || (i % 2 === 0 && i < buckets.length - 2));
-        const tickLabel = forecastSpan <= 7
-          ? b.label
-          : (b.isToday ? '今日' : (b.dateKey ? b.dateKey.slice(5) : String(b.label || '').split(/\s+/)[0]));
+          : (isCompact ? (i === 0 || i === 4 || i === 8 || i === 13) : (i === 0 || i % 3 === 0 || i === buckets.length - 1));
+        const tickLabel = b.isToday
+          ? '今日'
+          : (forecastSpan <= 7 ? b.label : (b.dateKey ? b.dateKey.slice(5) : String(b.label || '').split(/\s+/)[0]));
         const barCls = 'ck-fc-bar' + (cnt === 0 ? ' is-empty' : b.isToday ? (b.overdueCount > 0 ? ' is-overdue' : ' is-today') : '');
         const desc = `${b.dateKey}（${b.label}）：待复习 ${cnt} 词` + (b.overdueCount ? `（含到期/逾期 ${b.overdueCount} 词）` : '');
 
-        const selectBar = () => {
-          replaceKids(readoutEl,
-            h('b', { style: 'color:var(--ink)' }, `${b.label}（${b.dateKey}）`),
-            ` · 待复习 ${cnt} 词`,
-            b.overdueCount ? `（到期 ${b.overdueCount} 词）` : null
-          );
-        };
-
         const g = svgEl('g', {
           class: 'ck-fc-bar-group',
-          tabindex: '0',
+          tabindex: i === 0 ? '0' : '-1',
           role: 'button',
           'aria-label': desc
         },
           svgEl('title', {}, desc),
-          svgEl('rect', { x: (cx - slotW / 2).toFixed(1), y: topY - 12, width: slotW.toFixed(1), height: chartH + 34, fill: 'transparent' }),
+          svgEl('rect', { class: 'ck-fc-hit', x: (cx - slotW / 2 + 1).toFixed(1), y: (topY - 12).toFixed(1), width: Math.max(8, slotW - 2).toFixed(1), height: (chartH + 34).toFixed(1) }),
           svgEl('rect', { class: barCls, x: (cx - barW / 2).toFixed(1), y: y.toFixed(1), width: barW.toFixed(1), height: hPx.toFixed(1), rx: 4 }),
-          cnt > 0 ? svgEl('text', { class: 'ck-fc-val', x: cx.toFixed(1), y: Math.max(13, y - 5).toFixed(1) }, String(cnt)) : null,
-          showTick ? svgEl('text', { class: 'ck-fc-lbl' + (b.isToday ? ' is-today' : ''), x: cx.toFixed(1), y: baseY + 18 }, tickLabel) : null
+          cnt > 0 ? svgEl('text', { class: 'ck-fc-val', x: cx.toFixed(1), y: Math.max(15, y - 5).toFixed(1) }, String(cnt)) : null,
+          showTick ? svgEl('text', { class: 'ck-fc-lbl' + (b.isToday ? ' is-today' : ''), x: cx.toFixed(1), y: (baseY + 18).toFixed(1) }, tickLabel) : null
         );
-        g.addEventListener('mouseenter', selectBar);
-        g.addEventListener('focus', selectBar);
+        g.addEventListener('mouseenter', () => activateBar(i, true, false));
+        g.addEventListener('focus', () => activateBar(i, true, false));
         g.addEventListener('click', () => {
-          selectBar();
+          activateBar(i, true, false);
           if (b.isToday && cnt > 0) nav('#/study?deck=due');
         });
         g.addEventListener('keydown', e => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === 'ArrowRight') { e.preventDefault(); activateBar(Math.min(buckets.length - 1, i + 1), true, true); }
+          else if (e.key === 'ArrowLeft') { e.preventDefault(); activateBar(Math.max(0, i - 1), true, true); }
+          else if (e.key === 'Home') { e.preventDefault(); activateBar(0, true, true); }
+          else if (e.key === 'End') { e.preventDefault(); activateBar(buckets.length - 1, true, true); }
+          else if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            selectBar();
+            activateBar(i, true, false);
             if (b.isToday && cnt > 0) nav('#/study?deck=due');
           }
         });
+        groupNodes.push(g);
         return g;
       });
 
@@ -649,11 +621,19 @@
         class: 'ck-forecast-svg',
         viewBox: `0 0 ${W} ${H}`,
         role: 'img',
-        'aria-label': `未来 ${forecastSpan} 天待复习词汇分布柱状图`
+        'aria-label': `未来 ${forecastSpan} 天待复习词汇分布柱状图（使用左右方向键查看每日详情）`
       }, gridLines, barGroups);
 
+      const svgWrap = h('div', {
+        class: 'ck-forecast-svg-wrap',
+        onmouseleave: () => {
+          floatTip.classList.remove('is-visible');
+          groupNodes.forEach(g => g.classList.remove('is-active'));
+        }
+      }, floatTip, svg);
+
       replaceKids(forecastHost,
-        h('div', { class: 'ck-forecast-svg-wrap' }, svg),
+        svgWrap,
         h('div', { class: 'ck-fc-foot' },
           readoutEl,
           dueCount > 0
@@ -662,6 +642,25 @@
       );
     }
     renderForecastSection();
+
+    if (typeof ResizeObserver === 'function') {
+      let lastCompact = null;
+      activeForecastRO = new ResizeObserver(entries => {
+        if (!forecastHost.isConnected) {
+          activeForecastRO?.disconnect();
+          activeForecastRO = null;
+          return;
+        }
+        const w = entries[0]?.contentRect?.width || 0;
+        if (!w) return;
+        const compact = w < 420;
+        if (lastCompact !== null && compact !== lastCompact) {
+          renderForecastSection(w);
+        }
+        lastCompact = compact;
+      });
+      activeForecastRO.observe(forecastHost);
+    }
 
     const forecastPanel = h('section', { class: 'panel' },
       h('div', { class: 'ck-head-row' },
@@ -719,10 +718,10 @@
           }))
         : h('div', { class: 'ck-leech-empty' },
             h('b', { style: 'color:var(--ink);font-size:.92rem' }, '当前暂无顽固高频错词'),
-            h('span', null, '在拼写、测验或复习中多次遗忘的词汇会自动汇聚于此，方便考前一键集中爆破。'))
+            h('span', null, '在拼写、测验或复习中反复遗忘 4 次及以上的词汇会自动汇聚于此，方便考前集中爆破。'))
     );
 
-    // ---- 5. 22-Chapter Tri-Color Stacked Mastery Matrix ----
+    // ---- 5. 22-Chapter Tri-Color Stacked Mastery Matrix (With Mastery % + Due Badge) ----
     const matrixHost = h('div', { class: 'ch-matrix' });
     const chSortSeg = h('div', { class: 'seg compact', role: 'group', 'aria-label': '章节排序' });
 
@@ -750,7 +749,8 @@
           else if (st === 'again' || st === 'vague') hardN++;
         }
         const seenOnlyN = Math.max(0, sn - goodN - hardN);
-        return { c, no: idx + 1, tot: list.length, sn, goodN, hardN, seenOnlyN, masteryRatio: goodN / tot };
+        const chDue = dueByChapter.get(c.id) || 0;
+        return { c, no: idx + 1, tot: list.length, sn, goodN, hardN, seenOnlyN, chDue, masteryRatio: goodN / tot };
       });
 
       if (chapterSort === 'lowMastery') {
@@ -764,6 +764,7 @@
         const goodW = (r.goodN / t * 100).toFixed(1) + '%';
         const hardW = (r.hardN / t * 100).toFixed(1) + '%';
         const seenW = (r.seenOnlyN / t * 100).toFixed(1) + '%';
+        const pct = Math.round(r.masteryRatio * 100);
         const chHref = '#/study?c=' + encodeURIComponent(r.c.id);
         return h('div', {
           class: 'ck-ch-card',
@@ -772,10 +773,12 @@
           }
         },
           h('div', { class: 'cm-top' },
-            h('a', { href: chHref, style: 'color:inherit;text-decoration:none' },
+            h('a', { href: chHref, style: 'color:inherit;text-decoration:none;min-width:0;overflow:hidden;text-overflow:ellipsis' },
               h('b', null, S.pad2(r.no) + ' ' + r.c.name)),
-            h('small', { class: 'num' }, `${r.sn}/${r.tot} 已览`)),
-          h('div', { class: 'ck-ch-bar', title: `已掌握 ${r.goodN} · 生词/模糊 ${r.hardN} · 已浏览 ${r.sn}/${r.tot}` },
+            h('span', { style: 'display:inline-flex;align-items:center;gap:.35rem;flex:none' },
+              r.chDue ? h('span', { class: 'ck-ch-due-pill num', title: `本章有 ${r.chDue} 词今日到期` }, `到期 ${r.chDue}`) : null,
+              h('small', { class: 'num' }, `${pct}% · ${r.sn}/${r.tot}`))),
+          h('div', { class: 'ck-ch-bar', title: `已掌握 ${r.goodN} (${pct}%) · 生词/模糊 ${r.hardN} · 已浏览 ${r.sn}/${r.tot}` },
             r.goodN ? h('span', { class: 'b-good', style: 'width:' + goodW }) : null,
             r.hardN ? h('span', { class: 'b-hard', style: 'width:' + hardW }) : null,
             r.seenOnlyN ? h('span', { class: 'b-seen', style: 'width:' + seenW }) : null),
@@ -801,7 +804,7 @@
       matrixHost
     );
 
-    // ---- 6. Learning & Audio/SFX Settings Panel (100% Preserved) ----
+    // ---- 6. Learning & Audio/SFX Settings Panel ----
     const segOf = (items, curVal, onPick, silent = false) => {
       const grp = h('div', { class: 'seg compact' });
       const btns = items.map(([v, lbl, tip]) => {
@@ -861,7 +864,7 @@
         h('div', { class: 'setting' }, h('span', null, '发音与词表体例', h('small', null, '美式音标与 Jenny 发音 · 词头以《雅思词汇真经》英式拼写为主，英美异体拼写与高频异读词均已在词卡内双向标注兼容'))))
     );
 
-    // ---- 7. Favorites Quick Manager (100% Preserved) ----
+    // ---- 7. Favorites Quick Manager ----
     const favoritesPanel = (() => {
       const FAV_INIT = 60;
       let favItems = [...favs];
@@ -910,11 +913,10 @@
         favBody);
     })();
 
-    // ---- 8. Scoped Data Sovereignty & Print Vocabulary Cabin (Replaces dead ../v30 link!) ----
+    // ---- 8. Scoped Data Sovereignty, Accessible Import + Drag-Drop Restore Cabin ----
     const backupStatusHost = h('div');
     function renderBackupBadge() {
-      let raw = '';
-      try { raw = localStorage.getItem(LAST_BACKUP_KEY) || ''; } catch (_) {}
+      const raw = S.ls.get(LAST_BACKUP_KEY, '') || '';
       if (!raw) {
         replaceKids(backupStatusHost,
           h('span', { class: 'ck-backup-status is-stale' }, '尚未导出本地备份 · 建议定期导出 JSON 防浏览器缓存清理')
@@ -924,7 +926,7 @@
       const dt = Date.parse(raw);
       const daysAgo = Number.isFinite(dt) ? Math.floor((Date.now() - dt) / 86400000) : 0;
       const stale = daysAgo >= 7;
-      const dateText = raw.slice(0, 10);
+      const dateText = String(raw).slice(0, 10);
       replaceKids(backupStatusHost,
         h('span', { class: 'ck-backup-status' + (stale ? ' is-stale' : '') },
           stale ? `上次备份：${dateText}（已过 ${daysAgo} 天，建议更新备份）` : `上次本地备份：${dateText}`)
@@ -932,13 +934,62 @@
     }
     renderBackupBadge();
 
+    async function handleBackupFile(file) {
+      if (!file) return;
+      try {
+        const parsed = await S.parseBackupFile(file);
+        if (typeof hooks.openBackupConfirm === 'function') {
+          hooks.openBackupConfirm(parsed, () => refreshMine());
+        } else {
+          await S.applyBackupData(parsed.data);
+          syncThemeBtn();
+          toast('备份已合并恢复');
+          refreshMine();
+        }
+      } catch (err) {
+        S.sfx('error');
+        toast('读取备份失败：' + (err.message || '格式错误'));
+      }
+    }
+
+    const fileInput = h('input', {
+      type: 'file',
+      class: 'sr-only',
+      tabindex: '-1',
+      'aria-hidden': 'true',
+      accept: 'application/json,.json',
+      onchange: async e => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        await handleBackupFile(f);
+      }
+    });
+
+    const dropzoneEl = h('div', {
+      class: 'ck-dropzone',
+      role: 'region',
+      'aria-label': '拖放备份 JSON 文件恢复区',
+      ondragenter: e => { e.preventDefault(); dropzoneEl.classList.add('is-dragover'); },
+      ondragover: e => { e.preventDefault(); dropzoneEl.classList.add('is-dragover'); },
+      ondragleave: e => { if (!dropzoneEl.contains(e.relatedTarget)) dropzoneEl.classList.remove('is-dragover'); },
+      ondrop: async e => {
+        e.preventDefault();
+        dropzoneEl.classList.remove('is-dragover');
+        const f = e.dataTransfer?.files?.[0];
+        if (f) await handleBackupFile(f);
+      }
+    },
+      h('span', null, '将 ', h('b', null, 'cijian-backup-*.json'), ' 拖拽到此处，即可预览差异并无损合并恢复（不会覆盖更新的进度）。'),
+      h('button', { type: 'button', class: 'btn quiet', style: 'height:28px;font-size:.76rem', onclick: () => fileInput.click() }, icon('upload', 'xs'), '选择备份文件…')
+    );
+
     const EXPORT_SCOPES = [
       ['hard', '生词本'],
       ['leech', '顽固错词'],
       ['due', '今日到期'],
       ['fav', '我的收藏'],
       ['note', '带笔记词'],
-      ['all', '全书 3,623 词']
+      ['all', '全书']
     ];
     const scopeBarHost = h('div', { class: 'ck-scope-export-bar' });
 
@@ -950,9 +1001,10 @@
           h('div', { class: 'seg compact' }, EXPORT_SCOPES.map(([k, lbl]) =>
             h('button', {
               type: 'button',
+              class: 'num',
               'aria-pressed': String(exportScope === k),
               onclick: () => { exportScope = k; renderScopedExportBar(); }
-            }, `${lbl} (${countScopeWords(S, k)})`)
+            }, `${lbl} (${fmt(countScopeWords(S, k))})`)
           ))),
         h('div', { style: 'display:flex;align-items:center;gap:.42rem;flex-wrap:wrap' },
           h('button', {
@@ -960,23 +1012,19 @@
             class: 'btn',
             disabled: selCount === 0,
             onclick: () => {
-              const n = typeof S.exportScopedAnkiCsv === 'function'
-                ? S.exportScopedAnkiCsv(exportScope)
-                : fallbackScopedExport(S, exportScope, 'anki');
-              toast(n ? `已导出 Anki 词表（${n} 词）` : '所选范围暂无词条可导出');
+              const n = typeof S.exportScopedAnkiCsv === 'function' ? S.exportScopedAnkiCsv(exportScope) : 0;
+              toast(n ? `已导出 Anki 词表（${fmt(n)} 词）` : '所选范围暂无词条可导出');
             }
-          }, icon('download', 'xs'), `导出 Anki .csv（${selCount}）`),
+          }, icon('download', 'xs'), `导出 Anki .csv（${fmt(selCount)}）`),
           h('button', {
             type: 'button',
             class: 'btn',
             disabled: selCount === 0,
             onclick: () => {
-              const n = typeof S.exportScopedMarkdown === 'function'
-                ? S.exportScopedMarkdown(exportScope)
-                : fallbackScopedExport(S, exportScope, 'md');
-              toast(n ? `已导出 Markdown 笔记词表（${n} 词）` : '所选范围暂无词条可导出');
+              const n = typeof S.exportScopedMarkdown === 'function' ? S.exportScopedMarkdown(exportScope) : 0;
+              toast(n ? `已导出 Markdown 笔记词表（${fmt(n)} 词）` : '所选范围暂无词条可导出');
             }
-          }, icon('download', 'xs'), `导出 Markdown .md（${selCount}）`))
+          }, icon('download', 'xs'), `导出 Markdown .md（${fmt(selCount)}）`))
       );
     }
     renderScopedExportBar();
@@ -985,7 +1033,7 @@
       h('div', { class: 'ck-export-top' },
         h('div', null,
           h('p', { style: 'margin:0;color:var(--ink);font-weight:650;font-size:.92rem' }, '数据主权、备份恢复与印刷词表'),
-          h('p', { style: 'margin:.18rem 0 0;color:var(--muted);font-size:.83rem' }, '所有学习进度与笔记 100% 存储在本地浏览器，支持无损 JSON 合并恢复、分范围导出 Anki/Markdown 及极简打印背诵表。'),
+          h('p', { style: 'margin:.18rem 0 0;color:var(--muted);font-size:.83rem' }, '所有学习进度与笔记 100% 存储在本地浏览器，支持无损 JSON 合并恢复、分范围导出 Anki/Markdown 及 A4 默写印刷词表。'),
           backupStatusHost),
         h('div', { class: 'backup-actions' },
           h('button', {
@@ -993,42 +1041,23 @@
             class: 'btn primary',
             onclick: () => {
               S.exportAllBackup();
-              try { localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString()); } catch (_) {}
+              S.ls.set(LAST_BACKUP_KEY, new Date().toISOString());
               renderBackupBadge();
               toast('已导出全量 JSON 备份');
             }
           }, icon('download', 'sm'), '导出全部备份'),
-          h('label', { class: 'btn', style: 'cursor:pointer' },
-            icon('upload', 'sm'), '导入备份',
-            h('input', {
-              type: 'file',
-              accept: 'application/json,.json',
-              hidden: true,
-              onchange: async e => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (!f) return;
-                try {
-                  const parsed = await S.parseBackupFile(f);
-                  if (typeof hooks.openBackupConfirm === 'function') {
-                    hooks.openBackupConfirm(parsed, () => refreshMine());
-                  } else {
-                    await S.applyBackupData(parsed.data);
-                    syncThemeBtn();
-                    toast('备份已合并恢复');
-                    refreshMine();
-                  }
-                } catch (err) {
-                  S.sfx('error');
-                  toast('读取备份失败：' + (err.message || '格式错误'));
-                }
-              }
-            })),
+          h('button', {
+            type: 'button',
+            class: 'btn',
+            onclick: () => fileInput.click()
+          }, icon('upload', 'sm'), '导入备份'),
+          fileInput,
           h('a', {
             class: 'btn',
             href: '../vocabulary.html',
-            title: '打开单页极简印刷级离线词表（支持分列遮盖与纸质打印）'
+            title: '打开单页极简印刷级离线词表（支持 A4 双栏默写印刷与双语跟读）'
           }, icon('print', 'sm'), '极简印刷词表'))),
+      dropzoneEl,
       scopeBarHost
     );
 
@@ -1040,7 +1069,7 @@
         h('div', { class: 'crumb' },
           sideToggleEl,
           homeBtnEl,
-          h('h1', null, '我的学习驾驶舱'),
+          h('h1', null, '我的学习数据'),
           h('span', { class: 'crumb-sub num' }, `·  连续学习 ${curStreak} 天 · 今日已学 ${S.todayCount()} / ${S.opts.dailyGoal || 30} 词`)),
         h('div', { class: 'top-actions' },
           h('a', { class: 'btn quiet', href: '../vocabulary.html', title: '打开单页印刷级离线词表' }, icon('print', 'xs'), '印刷词表'),
@@ -1051,6 +1080,7 @@
           }, icon('cinema', 'sm'), '沉浸剧场'))),
       h('div', { class: 'page-pad' },
         h('div', { class: 'ck-grid' },
+          onboardCard,
           heroLeftPanel,
           heroRightPanel,
           forecastPanel,

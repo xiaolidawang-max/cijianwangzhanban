@@ -6,25 +6,27 @@
   <meta name="theme-color" content="#f7f6f2">
   <title>极简词表与打印 · 词间</title>
   <link rel="icon" href="assets/cijian.ico">
-  <link rel="stylesheet" href="./v30/assets/site-design.css?v=35">
-  <link rel="stylesheet" href="vocabulary.css?v=35">
+  <link rel="stylesheet" href="./v30/assets/site-design.css?v=37">
+  <link rel="stylesheet" href="vocabulary.css?v=37">
   <script>
     (function () {
       var el = document.createElement('link');
       el.rel = 'stylesheet';
-      el.href = location.protocol === 'file:' ? './app/fonts-inline.css?v=35' : './app/fonts.css?v=35';
+      el.href = location.protocol === 'file:' ? './app/fonts-inline.css?v=37' : './app/fonts.css?v=37';
       document.head.appendChild(el);
     })();
   </script>
-  <script src="./v30/assets/cijian-theme.js?v=35"></script>
-  <script src="./v30/assets/chapter-review.js?v=35" defer></script>
-  <script src="./v30/assets/export-personal-meanings.js?v=35" defer></script>
-  <script src="./v30/assets/word-notes-store.js?v=35" defer></script>
-  <script src="./v30/assets/simple-meanings-store.js?v=35" defer></script>
-  <script src="./app/personal-edits.js?v=35" defer></script>
-  <script src="vocabulary-data.js?v=35" defer></script>
-  <script src="vocabulary.js?v=35" defer></script>
-  <script src="./v30/assets/cijian-motion.js?v=35" defer></script>
+  <script defer src="./app/updates.js?v=37"></script>
+  <script src="./v30/assets/cijian-theme.js?v=37"></script>
+  <script src="./v30/assets/chapter-review.js?v=37" defer></script>
+  <script src="./v30/assets/export-personal-meanings.js?v=37" defer></script>
+  <script src="./v30/assets/word-notes-store.js?v=37" defer></script>
+  <script src="./v30/assets/simple-meanings-store.js?v=37" defer></script>
+  <script src="./app/personal-edits.js?v=37" defer></script>
+  <script src="./app/zh-audio-manifest.js?v=37" defer></script>
+  <script src="./v30/assets/chinese-audio.js?v=37" defer></script>
+  <script src="vocabulary-data.js?v=37" defer></script>
+  <script src="vocabulary.js?v=37" defer></script>
 </head>
 <body>
   <a class="vocab-skip" href="#vocabulary">跳到词汇表</a>
@@ -108,15 +110,19 @@
         </div>
         <label class="chapter-search">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
-          <input id="search" type="search" aria-label="按英文单词、中文释义或笔记搜索" placeholder="搜索单词、释义或笔记">
+          <input id="search" type="search" aria-label="按英文单词、中文释义或笔记搜索" placeholder="搜索本章单词、释义或笔记">
         </label>
-        <button id="play-chapter" type="button">
-          <svg class="ui-icon" aria-hidden="true"><use href="#icon-play"></use></svg>
-          <span>全章朗读</span>
-        </button>
-        <button id="print-chapter" class="print-btn" type="button" title="打印当前词表（可先点列标题眼睛图标隐藏英文或中文，打印 A4 默写自测卷）">
+        <div class="playback-strip" role="group" aria-label="朗读控制">
+          <button id="play-chapter" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-play"></use></svg>
+            <span>全章朗读</span>
+          </button>
+          <button id="toggle-bilingual" class="toolbar-pill" type="button" aria-pressed="false" title="切换中英双语朗读（英语后播报中文释义）">中英</button>
+          <button id="chapter-rate" class="toolbar-pill rate-pill" type="button" title="切换朗读语速（0.8× / 1.0× / 1.2× / 1.5×）">1.0×</button>
+        </div>
+        <button id="print-chapter" class="print-btn" aria-label="打印默写" type="button" aria-haspopup="dialog" aria-controls="print-studio" title="打开 A4 打印与默写工坊（支持双栏默写卷与防剧透设置）">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-print"></use></svg>
-          <span>打印默写词表</span>
+          <span>打印默写</span>
         </button>
       </div>
     </div>
@@ -136,17 +142,39 @@
     </aside>
 
     <main id="vocabulary" class="workspace" aria-labelledby="current-chapter" tabindex="-1">
+      <header class="print-sheet-header" aria-hidden="true">
+        <div class="psh-top">
+          <span class="psh-brand">词间 · 雅思词汇真经</span>
+          <span id="print-sheet-mode" class="psh-mode"></span>
+          <span id="print-sheet-date" class="psh-date"></span>
+        </div>
+        <div class="psh-title-row">
+          <h2 id="print-sheet-title"></h2>
+          <span id="print-sheet-count" class="psh-count"></span>
+        </div>
+        <div class="psh-meta" id="print-sheet-meta">
+          <span>姓名 ________________</span>
+          <span>用时 ________ 分钟</span>
+          <span>得分 ________ / ________</span>
+        </div>
+      </header>
 
-      <p class="scroll-hint">横向滑动查看笔记</p>
+      <div class="mobile-mask-bar" role="group" aria-label="列显示遮罩快捷切换">
+        <span class="mmb-label">自测遮罩</span>
+        <button type="button" class="mmb-btn" data-proxy-toggle="word" aria-pressed="false">遮英文</button>
+        <button type="button" class="mmb-btn" data-proxy-toggle="meaning" aria-pressed="false">遮中文</button>
+        <button type="button" class="mmb-btn" data-proxy-toggle="note" aria-pressed="false">遮笔记</button>
+      </div>
+
       <div class="table-scroller" tabindex="0" role="region" aria-label="词汇表">
-        <table>
+        <table id="vocab-table">
           <caption class="sr-only">雅思词汇真经单词表</caption>
           <colgroup>
             <col class="col-number">
             <col class="col-audio">
             <col class="col-word">
             <col class="col-meaning">
-            <col>
+            <col class="col-note">
           </colgroup>
           <thead>
             <tr>
@@ -154,7 +182,7 @@
               <th scope="col"><span class="sr-only">发音</span></th>
               <th scope="col" class="visibility-heading">
                 <span class="column-heading">
-                  <span>单词</span>
+                  <span>单词与音标</span>
                   <button id="toggle-word-column" class="visibility-toggle" type="button" aria-label="隐藏英文单词" aria-controls="words" aria-pressed="false" title="隐藏英文单词">
                     <svg aria-hidden="true"><use href="#icon-eye"></use></svg>
                   </button>
@@ -181,14 +209,19 @@
           <tbody id="words"></tbody>
         </table>
       </div>
+      <div id="load-more-wrap" class="load-more-wrap" hidden>
+        <button id="load-more" type="button" class="load-more-btn"></button>
+        <button id="load-all" type="button" class="load-more-sub">显示全部</button>
+      </div>
       <p id="audio-status" class="sr-only" role="status"></p>
       <noscript><p>启用 JavaScript 后即可查看词汇和播放音频。</p></noscript>
     </main>
   </div>
+
   <dialog class="word-detail" id="word-detail" aria-labelledby="detail-word">
     <header class="detail-header">
       <div class="detail-bar">
-        <span id="detail-chapter" lang="en"></span>
+        <span id="detail-chapter"></span>
         <div class="detail-actions">
           <div class="detail-action">
             <button id="detail-visibility-trigger" class="visibility-toggle" type="button" aria-controls="detail-visibility-panel" aria-expanded="false" aria-label="显示选项">
@@ -204,8 +237,9 @@
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-settings"></use></svg><span>播放</span>
             </button>
             <div id="detail-playback-panel" class="detail-menu detail-playback-panel" role="group" aria-label="播放设置" hidden>
-              <label class="playback-autoplay"><input id="detail-autoplay" type="checkbox"> 自动播放</label>
-              <label class="playback-repeat">播放次数 <input id="detail-repeat" type="number" min="1" step="1" value="1"></label>
+              <label class="playback-autoplay"><input id="detail-autoplay" type="checkbox"> 切词自动播放</label>
+              <label class="playback-autoplay"><input id="detail-bilingual" type="checkbox"> 中英双语朗读</label>
+              <label class="playback-repeat">播放次数 <input id="detail-repeat" type="number" min="1" max="5" step="1" value="1"></label>
               <div class="playback-rate">
                 <label for="detail-rate">播放速度</label>
                 <output id="detail-rate-value" for="detail-rate">1.0×</output>
@@ -258,6 +292,57 @@
       </div>
     </footer>
   </dialog>
+
+  <dialog class="print-studio-dialog" id="print-studio" aria-labelledby="print-studio-title">
+    <header class="ps-head">
+      <div>
+        <h2 id="print-studio-title">A4 打印与默写工坊</h2>
+        <p id="ps-scope-summary" class="ps-sub"></p>
+      </div>
+      <button class="detail-close" id="ps-close" type="button" aria-label="关闭打印工坊" title="关闭（Esc）">×</button>
+    </header>
+    <div class="ps-body">
+      <div class="ps-presets" role="radiogroup" aria-label="打印版式">
+        <button type="button" class="ps-preset" role="radio" aria-checked="true" data-preset="dictation-en">
+          <span class="ps-preset-tag">默写推荐</span>
+          <strong>A4 双栏 · 默英文卷</strong>
+          <small>留出英文拼写横线，显示中文释义；自动隐藏笔记防剧透</small>
+        </button>
+        <button type="button" class="ps-preset" role="radio" aria-checked="false" data-preset="dictation-zh">
+          <span class="ps-preset-tag">默写推荐</span>
+          <strong>A4 双栏 · 默中文卷</strong>
+          <small>显示英文与音标，留出中文默写横线；自动隐藏笔记防剧透</small>
+        </button>
+        <button type="button" class="ps-preset" role="radio" aria-checked="false" data-preset="compact-2col">
+          <span class="ps-preset-tag">高密省纸</span>
+          <strong>A4 双栏 · 便携速记表</strong>
+          <small>双栏中英对照，可选音标，适合随身复习</small>
+        </button>
+        <button type="button" class="ps-preset" role="radio" aria-checked="false" data-preset="full-notes">
+          <span class="ps-preset-tag">含个人笔记</span>
+          <strong>A4 单栏 · 归档复盘表</strong>
+          <small>保留完整笔记与当前页面列隐藏状态，适合深度复盘</small>
+        </button>
+      </div>
+      <div class="ps-opts" role="group" aria-label="打印细节选项">
+        <label class="ps-opt"><input id="ps-opt-ipa" type="checkbox" checked> 显示音标 IPA</label>
+        <label class="ps-opt"><input id="ps-opt-checks" type="checkbox" checked> 打印自测勾选框 ☐</label>
+        <label class="ps-opt"><input id="ps-opt-hide-notes" type="checkbox" checked> 隐藏笔记防剧透</label>
+        <label class="ps-opt"><input id="ps-opt-meta" type="checkbox" checked> 顶部打印姓名 / 得分栏</label>
+      </div>
+    </div>
+    <footer class="ps-foot">
+      <span id="ps-estimate" class="ps-estimate"></span>
+      <div class="ps-foot-actions">
+        <button type="button" id="ps-cancel" class="ps-btn-ghost">取消</button>
+        <button type="button" id="ps-confirm" class="ps-btn-primary">
+          <svg class="ui-icon" aria-hidden="true"><use href="#icon-print"></use></svg>
+          <span>立即打印 A4</span>
+        </button>
+      </div>
+    </footer>
+  </dialog>
+
   <dialog class="word-editor" id="word-editor" aria-labelledby="word-editor-title"></dialog>
 </body>
 </html>

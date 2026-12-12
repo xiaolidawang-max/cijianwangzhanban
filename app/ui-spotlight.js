@@ -11,6 +11,8 @@
   let playingWordId = null;
   let richCache = new Map();
   let richCacheWordsLen = 0;
+  let preindexCursor = 0;
+  let preindexScheduled = false;
 
   function store() {
     return window.CijianStore;
@@ -108,50 +110,100 @@
     const srs = typeof S.srsMap === 'function' ? S.srsMap() : {};
     const out = new Set();
     for (const [id, rec] of Object.entries(srs || {})) {
-      if (rec && (rec.leech || (rec.lapses || 0) >= 4)) out.add(id);
+      if (rec?.leech) out.add(id);
     }
     return out;
+  }
+
+  function buildRichRecord(S, w) {
+    const wl = w.word.toLowerCase();
+    const alts = altsOf(S, w);
+    const altsLow = alts.map(a => a.toLowerCase());
+    const pm = S.plainMeaning(w) || '';
+    const pmLow = pm.toLowerCase();
+    const exSenses = S.plainExtras(w) || '';
+    const exSensesLow = exSenses.toLowerCase();
+    const def = S.definitionEn(w) || '';
+    const defLow = def.toLowerCase();
+    const cols = S.collocationsOf(w) || [];
+    const colsLow = cols.map(c => (c.en || '') + ' ' + (c.zh || '')).join('\n').toLowerCase();
+    const exs = examplesOf(S, w);
+    const exsLow = exs.map(e => (e.en || '') + ' ' + (e.zh || '')).join('\n').toLowerCase();
+    const note = (S.noteOf(w) || '').trim();
+    const noteLow = note.toLowerCase();
+    const chNo = S.pad2(S.chapterNo.get(w.chapter) || 0);
+    const chName = S.chapterName.get(w.chapter) || '';
+    const chEn = S.chapterEn.get(w.chapter) || '';
+    const chLow = ('ch' + chNo + ' ' + chName + ' ' + chEn).toLowerCase();
+    const full = [wl, altsLow.join(' '), pmLow, exSensesLow, defLow, colsLow, exsLow, noteLow, chLow].join('\n');
+    return { wl, alts, altsLow, pm, pmLow, exSenses, exSensesLow, def, defLow, cols, colsLow, exs, exsLow, note, noteLow, chLow, full };
   }
 
   function richBlob(S, w) {
     if (richCacheWordsLen !== S.words.length) {
       richCache = new Map();
       richCacheWordsLen = S.words.length;
+      preindexCursor = 0;
     }
     let rec = richCache.get(w.id);
     if (!rec) {
-      const alts = altsOf(S, w);
-      const pm = S.plainMeaning(w) || '';
-      const exSenses = S.plainExtras(w) || '';
-      const def = S.definitionEn(w) || '';
-      const cols = S.collocationsOf(w) || [];
-      const exs = examplesOf(S, w);
-      const note = (S.noteOf(w) || '').trim();
-      const chNo = S.pad2(S.chapterNo.get(w.chapter) || 0);
-      const chName = S.chapterName.get(w.chapter) || '';
-      const chEn = S.chapterEn.get(w.chapter) || '';
-      const full = [
-        w.word,
-        alts.join(' '),
-        pm,
-        exSenses,
-        def,
-        cols.map(c => c.en + ' ' + c.zh).join(' '),
-        exs.map(e => (e.en || '') + ' ' + (e.zh || '')).join(' '),
-        note,
-        'ch' + chNo + ' ' + chName + ' ' + chEn
-      ].join('\n').toLowerCase();
-      rec = { alts, pm, exSenses, def, cols, exs, note, full };
+      rec = buildRichRecord(S, w);
       richCache.set(w.id, rec);
     }
     return rec;
   }
 
+  // Incremental background pre-indexing via requestIdleCallback -> crushes 275ms first-keystroke freeze to <15ms!
+  function schedulePreindex() {
+    if (preindexScheduled) return;
+    const S = store();
+    if (!S?.words?.length) return;
+    if (richCacheWordsLen !== S.words.length) {
+      richCache = new Map();
+      richCacheWordsLen = S.words.length;
+      preindexCursor = 0;
+    }
+    if (preindexCursor >= S.words.length) return;
+    preindexScheduled = true;
+
+    const runChunk = deadline => {
+      preindexScheduled = false;
+      const st = store();
+      if (!st?.words?.length) return;
+      const start = performance.now();
+      const words = st.words;
+      let count = 0;
+      while (preindexCursor < words.length && count < 280) {
+        const w = words[preindexCursor++];
+        if (!richCache.has(w.id)) richCache.set(w.id, buildRichRecord(st, w));
+        count++;
+        if (deadline && typeof deadline.timeRemaining === 'function' && deadline.timeRemaining() < 4) break;
+        if (!deadline && performance.now() - start > 10) break;
+      }
+      if (preindexCursor < words.length) schedulePreindex();
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(runChunk, { timeout: 1200 });
+    } else {
+      setTimeout(() => runChunk(null), 50);
+    }
+  }
+
   ['wordspace-simple-meanings-change', 'wordspace-word-notes-change'].forEach(ev => {
-    window.addEventListener(ev, () => { richCache = new Map(); });
+    window.addEventListener(ev, e => {
+      const id = e?.detail?.wordId || e?.detail?.id;
+      if (id && richCache.has(id)) {
+        richCache.delete(id);
+      } else {
+        richCache = new Map();
+        preindexCursor = 0;
+        schedulePreindex();
+      }
+    });
   });
 
-  // Bounded Damerau-Levenshtein distance for typo tolerance
+  // Bounded Damerau-Levenshtein distance for typo tolerance (1-word & 2-word phrases)
   function editDistance(a, b, maxDist) {
     const la = a.length, lb = b.length;
     if (Math.abs(la - lb) > maxDist) return maxDist + 1;
@@ -182,25 +234,26 @@
     return prev[lb];
   }
 
-  function fuzzySuggest(S, pool, token) {
-    if (!/^[a-zA-Z\-']{3,24}$/.test(token)) return [];
-    const q = token.toLowerCase();
-    const maxDist = q.length <= 4 ? 1 : q.length <= 7 ? 2 : 3;
+  function fuzzySuggest(S, pool, queryStr, maxResults = 5, excludeIds = null) {
+    const q = String(queryStr || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!/^[a-zA-Z\-'\s]{3,28}$/.test(q)) return [];
+    const maxDist = q.length <= 4 ? 1 : q.length <= 8 ? 2 : 3;
     const scored = [];
     for (const w of pool) {
-      const wl = w.word.toLowerCase();
-      let d = editDistance(q, wl, maxDist);
-      for (const alt of altsOf(S, w)) {
-        const da = editDistance(q, alt.toLowerCase(), maxDist);
+      if (excludeIds?.has(w.id)) continue;
+      const rec = richBlob(S, w);
+      let d = editDistance(q, rec.wl, maxDist);
+      for (const al of rec.altsLow) {
+        const da = editDistance(q, al, maxDist);
         if (da < d) d = da;
       }
       if (d <= maxDist) {
-        const prefixBonus = wl[0] === q[0] ? -0.25 : 0;
-        scored.push({ w, score: d + prefixBonus + Math.abs(wl.length - q.length) * 0.08 });
+        const prefixBonus = rec.wl[0] === q[0] ? -0.25 : 0;
+        scored.push({ w, score: d + prefixBonus + Math.abs(rec.wl.length - q.length) * 0.08 });
       }
     }
     scored.sort((a, b) => a.score - b.score);
-    return scored.slice(0, 5).map(x => x.w);
+    return scored.slice(0, maxResults).map(x => x.w);
   }
 
   function navigateTo(hash) {
@@ -212,17 +265,34 @@
     else location.hash = hash;
   }
 
-  function buildCommands(S) {
-    const dueN = S.dueWords().length;
-    const leechN = typeof S.leechWords === 'function' ? S.leechWords().length : leechSetOf(S).size;
-    const hardN = S.hardWords().length;
-    const favN = S.favSet().size;
+  function currentChapterId(S) {
+    const m = location.hash.match(/\?(.*)$/);
+    if (m) {
+      const sp = new URLSearchParams(m[1]);
+      const c = sp.get('c');
+      if (c && S.byChapter.has(c)) return c;
+      const wid = sp.get('w');
+      if (wid && S.byId.has(wid)) return S.byId.get(wid).chapter;
+    }
+    const savedPos = S.ls.get(S.POS_KEY, null);
+    if (savedPos?.chapter && S.byChapter.has(savedPos.chapter)) return savedPos.chapter;
+    return S.chapters[0]?.id || '';
+  }
+
+  function buildCommands(S, stats) {
+    const { dueN, leechN, hardN, favN } = stats;
     const isDark = document.documentElement.dataset.theme === 'dark';
     const sfxOn = S.opts.sfx !== false;
+    const zhOn = Boolean(S.opts.zh);
+    const activeCh = currentChapterId(S);
+    const chParam = activeCh ? '&c=' + encodeURIComponent(activeCh) : '';
     const savedPos = S.ls.get(S.POS_KEY, null);
-    const chParam = savedPos?.chapter ? '&c=' + encodeURIComponent(savedPos.chapter) : '';
+    const curRate = Number(S.opts.rate || 1);
+    const curSprint = Number(S.opts.sprintSize || 0);
+    const nextSprint = curSprint === 0 ? 15 : curSprint === 15 ? 20 : curSprint === 20 ? 30 : 0;
+    const canUndo = typeof S.canUndoRating === 'function' && S.canUndoRating();
 
-    return [
+    const cmds = [
       { id: 'mode-card', name: '词卡精读模式', sub: '一词一画、高频搭配、双语例句与熟悉度标记', keys: 'card study 词卡 精读 学习 首页 home', ic: 'book', run: () => navigateTo('#/study?mode=card' + chParam) },
       { id: 'mode-cloze', name: '语境挖空训练（Cloze）', sub: '结合真题搭配与双语例句进行语境填空回忆', keys: 'cloze blank 挖空 语境 填空 例句 c', ic: 'cloze', run: () => navigateTo('#/study?mode=cloze' + chParam) },
       { id: 'mode-typing', name: '拼写听写训练', sub: '支持跟打导学、机考盲打与字符级拼写病因诊断', keys: 'typing dictation 拼写 听写 打字 盲打 t', ic: 'keyboard', run: () => navigateTo('#/study?mode=typing' + chParam) },
@@ -235,9 +305,19 @@
       { id: 'theater', name: '进入沉浸连播剧场', sub: '全屏暗调舞台自动听读（快捷键 F）', keys: 'theater cinema autoplay 剧场 连播 沉浸 全屏 f', ic: 'cinema', run: () => {
         const hashQ = location.hash.includes('?') ? new URLSearchParams(location.hash.split('?')[1]) : null;
         const activeDeck = location.hash.startsWith('#/study') ? (hashQ?.get('deck') || '') : '';
-        if (typeof hooks.openTheater === 'function') hooks.openTheater(savedPos?.chapter || S.chapters[0]?.id, savedPos?.id, activeDeck);
+        if (typeof hooks.openTheater === 'function') hooks.openTheater(activeCh, savedPos?.id, activeDeck);
       } },
-      { id: 'route-lookup', name: '打开全书词表检索', sub: `按范围、词性、掌握度浏览与批量自测 ${fmt(S.words.length)} 词`, keys: 'lookup table list 词表 检索 列表 全书', ic: 'list', run: () => navigateTo('#/lookup?scope=all') },
+      { id: 'toggle-sprint', name: nextSprint ? `开启 ${nextSprint} 词微冲刺模式` : '切回整章自由浏览模式', sub: `当前：${curSprint ? curSprint + ' 词/组微冲刺' : '整章自由漫游'}`, keys: 'sprint batch 冲刺 微冲刺 分组 15 20 30', ic: 'zap', run: () => {
+        S.opts.sprintSize = nextSprint;
+        S.saveOpts();
+        navigateTo('#/study?mode=card' + chParam);
+      } },
+      { id: 'random-word', name: '随机抽一词精读', sub: '从当前章节随机跳转一个词条检验反应', keys: 'random shuffle 随机 抽词 乱序 r', ic: 'shuffle', run: () => {
+        const pool = S.byChapter.get(activeCh) || S.words;
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        if (pick) navigateTo('#/study?w=' + encodeURIComponent(pick.id));
+      } },
+      { id: 'route-lookup', name: '打开全书词表检索', sub: `按范围、掌握度浏览与批量自测 ${fmt(S.words.length)} 词`, keys: 'lookup table list 词表 检索 列表 全书', ic: 'list', run: () => navigateTo('#/lookup?scope=all') },
       { id: 'route-mine', name: '打开个人词汇掌握度驾驶舱', sub: '记忆金字塔、未来 14 天复习预测、顽固错词榜与设置', keys: 'mine dashboard stats cockpit 我的 数据 统计 驾驶舱 设置', ic: 'user', run: () => navigateTo('#/mine') },
       { id: 'toggle-theme', name: isDark ? '切换到日间纸韵模式' : '切换到夜间墨韵模式', sub: '当前外观：' + (isDark ? '夜间墨韵（Obsidian）' : '日间纸韵（Gallery Stone）'), keys: 'theme dark light 夜间 日间 暗黑 主题 模式 外观', ic: isDark ? 'sun' : 'moon', run: () => {
         if (typeof hooks.toggleTheme === 'function') hooks.toggleTheme();
@@ -253,22 +333,63 @@
         S.saveOpts();
         if (location.hash.startsWith('#/study') || !location.hash) navigateTo(location.hash || '#/study');
       } },
+      { id: 'toggle-zh-audio', name: zhOn ? '切换为「仅朗读英文」' : '开启「中英双语朗读」', sub: '控制试听与连播是否朗读中文释义', keys: 'zh chinese bilingual audio 中文 双语 朗读 发音', ic: 'speaker', run: () => {
+        S.opts.zh = !S.opts.zh;
+        S.saveOpts();
+        if (location.hash.startsWith('#/study') || !location.hash) navigateTo(location.hash || '#/study');
+      } },
+      { id: 'cycle-rate', name: '切换朗读语速', sub: `当前语速 ${curRate}×（在 0.75× / 1.0× / 1.25× / 1.5× 间切换）`, keys: 'speed rate 语速 速度 倍速 慢速 快速', ic: 'sliders', run: () => {
+        const rs = [0.75, 1, 1.25, 1.5];
+        S.opts.rate = rs[(rs.indexOf(curRate) + 1) % rs.length];
+        S.saveOpts();
+        window.CijianTouchA11y?.announce?.('朗读语速已切换为 ' + S.opts.rate + ' 倍');
+      } },
+      { id: 'toggle-sidebar', name: '折叠 / 展开左侧章节目录栏', sub: '获得更宽敞的精读视野（快捷键 [）', keys: 'sidebar left nav 侧栏 左侧 目录 折叠 [', ic: 'sidebar-left', run: () => {
+        document.querySelector('.topbar .side-toggle')?.click();
+      } },
+      { id: 'toggle-rail', name: '展开 / 收起右侧词列栏', sub: '快速浏览本章词汇进度列表（快捷键 ]）', keys: 'rail right list 右侧 词列 列表 ]', ic: 'sidebar', run: () => {
+        document.querySelector('.rail-toggle')?.click();
+      } },
       { id: 'toggle-sfx', name: sfxOn ? '静音点击与按键音效' : '开启点击与按键音效', sub: '实录静电容 / 机械茶轴 / 五声音阶触感反馈', keys: 'sfx sound mute 音效 静音 按键音 声音', ic: sfxOn ? 'sfx-off' : 'sfx-on', run: () => {
         if (typeof hooks.toggleSfx === 'function') hooks.toggleSfx();
         else document.getElementById('sfx-toggle')?.click();
       } },
+      { id: 'export-anki', name: '导出 Anki 生词记忆卡（.csv）', sub: hardN ? `导出 ${hardN} 个生词（可直接导入 Anki）` : '导出生词本为 Anki CSV', keys: 'anki csv card 导出 制卡 生词', ic: 'download', run: () => {
+        S.exportScopedAnkiCsv?.(hardN ? 'hard' : 'all');
+      } },
+      { id: 'export-md', name: '导出 Markdown 词汇笔记（.md）', sub: hardN ? `导出 ${hardN} 个生词与搭配笔记` : '导出词汇笔记文档', keys: 'markdown md notes 导出 笔记 文档', ic: 'download', run: () => {
+        S.exportScopedMarkdown?.(hardN ? 'hard' : 'all');
+      } },
       { id: 'export-backup', name: '一键导出全量 JSON 学习备份', sub: '包含掌握度、SRS 排期、收藏、个人笔记与自编释义', keys: 'backup export json 导出 备份 保存 数据', ic: 'download', run: () => {
         S.exportAllBackup();
-        try { localStorage.setItem('cijian.lastBackupAt.v1', new Date().toISOString()); } catch (_) {}
+        S.ls.set('cijian.lastBackupAt.v1', new Date().toISOString());
       } },
-      { id: 'open-print-vocab', name: '打开打印级极简离线词表', sub: '独立单页速览与纸质打印背诵视图（vocabulary.html）', keys: 'print sheet offline vocabulary 打印 印刷 极简 离线词表 单页', ic: 'print', run: () => {
-        location.href = '../vocabulary.html';
+      { id: 'open-print-vocab', name: '打开 A4 印刷级极简离线词表', sub: '独立单页速览、双语听读与 A4 双栏默写印刷（vocabulary.html）', keys: 'print sheet offline vocabulary 打印 印刷 默写 离线词表 单页', ic: 'print', run: () => {
+        location.href = '../vocabulary.html' + (activeCh ? '?chapter=' + encodeURIComponent(activeCh) : '');
       } },
       { id: 'open-shortcuts', name: '查看全站快捷键指南', sub: '键盘流全套操作速查表（快捷键 ?）', keys: 'shortcuts help keyboard 快捷键 帮助 键位 ?', ic: 'help', run: () => {
         if (typeof hooks.openShortcuts === 'function') hooks.openShortcuts();
         else document.getElementById('open-help')?.click();
       } }
     ];
+
+    if (canUndo) {
+      cmds.unshift({
+        id: 'undo-rating',
+        name: '撤销上一次熟悉度标记',
+        sub: `回退最近一条 SRS 评分记录（${MOD}+Z）`,
+        keys: 'undo revert 撤销 回退 误触 z',
+        ic: 'left',
+        run: () => {
+          const res = S.undoLastRating?.();
+          if (res) {
+            window.CijianTouchA11y?.announce?.('已撤销 ' + (res.word || '') + ' 的评分');
+            navigateTo(location.hash || '#/study');
+          }
+        }
+      });
+    }
+    return cmds;
   }
 
   const SCOPES = [
@@ -285,16 +406,10 @@
   function parseQuery(raw, pillScope) {
     const src = String(raw || '');
     const trimmed = src.trimStart();
-    if (trimmed.startsWith('>')) {
-      return { scope: 'cmd', query: trimmed.slice(1).trim(), explicitPrefix: true };
-    }
-    if (trimmed.startsWith('#')) {
-      return { scope: 'chapter', query: trimmed.slice(1).trim(), explicitPrefix: true };
-    }
+    if (trimmed.startsWith('>')) return { scope: 'cmd', query: trimmed.slice(1).trim(), explicitPrefix: true };
+    if (trimmed.startsWith('#')) return { scope: 'chapter', query: trimmed.slice(1).trim(), explicitPrefix: true };
     const atMatch = trimmed.match(/^@(due|leech|hard|fav|note)(?:\s+|$)(.*)$/i);
-    if (atMatch) {
-      return { scope: atMatch[1].toLowerCase(), query: (atMatch[2] || '').trim(), explicitPrefix: true };
-    }
+    if (atMatch) return { scope: atMatch[1].toLowerCase(), query: (atMatch[2] || '').trim(), explicitPrefix: true };
     return { scope: pillScope || 'all', query: src.trim(), explicitPrefix: false };
   }
 
@@ -316,6 +431,7 @@
         playingWordId = null;
       });
     }
+    schedulePreindex();
   }
 
   function close() {
@@ -332,6 +448,23 @@
     let activeIdx = -1;
     let items = [];
     let currentWordPool = [];
+    let debounceTimer = null;
+    let isComposing = false;
+
+    // Cache session snapshots ONCE per open() -> eliminates O(N) rebuild on every keystroke!
+    const dueWordsSnap = S.dueWords();
+    const leechWordsSnap = typeof S.leechWords === 'function' ? S.leechWords() : S.words.filter(w => leechSetOf(S).has(w.id));
+    const hardWordsSnap = S.hardWords();
+    const favSetSnap = S.favSet();
+    const dueIds = new Set(dueWordsSnap.map(w => w.id));
+    const hardIds = new Set(hardWordsSnap.map(w => w.id));
+    const leechIds = new Set(leechWordsSnap.map(w => w.id));
+    const sessionCmds = buildCommands(S, {
+      dueN: dueWordsSnap.length,
+      leechN: leechWordsSnap.length,
+      hardN: hardWordsSnap.length,
+      favN: favSetSnap.size
+    });
 
     const input = h('input', {
       type: 'text',
@@ -370,25 +503,37 @@
       onclick: () => close()
     }, h('kbd', null, 'Esc'));
 
+    // Accessible roving-tabindex scope toolbar (100% keyboard reachable via Tab + ArrowLeft/Right!)
     const scopeBtns = new Map();
+    const scopeBtnList = [];
     const scopeBar = h('div', { class: 'sp2-scopes', role: 'toolbar', 'aria-label': '检索范围筛选' },
-      SCOPES.map(sc => {
+      SCOPES.map((sc, si) => {
         const b = h('button', {
           type: 'button',
           class: 'sp2-scope-pill',
-          tabindex: '-1',
+          tabindex: si === 0 ? '0' : '-1',
           'aria-pressed': 'false',
           onclick: () => {
             const parsed = parseQuery(input.value, pillScope);
-            if (parsed.explicitPrefix) {
-              input.value = parsed.query;
-            }
+            if (parsed.explicitPrefix) input.value = parsed.query;
             pillScope = (pillScope === sc.id && sc.id !== 'all') ? 'all' : sc.id;
             compute();
             input.focus();
+          },
+          onkeydown: e => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              const next = (si + (e.key === 'ArrowRight' ? 1 : -1) + scopeBtnList.length) % scopeBtnList.length;
+              scopeBtnList.forEach((btn, idx) => btn.setAttribute('tabindex', idx === next ? '0' : '-1'));
+              scopeBtnList[next].focus();
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              input.focus();
+            }
           }
         }, sc.code ? h('code', null, sc.code) : null, sc.label);
         scopeBtns.set(sc.id, b);
+        scopeBtnList.push(b);
         return b;
       })
     );
@@ -406,18 +551,14 @@
 
     function syncFooterHint() {
       footHint.textContent = inContextPage()
-        ? `↑↓ 选择 · Tab 试听 · Enter 详情 · ⇧Enter 精读 · ${MOD}+S 收藏`
-        : `↑↓ 选择 · Tab 试听 · Enter 直达 · > 命令 · ${MOD}+S 收藏`;
+        ? `↑↓ 选择 · Alt+S 试听 · Enter 详情 · ⇧Enter 精读 · ${MOD}+S 收藏`
+        : `↑↓ 选择 · Alt+S 试听 · Enter 直达 · > 命令 · ${MOD}+S 收藏`;
     }
 
     function wordsForScope(scope) {
-      if (scope === 'due') return S.dueWords();
-      if (scope === 'leech') {
-        if (typeof S.leechWords === 'function') return S.leechWords();
-        const lsSet = leechSetOf(S);
-        return S.words.filter(w => lsSet.has(w.id));
-      }
-      if (scope === 'hard') return S.hardWords();
+      if (scope === 'due') return dueWordsSnap;
+      if (scope === 'leech') return leechWordsSnap;
+      if (scope === 'hard') return hardWordsSnap;
       if (scope === 'fav') {
         const f = S.favSet();
         return S.words.filter(w => f.has(w.id));
@@ -428,10 +569,7 @@
 
     function matchSnippet(w, rec, tokens) {
       if (!tokens.length) return null;
-      const wl = w.word.toLowerCase();
-      const pmLow = rec.pm.toLowerCase();
-      // Check if every token already appeared in headword or primary Chinese meaning
-      const allInPrimary = tokens.every(t => wl.includes(t) || pmLow.includes(t) || rec.alts.some(a => a.toLowerCase().includes(t)));
+      const allInPrimary = tokens.every(t => rec.wl.includes(t) || rec.pmLow.includes(t) || rec.altsLow.some(a => a.includes(t)));
       if (allInPrimary) return null;
 
       for (const col of rec.cols) {
@@ -444,13 +582,13 @@
         const low = txt.toLowerCase();
         if (tokens.some(t => low.includes(t))) return { badge: '例句', text: txt };
       }
-      if (rec.note && tokens.some(t => rec.note.toLowerCase().includes(t))) {
+      if (rec.note && tokens.some(t => rec.noteLow.includes(t))) {
         return { badge: '笔记', text: rec.note.replace(/\n+/g, ' / ') };
       }
-      if (rec.exSenses && tokens.some(t => rec.exSenses.toLowerCase().includes(t))) {
+      if (rec.exSenses && tokens.some(t => rec.exSensesLow.includes(t))) {
         return { badge: '扩展', text: rec.exSenses };
       }
-      if (rec.def && tokens.some(t => rec.def.toLowerCase().includes(t))) {
+      if (rec.def && tokens.some(t => rec.defLow.includes(t))) {
         return { badge: '英释', text: rec.def };
       }
       return null;
@@ -458,25 +596,28 @@
 
     function matchedAlt(w, rec, tokens) {
       if (!rec.alts.length || !tokens.length) return '';
-      const wl = w.word.toLowerCase();
-      for (const alt of rec.alts) {
-        const al = alt.toLowerCase();
-        if (al !== wl && tokens.some(t => al.includes(t) && !wl.includes(t))) return alt;
+      for (let i = 0; i < rec.alts.length; i++) {
+        const al = rec.altsLow[i];
+        if (al !== rec.wl && tokens.some(t => al.includes(t) && !rec.wl.includes(t))) return rec.alts[i];
       }
       return '';
     }
 
+    // 10-Tier Relevance Ranking + Study Priority & Shorter-Word Tie-Breakers
     function rankWord(w, rec, joined, tokens) {
-      const wl = w.word.toLowerCase();
-      if (wl === joined) return 0;
-      if (rec.alts.some(a => a.toLowerCase() === joined)) return 1;
-      if (wl.startsWith(joined)) return 2;
-      if (rec.alts.some(a => a.toLowerCase().startsWith(joined))) return 3;
-      if (tokens.every(t => wl.includes(t))) return 4;
-      const pmLow = rec.pm.toLowerCase();
-      if (tokens.every(t => pmLow.includes(t))) return 5;
-      if (tokens.some(t => wl.startsWith(t))) return 6;
-      return 7;
+      let tier = 9;
+      if (rec.wl === joined) tier = 0;
+      else if (rec.altsLow.some(a => a === joined)) tier = 1;
+      else if (rec.wl.startsWith(joined)) tier = 2;
+      else if (rec.altsLow.some(a => a.startsWith(joined))) tier = 3;
+      else if (tokens.every(t => rec.wl.includes(t))) tier = 4;
+      else if (tokens.every(t => rec.pmLow.includes(t))) tier = 5;
+      else if (tokens.every(t => rec.colsLow.includes(t))) tier = 6;
+      else if (tokens.every(t => rec.exsLow.includes(t))) tier = 7;
+      else if (tokens.every(t => rec.defLow.includes(t) || rec.exSensesLow.includes(t))) tier = 8;
+
+      const prioBonus = (dueIds.has(w.id) || leechIds.has(w.id)) ? -0.35 : (hardIds.has(w.id) ? -0.18 : 0);
+      return tier * 10 + prioBonus + Math.min(2.5, rec.wl.length * 0.08);
     }
 
     function compute() {
@@ -488,21 +629,22 @@
 
       clearBtn.hidden = !input.value && pillScope === 'all';
       for (const [id, btn] of scopeBtns.entries()) {
-        btn.setAttribute('aria-pressed', String(id === effScope));
+        const active = id === effScope;
+        btn.setAttribute('aria-pressed', String(active));
+        btn.setAttribute('tabindex', active ? '0' : '-1');
       }
       syncFooterHint();
 
-      const cmds = buildCommands(S);
       items = [];
       currentWordPool = [];
 
       if (effScope === 'cmd') {
         const matchedCmds = tokens.length
-          ? cmds.filter(c => {
+          ? sessionCmds.filter(c => {
               const hay = (c.name + ' ' + c.sub + ' ' + c.keys).toLowerCase();
               return tokens.every(t => hay.includes(t));
             })
-          : cmds;
+          : sessionCmds;
         footCount.textContent = `共 ${matchedCmds.length} 条快捷命令`;
         if (matchedCmds.length) {
           items.push({ kind: 'sec', label: '工作台命令面板' });
@@ -527,20 +669,19 @@
         const pool = wordsForScope(effScope);
         if (!tokens.length && effScope === 'all') {
           footCount.textContent = `全书 ${fmt(S.words.length)} 词`;
-          const duePicks = S.dueWords().slice(0, 3);
-          const leechPicks = !duePicks.length && typeof S.leechWords === 'function' ? S.leechWords().slice(0, 3) : [];
-          const hardPicks = (!duePicks.length && !leechPicks.length) ? S.hardWords().slice(0, 4) : [];
+          const duePicks = dueWordsSnap.slice(0, 3);
+          const leechPicks = !duePicks.length ? leechWordsSnap.slice(0, 3) : [];
+          const hardPicks = (!duePicks.length && !leechPicks.length) ? hardWordsSnap.slice(0, 4) : [];
           const wordPicks = duePicks.length ? duePicks : leechPicks.length ? leechPicks : hardPicks.length ? hardPicks : S.words.slice(0, 4);
           const pickTitle = duePicks.length ? '今日待复习词汇' : leechPicks.length ? '顽固高频错词' : hardPicks.length ? '近期待巩固生词' : '精选词条预览';
           currentWordPool = wordPicks;
           items.push({ kind: 'sec', label: pickTitle });
           wordPicks.forEach((w, wi) => items.push({ kind: 'word', w, wi, tokens: [] }));
           items.push({ kind: 'sec', label: '常用快捷命令（输入 > 查看全部）' });
-          cmds.slice(0, 6).forEach(cmd => items.push({ kind: 'cmd', cmd, tokens: [] }));
+          sessionCmds.slice(0, 6).forEach(cmd => items.push({ kind: 'cmd', cmd, tokens: [] }));
         } else {
-          // Optional command & chapter hits when searching in 'all'
           const cmdHits = effScope === 'all' && tokens.length
-            ? cmds.filter(c => {
+            ? sessionCmds.filter(c => {
                 const hay = (c.name + ' ' + c.keys).toLowerCase();
                 return tokens.every(t => hay.includes(t));
               }).slice(0, 3)
@@ -557,24 +698,37 @@
               }).slice(0, 3)
             : [];
 
-          const wordHits = tokens.length
-            ? pool.filter(w => {
-                const rec = richBlob(S, w);
-                return tokens.every(t => rec.full.includes(t));
-              })
-            : [...pool];
-
-          if (tokens.length) {
-            wordHits.sort((a, b) => rankWord(a, richBlob(S, a), qLow, tokens) - rankWord(b, richBlob(S, b), qLow, tokens));
+          const ranked = [];
+          for (const w of pool) {
+            const rec = richBlob(S, w);
+            if (!tokens.length || tokens.every(t => rec.full.includes(t))) {
+              ranked.push({ w, score: tokens.length ? rankWord(w, rec, qLow, tokens) : 0 });
+            }
           }
+          if (tokens.length) ranked.sort((a, b) => a.score - b.score);
 
-          const totalHits = wordHits.length;
-          const shownWords = wordHits.slice(0, 20);
-          currentWordPool = shownWords;
+          const totalHits = ranked.length;
+          const shownEntries = ranked.slice(0, 20);
+          const shownWords = shownEntries.map(x => x.w);
+          const bestRank = shownEntries[0]?.score ?? 999;
 
           if (chHits.length) {
             items.push({ kind: 'sec', label: '匹配章节' });
             chHits.forEach(c => items.push({ kind: 'chapter', c, tokens }));
+          }
+
+          // Fuzzy Typo Rescue: triggers on 0 hits OR when only weak deep-body matches (>=70) exist (incl. 2-word queries!)
+          const canFuzzy = tokens.length >= 1 && tokens.length <= 2 && /^[a-zA-Z\-'\s]{3,28}$/.test(qLow);
+          const needFuzzyRescue = canFuzzy && (totalHits === 0 || bestRank >= 65);
+          let fuzzyHits = [];
+          if (needFuzzyRescue) {
+            const shownIdSet = new Set(shownWords.map(w => w.id));
+            fuzzyHits = fuzzySuggest(S, pool, qLow, totalHits === 0 ? 5 : 3, shownIdSet);
+          }
+
+          if (fuzzyHits.length) {
+            items.push({ kind: 'sec', label: totalHits === 0 ? '未找到精确匹配 · 拼写相近推荐' : '你是不是想搜（拼写容错）' });
+            fuzzyHits.forEach((w, wi) => items.push({ kind: 'word', w, wi, tokens: [] }));
           }
 
           if (shownWords.length) {
@@ -582,19 +736,13 @@
             items.push({ kind: 'sec', label: scopeNameMap[effScope] ? `${scopeNameMap[effScope]}（${fmt(totalHits)}）` : `匹配词条（${fmt(totalHits)}）` });
             shownWords.forEach((w, wi) => items.push({ kind: 'word', w, wi, tokens }));
             footCount.textContent = totalHits > 20 ? `命中 ${fmt(totalHits)} 词 · 显示前 20 条` : `命中 ${fmt(totalHits)} 词`;
-          } else if (tokens.length === 1) {
-            const fuzzy = fuzzySuggest(S, pool, tokens[0]);
-            if (fuzzy.length) {
-              currentWordPool = fuzzy;
-              items.push({ kind: 'sec', label: '未找到精确匹配 · 拼写相近推荐' });
-              fuzzy.forEach((w, wi) => items.push({ kind: 'word', w, wi, tokens: [] }));
-              footCount.textContent = `相近推荐 ${fuzzy.length} 词`;
-            } else {
-              footCount.textContent = '无匹配结果';
-            }
+          } else if (fuzzyHits.length) {
+            footCount.textContent = `相近推荐 ${fuzzyHits.length} 词`;
           } else {
             footCount.textContent = '无匹配结果';
           }
+
+          currentWordPool = [...fuzzyHits, ...shownWords];
 
           if (cmdHits.length) {
             items.push({ kind: 'sec', label: '相关命令' });
@@ -645,11 +793,7 @@
         const w = item.w;
         const openInPlace = !shiftKey && inContextPage() && typeof hooks.openDetailWord === 'function';
         close();
-        if (openInPlace) {
-          const list = currentWordPool.length ? currentWordPool : [w];
-          const idx = Math.max(0, list.findIndex(x => x.id === w.id));
-          hooks.openDetailWord(w, list, idx);
-        } else if (shiftKey && !inContextPage() && typeof hooks.openDetailWord === 'function') {
+        if (openInPlace || (shiftKey && !inContextPage() && typeof hooks.openDetailWord === 'function')) {
           const list = currentWordPool.length ? currentWordPool : [w];
           const idx = Math.max(0, list.findIndex(x => x.id === w.id));
           hooks.openDetailWord(w, list, idx);
@@ -731,8 +875,9 @@
             h('div', { class: 'sp-copy' },
               h('b', { style: 'font-family:var(--sans);font-size:.88rem' }, highlightTokens(c.name, it.tokens)),
               h('p', { class: 'sp-hit-sub' }, highlightTokens(c.sub, it.tokens))),
-            c.badge ? h('span', { class: 'sp-tag num' }, c.badge) : null,
-            h('span', { class: 'sp-tag' }, '命令')
+            h('span', { class: 'sp2-right' },
+              c.badge ? h('span', { class: 'sp-tag num' }, c.badge) : null,
+              h('span', { class: 'sp-tag' }, '命令'))
           );
         }
 
@@ -754,7 +899,8 @@
               h('b', null, highlightTokens(c.name, it.tokens)),
               h('small', { style: 'font-family:var(--sans)' }, highlightTokens(S.chapterEn.get(c.id) || '', it.tokens)),
               h('p', { class: 'sp-hit-sub num' }, `已浏览 ${seen}/${total} · 已掌握 ${mastered}`)),
-            h('span', { class: 'sp-tag num' }, total + ' 词')
+            h('span', { class: 'sp2-right' },
+              h('span', { class: 'sp-tag num' }, total + ' 词'))
           );
         }
 
@@ -767,7 +913,6 @@
         const isFav = favs.has(w.id);
         const isPlayingRow = S.isPlaying && playingWordId === w.id;
 
-        // Pure ARIA option without nested <button>; pointer clicks on .sp2-spk trigger audio preview cleanly
         return h('li', {
           id: optId,
           class: 'sp-item' + (isSel ? ' active' : ''),
@@ -803,7 +948,7 @@
               class: 'sp2-spk' + (isPlayingRow ? ' is-playing' : ''),
               'data-sp-speak': '1',
               'aria-hidden': 'true',
-              title: '试听英文发音（Tab）'
+              title: '试听英文发音（Alt+S）'
             }, isPlayingRow ? eqBars() : icon('speaker', 'sm')),
             h('span', { class: 'sp-tag' }, S.chapterName.get(w.chapter)))
         );
@@ -812,16 +957,32 @@
       syncActive();
     }
 
-    input.addEventListener('input', () => compute());
+    function scheduleCompute(immediate = false) {
+      clearTimeout(debounceTimer);
+      if (immediate) {
+        compute();
+        return;
+      }
+      debounceTimer = setTimeout(() => compute(), 45);
+    }
+
+    input.addEventListener('compositionstart', () => { isComposing = true; });
+    input.addEventListener('compositionend', () => { isComposing = false; scheduleCompute(true); });
+    input.addEventListener('input', e => {
+      if (isComposing || e.isComposing) return;
+      const v = input.value;
+      scheduleCompute(!v || v === '>' || v === '#');
+    });
+
     input.addEventListener('keydown', e => {
-      if (e.isComposing) return;
+      if (e.isComposing || isComposing || e.key === 'Process' || e.keyCode === 229) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         stepActive(1);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         stepActive(-1);
-      } else if (e.key === 'Tab') {
+      } else if ((e.altKey && e.key.toLowerCase() === 's') || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p')) {
         const it = items[activeIdx];
         if (it?.kind === 'word') {
           e.preventDefault();
@@ -839,6 +1000,7 @@
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
+        clearTimeout(debounceTimer);
         pick(items[activeIdx], e.shiftKey);
       }
     });

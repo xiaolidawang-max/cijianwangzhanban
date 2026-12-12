@@ -2,6 +2,19 @@
 legacy/replaced-images/
 dist/
 
+# Python bytecode caches
+__pycache__/
+*.py[cod]
+
+# Local video production, promo renders & scratch media (not part of web app)
+video-rebuild/
+video-rebuild-landscape/
+ielts21-t1-p1/
+ielts21-t1-p1-animated/
+ielts21-t1-p1-cinema/
+promo/
+*.mp4
+
 # OS & editor junk
 .DS_Store
 Thumbs.db

@@ -23,6 +23,13 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -Command ^
   "$shortcut.Save();"
 
 if errorlevel 1 (
+  echo.
+  echo [失败] 桌面快捷方式创建未完成，请查看上方提示。
   pause
   exit /b 1
 )
+
+echo.
+echo [完成] 已在桌面创建带图标的快捷方式：「词间网页版」
+echo 提示：创建后请勿随意移动当前解压文件夹的位置。
+pause

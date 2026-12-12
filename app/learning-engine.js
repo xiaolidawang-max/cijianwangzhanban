@@ -38,10 +38,22 @@
   let featureWordsRef = null;
   let featureWordsLen = -1;
   let featureMap = null; // Map<wordId, WordFeature>
+  let reverseSynMap = null; // Map<wordId, Set<wordId>>
   let lookupWordsRef = null;
   let lookupWordsLen = -1;
   let wordByLowerMap = null; // Map<wordLower, Word>
   let wordByIdMap = null;    // Map<wordId, Word>
+
+  function invalidateFeatures(wordId) {
+    if (wordId && featureMap) {
+      featureMap.delete(wordId);
+      return;
+    }
+    featureMap = null;
+    featureWordsRef = null;
+    featureWordsLen = -1;
+    reverseSynMap = null;
+  }
 
   function ensureLookupMaps() {
     if (!Array.isArray(S?.words)) return false;
@@ -243,9 +255,7 @@
     if (storeAdapter && typeof storeAdapter === 'object') {
       S = storeAdapter;
       if (S.words !== featureWordsRef || (Array.isArray(S.words) && S.words.length !== featureWordsLen)) {
-        featureMap = null;
-        featureWordsRef = null;
-        featureWordsLen = -1;
+        invalidateFeatures();
       }
       if (S.words !== lookupWordsRef || (Array.isArray(S.words) && S.words.length !== lookupWordsLen)) {
         wordByLowerMap = null;
@@ -272,28 +282,40 @@
 
   const LEECH_THRESHOLD = 4;
 
-  function studyDayDate(ms = Date.now()) {
-    return new Date(ms - STUDY_DAY_ROLLOVER_HOUR * HOUR);
+  // DST-safe wall-clock study-day rollover (04:00 AM local time, immune to 23h/25h DST shifts)
+  function studyDayParts(ms = Date.now()) {
+    const d = new Date(Number.isFinite(ms) ? ms : Date.now());
+    if (d.getHours() < STUDY_DAY_ROLLOVER_HOUR) {
+      d.setDate(d.getDate() - 1);
+    }
+    return { y: d.getFullYear(), m: d.getMonth(), day: d.getDate() };
   }
 
-  function studyDayKey(ms = Date.now()) {
-    const d = studyDayDate(ms);
-    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  function formatYMD(y, m, day) {
+    return y + '-' + pad2(m + 1) + '-' + pad2(day);
+  }
+
+  function studyDayKey(ms = Date.now(), offsetDays = 0) {
+    const p = studyDayParts(ms);
+    const off = Number.isFinite(offsetDays) ? Math.trunc(offsetDays) : 0;
+    if (!off) return formatYMD(p.y, p.m, p.day);
+    const d = new Date(p.y, p.m, p.day - off, 12, 0, 0, 0);
+    return formatYMD(d.getFullYear(), d.getMonth(), d.getDate());
+  }
+
+  function startOfStudyDayMs(y, m, day) {
+    return new Date(y, m, day, STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0).getTime();
   }
 
   function startOfCurrentStudyDayMs(nowMs = Date.now()) {
-    const d = studyDayDate(nowMs);
-    d.setHours(STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
-    return d.getTime();
+    const p = studyDayParts(nowMs);
+    return startOfStudyDayMs(p.y, p.m, p.day);
   }
 
   function alignDueToStudyDay(nowMs, targetDays) {
     const days = Math.max(1, Math.round(targetDays));
-    const d = studyDayDate(nowMs);
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() + days);
-    d.setHours(STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
-    const aligned = d.getTime();
+    const p = studyDayParts(nowMs);
+    const aligned = new Date(p.y, p.m, p.day + days, STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0).getTime();
     // Guard late-night edge (e.g. 03:50 AM): ensure >= 4h rest even for "tomorrow"
     return Math.max(nowMs + 4 * HOUR, aligned);
   }
@@ -336,6 +358,9 @@
     const reviewedAt = hasObj && Number.isFinite(rawRec.reviewedAt) && rawRec.reviewedAt > 0
       ? Math.floor(rawRec.reviewedAt)
       : 0;
+    const lastTouchAt = hasObj && Number.isFinite(rawRec.lastTouchAt) && rawRec.lastTouchAt > 0
+      ? Math.floor(rawRec.lastTouchAt)
+      : reviewedAt;
     const dueAt = hasObj && Number.isFinite(rawRec.dueAt) && rawRec.dueAt > 0
       ? Math.floor(rawRec.dueAt)
       : (reviewedAt > 0 ? reviewedAt + STAGES[stage].ms : 0);
@@ -345,6 +370,17 @@
     const ef = hasObj && Number.isFinite(rawRec.ef)
       ? +clamp(rawRec.ef, 1.30, 3.00).toFixed(2)
       : 2.50;
+    const d = hasObj && Number.isFinite(rawRec.d)
+      ? +clamp(rawRec.d, 1.0, 10.0).toFixed(2)
+      : +clamp(5.0 - (ef - 2.5) * 3.0, 1.0, 10.0).toFixed(2);
+    const derivedS = stage === 0
+      ? 0.01
+      : (dueAt > reviewedAt && reviewedAt > 0
+        ? clamp((dueAt - reviewedAt) / DAY, 0.5, 365)
+        : (STAGES[stage].days || 1));
+    const s = hasObj && Number.isFinite(rawRec.s) && rawRec.s > 0
+      ? +clamp(rawRec.s, 0.01, 365).toFixed(2)
+      : +derivedS.toFixed(2);
     const reps = hasObj && Number.isFinite(rawRec.reps) && rawRec.reps >= 0
       ? Math.floor(rawRec.reps)
       : (stage >= 2 ? stage - 1 : 0);
@@ -354,32 +390,52 @@
     const pendingStep = hasObj && Number.isFinite(rawRec.pendingStep) && rawRec.pendingStep >= 0
       ? clamp(Math.floor(rawRec.pendingStep), 0, 3)
       : (!hasObj && (m === 'again' || m === 'vague') ? 1 : 0);
+    // Track baseline lapse count at last cure so cured leeches NEVER resurrect on normalizeRecord()
+    let lBase = 0;
+    if (hasObj && Number.isFinite(rawRec.lBase) && rawRec.lBase >= 0) {
+      lBase = Math.min(lapses, Math.floor(rawRec.lBase));
+    } else if (hasObj && rawRec.leech === false && lapses >= LEECH_THRESHOLD) {
+      lBase = lapses;
+    }
     const leech = hasObj && typeof rawRec.leech === 'boolean'
-      ? (rawRec.leech || lapses >= LEECH_THRESHOLD)
-      : (lapses >= LEECH_THRESHOLD);
+      ? rawRec.leech
+      : ((lapses - lBase) >= LEECH_THRESHOLD);
     const cureStreak = hasObj && Number.isFinite(rawRec.cureStreak) && rawRec.cureStreak >= 0
       ? Math.floor(rawRec.cureStreak)
       : 0;
     const lastGoodDay = hasObj && typeof rawRec.lastGoodDay === 'string' ? rawRec.lastGoodDay : '';
     const lastMode = hasObj && typeof rawRec.lastMode === 'string' && rawRec.lastMode ? rawRec.lastMode : 'card';
+    const rawLR = hasObj && typeof rawRec.lastRating === 'string' ? rawRec.lastRating : '';
+    const lastRating = (rawLR === 'again' || rawLR === 'vague' || rawLR === 'good' || rawLR === 'easy')
+      ? rawLR
+      : (m || (stage === 0 && pendingStep > 0 ? 'again' : ''));
     const confusedWith = hasObj && Array.isArray(rawRec.confusedWith)
       ? [...new Set(rawRec.confusedWith.filter(x => typeof x === 'string' && x))].slice(0, 3)
       : [];
+    const confusedClean = hasObj && Number.isFinite(rawRec.confusedClean) && rawRec.confusedClean >= 0
+      ? Math.floor(rawRec.confusedClean)
+      : 0;
     return {
       v: 2,
       stage,
       reviewedAt,
+      lastTouchAt,
       dueAt,
       ef,
+      s,
+      d,
       reps,
       lapses,
+      lBase,
       leech,
       relearnFrom,
       pendingStep,
       cureStreak,
       lastGoodDay,
       lastMode,
-      confusedWith
+      lastRating,
+      confusedWith,
+      confusedClean
     };
   }
 
@@ -396,14 +452,18 @@
   function getRetrievability(rec, nowMs = Date.now()) {
     if (!rec || typeof rec !== 'object') return 0;
     if (!rec.reviewedAt && !rec.dueAt) return 0;
-    if (rec.pendingStep >= 2 || (rec.stage === 0 && rec.pendingStep > 0)) return 0.25;
+    if (rec.pendingStep >= 2 || (rec.stage === 0 && rec.pendingStep > 0) || rec.lastRating === 'again') return 0.25;
+    const explicitSMs = (Number.isFinite(rec.s) && rec.s > 0) ? rec.s * DAY : 0;
     const stabilityMs = Math.max(
       10 * MINUTE,
-      rec.dueAt > rec.reviewedAt ? (rec.dueAt - rec.reviewedAt) : STAGES[clamp(rec.stage || 0, 0, 8)].ms
+      explicitSMs || (rec.dueAt > rec.reviewedAt ? (rec.dueAt - rec.reviewedAt) : STAGES[clamp(rec.stage || 0, 0, 8)].ms)
     );
     const elapsedMs = Math.max(0, nowMs - (rec.reviewedAt || nowMs));
     // FSRS v4 power-law forgetting curve: R(t=S) = 0.90
     const r = Math.pow(1 + (19 / 81) * (elapsedMs / stabilityMs), -0.5);
+    if (rec.pendingStep === 1 || rec.lastRating === 'vague') {
+      return +clamp(Math.min(0.55, r), 0, 0.55).toFixed(4);
+    }
     return +clamp(r, 0, 1).toFixed(4);
   }
 
@@ -418,24 +478,35 @@
     const prev = normalizeRecord(rawPrev, prevMastery);
     const todayStudy = studyDayKey(nowMs);
 
+    const confusedInput = (typeof meta?.confusedWordId === 'string' && meta.confusedWordId)
+      ? meta.confusedWordId
+      : (typeof meta?.confusedWithId === 'string' && meta.confusedWithId ? meta.confusedWithId : '');
     const confusedWith = [...prev.confusedWith];
-    if (typeof meta?.confusedWithId === 'string' && meta.confusedWithId && meta.confusedWithId !== wordId) {
-      const idx = confusedWith.indexOf(meta.confusedWithId);
+    let confusedClean = prev.confusedClean;
+    if (confusedInput && confusedInput !== wordId) {
+      const idx = confusedWith.indexOf(confusedInput);
       if (idx >= 0) confusedWith.splice(idx, 1);
-      confusedWith.unshift(meta.confusedWithId);
+      confusedWith.unshift(confusedInput);
       if (confusedWith.length > 3) confusedWith.length = 3;
+      confusedClean = 0;
     }
 
     let stage = prev.stage;
     let ef = prev.ef;
+    let s = prev.s;
+    let d = prev.d;
     let reps = prev.reps;
     let lapses = prev.lapses;
+    let lBase = prev.lBase;
     let leech = prev.leech;
     let relearnFrom = prev.relearnFrom;
     let pendingStep = 0;
     let cureStreak = prev.cureStreak;
     let lastGoodDay = prev.lastGoodDay;
+    let reviewedAt = nowMs;
+    const lastTouchAt = nowMs;
     let masteryState = 'good';
+    let lastRating = 'good';
     let dueAt = nowMs;
     let intervalMs = 0;
     let intervalDays = 0;
@@ -446,14 +517,17 @@
     if (rating === 'again') {
       lapses = prev.lapses + 1;
       ef = +clamp(prev.ef - 0.25, 1.30, 3.00).toFixed(2);
+      d = +clamp(prev.d + 1.2, 1.0, 10.0).toFixed(2);
+      s = 0.01;
       if (hasHistory && prev.stage >= 2) {
         relearnFrom = Math.max(prev.stage, prev.relearnFrom || 0);
       }
       stage = 0;
       reps = 0;
       cureStreak = 0;
+      confusedClean = 0;
       pendingStep = 2;
-      if (!prev.leech && lapses >= LEECH_THRESHOLD) {
+      if (!prev.leech && (lapses - lBase) >= LEECH_THRESHOLD) {
         leech = true;
         becameLeech = true;
       }
@@ -461,24 +535,31 @@
       intervalMs = STAGES[0].ms;
       dueAt = nowMs + intervalMs;
       masteryState = 'again';
+      lastRating = 'again';
     } else if (rating === 'vague') {
       ef = +clamp(prev.ef - 0.15, 1.30, 3.00).toFixed(2);
+      d = +clamp(prev.d + 0.65, 1.0, 10.0).toFixed(2);
       reps = 0;
       cureStreak = 0;
-      pendingStep = 1;
+      confusedClean = 0;
       masteryState = 'vague';
+      lastRating = 'vague';
       if (hasHistory && prev.stage >= 3) {
-        // Gentle rollback for mature words instead of destructive wipe to 12h
+        // Gentle rollback for mature words: reschedule to ~45% stability without sticking in today's due queue
         relearnFrom = Math.max(prev.stage, prev.relearnFrom || 0);
-        const prevSchedDays = Math.max(STAGES[prev.stage].days, Math.round((prev.dueAt - prev.reviewedAt) / DAY));
+        const prevSchedDays = Math.max(STAGES[prev.stage].days, prev.s || Math.round((prev.dueAt - prev.reviewedAt) / DAY));
         const rolledDays = Math.max(2, Math.round(prevSchedDays * 0.45));
         stage = clamp(stageForDays(rolledDays), 1, Math.max(1, prev.stage - 1));
-        const fuzzed = Math.max(1, rolledDays + computeFuzzDays(wordId, prev.reps + 1, rolledDays));
+        const fuzzed = Math.max(2, rolledDays + computeFuzzDays(wordId, prev.reps + 1, rolledDays));
+        s = +clamp(fuzzed, 2, 180).toFixed(2);
+        pendingStep = 0;
         intervalDays = fuzzed;
         dueAt = alignDueToStudyDay(nowMs, fuzzed);
         intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
       } else {
         stage = 1;
+        s = 1;
+        pendingStep = 1;
         intervalDays = 1;
         dueAt = alignDueToStudyDay(nowMs, 1);
         intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
@@ -487,37 +568,71 @@
       stage = Math.max(7, hasHistory ? prev.stage : 7);
       if (hasHistory && prev.stage >= 7) stage = 8;
       ef = +clamp(Math.max(prev.ef, 2.80), 1.30, 3.00).toFixed(2);
+      d = +clamp(Math.min(prev.d - 1.2, 2.5), 1.0, 10.0).toFixed(2);
       reps = (hasHistory ? prev.reps : 0) + 1;
       relearnFrom = 0;
       pendingStep = 0;
       masteryState = 'good';
+      lastRating = 'easy';
       lastGoodDay = todayStudy;
       if (leech) {
         leech = false;
         curedLeech = true;
         cureStreak = 0;
+        lBase = lapses;
+      }
+      if (confusedWith.length > 0 && !confusedInput) {
+        confusedClean = prev.confusedClean + 1;
+        if (confusedClean >= 2) {
+          confusedWith.pop();
+          confusedClean = 0;
+        }
       }
       const baseDays = STAGES[stage].days;
       const fuzzed = clamp(baseDays + computeFuzzDays(wordId, reps, baseDays), 30, 200);
+      s = fuzzed;
       intervalDays = fuzzed;
       dueAt = alignDueToStudyDay(nowMs, fuzzed);
-      intervalMs = dueAt - nowMs;
+      intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
     } else {
       // 'good'
       masteryState = 'good';
+      lastRating = 'good';
       pendingStep = 0;
-      const prevScheduledMs = hasHistory
-        ? Math.max(STAGES[0].ms, (prev.dueAt > prev.reviewedAt ? prev.dueAt - prev.reviewedAt : STAGES[prev.stage].ms))
+      const prevStabilityDays = hasHistory
+        ? Math.max(STAGES[0].ms / DAY, prev.s || (prev.dueAt > prev.reviewedAt ? (prev.dueAt - prev.reviewedAt) / DAY : STAGES[prev.stage].days))
         : 0;
       const elapsedMs = hasHistory ? Math.max(0, nowMs - prev.reviewedAt) : 0;
-      const elapsedRatio = hasHistory ? (elapsedMs / prevScheduledMs) : 1;
+      const elapsedDays = elapsedMs / DAY;
+      const elapsedRatio = hasHistory && prevStabilityDays > 0 ? (elapsedDays / prevStabilityDays) : 1;
 
-      if (hasHistory && prevMastery === 'good' && prev.stage >= 2 && prev.pendingStep === 0 && elapsedRatio < 0.20) {
-        // Early-review anti-inflation guard: preserve current stage & due schedule
+      const isMatureEarly = hasHistory && prev.stage >= 2 && prev.pendingStep === 0 && (
+        elapsedRatio < 0.20 ||
+        (prevMastery === 'vague' && elapsedMs < 8 * HOUR)
+      );
+      const isImmatureVagueReverify = hasHistory && prev.stage === 1 && prev.pendingStep === 1 && elapsedMs < 8 * HOUR;
+
+      if (isMatureEarly) {
+        // Early-review anti-inflation guard: preserve stage, stability & reviewedAt anchor (no reviewedAt ratchet!)
         isEarlyReview = true;
         stage = prev.stage;
         ef = prev.ef;
+        d = prev.d;
+        s = prev.s;
         reps = prev.reps;
+        reviewedAt = prev.reviewedAt;
+        dueAt = Math.max(prev.dueAt, alignDueToStudyDay(nowMs, 1));
+        intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
+        intervalDays = Math.max(1, Math.round(intervalMs / DAY));
+      } else if (isImmatureVagueReverify) {
+        // Same-day intra-session verification of an immature 'vague' word: clear pendingStep without jumping to 3d
+        isEarlyReview = true;
+        stage = 1;
+        ef = prev.ef;
+        d = prev.d;
+        s = 1;
+        reps = prev.reps;
+        reviewedAt = prev.reviewedAt;
         dueAt = Math.max(prev.dueAt, alignDueToStudyDay(nowMs, 1));
         intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
         intervalDays = Math.max(1, Math.round(intervalMs / DAY));
@@ -533,7 +648,7 @@
           if (prev.relearnFrom >= 4) {
             stage = 2;
             rawDays = 3; // Fast bridge before restoring mature stability on next cross-day pass
-          } else if (prev.lapses >= 2) {
+          } else if ((lapses - lBase) >= 2) {
             stage = 1;
             rawDays = 1; // Stubborn word verifies tomorrow first
           } else {
@@ -542,34 +657,38 @@
           }
         } else if (elapsedRatio < 0.70 && prevMastery === 'good') {
           // Partial fractional interval growth for mid-cycle review (0.20 <= r < 0.70)
-          const prevDays = Math.max(1, Math.round(prevScheduledMs / DAY));
+          const prevDays = Math.max(1, Math.round(prevStabilityDays));
           const fracMult = 1 + (prev.ef - 1) * 0.5 * elapsedRatio;
           rawDays = clamp(Math.round(prevDays * fracMult), prevDays, 180);
           stage = clamp(stageForDays(rawDays), prev.stage, Math.min(8, prev.stage + 1));
         } else {
           // On-time or overdue clean recall
-          if (prev.relearnFrom >= 4 && prev.stage <= 2) {
+          if (prev.relearnFrom >= 4 && prev.stage <= 2 && todayStudy !== prev.lastGoodDay && elapsedMs >= 8 * HOUR) {
             stage = clamp(prev.relearnFrom - 1, 3, 7);
             rawDays = STAGES[stage].days;
             relearnFrom = 0;
           } else {
-            stage = clamp(prev.stage + 1, 2, 8);
-            const prevDays = Math.max(STAGES[prev.stage].days || 1, Math.round(prevScheduledMs / DAY));
-            const overdueDays = Math.max(0, (elapsedMs - prevScheduledMs) / DAY);
+            const nextStage = clamp(prev.stage + 1, 2, 8);
+            const prevDays = Math.max(STAGES[prev.stage].days || 1, prevStabilityDays);
+            const overdueDays = Math.max(0, elapsedDays - prevStabilityDays);
             const effectiveBase = prevDays + Math.min(prevDays, overdueDays * 0.5);
             const efScale = prev.ef / 2.5;
+            // FSRS-Lite difficulty-aware floor guarantees clean recalls always progress even at EF=1.30
+            const growthMult = Math.max(1.42, 1.85 * efScale);
+            const floorDays = Math.min(180, Math.max(STAGES[Math.max(1, nextStage - 1)].days + 1, Math.ceil(prevDays * 1.30)));
             rawDays = clamp(
-              Math.round(Math.max(STAGES[stage].days * efScale, effectiveBase * (1.85 * efScale))),
-              STAGES[Math.max(1, stage - 1)].days + 1,
+              Math.round(Math.max(STAGES[nextStage].days * efScale, effectiveBase * growthMult)),
+              floorDays,
               195
             );
             stage = clamp(stageForDays(rawDays), 2, 8);
             if (stage >= relearnFrom) relearnFrom = 0;
           }
-          ef = +clamp(prev.ef + 0.05, 1.30, 3.00).toFixed(2);
+          ef = +clamp(prev.ef + (reps >= 2 ? 0.08 : 0.05), 1.30, 3.00).toFixed(2);
+          d = +clamp(prev.d - 0.35, 1.0, 10.0).toFixed(2);
         }
 
-        // Cross-day 3-streak leech cure
+        // Cross-day 3-streak leech cure (updates lBase so normalizeRecord never resurrects cured leech)
         if (todayStudy !== prev.lastGoodDay) {
           lastGoodDay = todayStudy;
           if (leech) {
@@ -578,11 +697,22 @@
               leech = false;
               curedLeech = true;
               cureStreak = 0;
+              lBase = lapses;
             }
           }
         }
 
+        // Decay historical confusables after 2 consecutive clean recalls
+        if (confusedWith.length > 0 && !confusedInput) {
+          confusedClean = prev.confusedClean + 1;
+          if (confusedClean >= 2) {
+            confusedWith.pop();
+            confusedClean = 0;
+          }
+        }
+
         const fuzzed = clamp(rawDays + computeFuzzDays(wordId, reps, rawDays), 1, 200);
+        s = +clamp(fuzzed, 1, 365).toFixed(2);
         intervalDays = fuzzed;
         dueAt = alignDueToStudyDay(nowMs, fuzzed);
         intervalMs = Math.max(4 * HOUR, dueAt - nowMs);
@@ -593,18 +723,24 @@
     const record = {
       v: 2,
       stage,
-      reviewedAt: nowMs,
+      reviewedAt,
+      lastTouchAt,
       dueAt,
       ef,
+      s,
+      d,
       reps,
       lapses,
+      lBase,
       leech,
       relearnFrom,
       pendingStep,
       cureStreak,
       lastGoodDay,
       lastMode: mode,
-      confusedWith
+      lastRating,
+      confusedWith,
+      confusedClean
     };
 
     return {
@@ -648,7 +784,7 @@
       let urgency = (1 - r) * 300;
       if (rec.pendingStep >= 2) urgency += 1000;
       else if (rec.pendingStep === 1) urgency += 700;
-      if (rec.leech || rec.lapses >= 3) urgency += 400 + Math.min(120, rec.lapses * 15);
+      if (rec.leech) urgency += 400 + Math.min(120, Math.max(0, rec.lapses - rec.lBase) * 15);
       if (mst === 'again') urgency += 180;
       else if (mst === 'vague') urgency += 90;
       candidates.push({ w, rec, urgency, bookIdx: idx });
@@ -700,7 +836,7 @@
       const raw = sMap[w.id];
       if (!raw) continue;
       const rec = normalizeRecord(raw, '');
-      if (rec.leech || rec.lapses >= 3) out.push({ w, rec });
+      if (rec.leech) out.push({ w, rec });
     }
     out.sort((a, b) => (b.rec.lapses - a.rec.lapses) || (a.rec.ef - b.rec.ef) || ((a.rec.dueAt || 0) - (b.rec.dueAt || 0)));
     return out.map(x => x.w);
@@ -711,20 +847,20 @@
     const sMap = srsMap || S?.srsMap?.() || {};
     const mMap = masteryMap || S?.masteryMap?.() || {};
     const horizon = clamp(Math.floor(days || 14), 1, 90);
-    const todayStart = startOfCurrentStudyDayMs(nowMs);
+    const base = studyDayParts(nowMs);
+    const baseUtc = Date.UTC(base.y, base.m, base.day);
+    const todayStart = startOfStudyDayMs(base.y, base.m, base.day);
+    const tomorrowStart = startOfStudyDayMs(base.y, base.m, base.day + 1);
     const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
     const buckets = [];
     for (let d = 0; d < horizon; d++) {
-      const startMs = todayStart + d * DAY;
-      const endMs = startMs + DAY;
-      const dt = new Date(startMs);
-      const dateKey = dt.getFullYear() + '-' + pad2(dt.getMonth() + 1) + '-' + pad2(dt.getDate());
+      const dt = new Date(base.y, base.m, base.day + d, STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
+      const dateKey = formatYMD(dt.getFullYear(), dt.getMonth(), dt.getDate());
       const label = d === 0 ? '今天' : d === 1 ? '明天' : (pad2(dt.getMonth() + 1) + '-' + pad2(dt.getDate()) + ' ' + WEEKDAYS[dt.getDay()]);
-      buckets.push({ offset: d, dateKey, label, isToday: d === 0, count: 0, overdueCount: 0, _start: startMs, _end: endMs });
+      buckets.push({ offset: d, dateKey, label, isToday: d === 0, count: 0, overdueCount: 0 });
     }
 
-    const tomorrowStart = todayStart + DAY;
     for (const w of list) {
       const raw = sMap[w.id];
       const mst = mMap[w.id] || '';
@@ -736,16 +872,16 @@
         continue;
       }
       if (rec.dueAt >= tomorrowStart) {
-        const offset = Math.floor((rec.dueAt - todayStart) / DAY);
+        // Calendar-tuple UTC difference is 100% immune to 23h/25h DST transitions
+        const dp = studyDayParts(rec.dueAt);
+        const offset = Math.round((Date.UTC(dp.y, dp.m, dp.day) - baseUtc) / DAY);
         if (offset >= 1 && offset < horizon) {
           buckets[offset].count++;
         }
       }
     }
 
-    return buckets.map(({ offset, dateKey, label, isToday, count, overdueCount }) => ({
-      offset, dateKey, label, isToday, count, overdueCount
-    }));
+    return buckets;
   }
 
   function buildMemoryPyramid(words, srsMap, masteryMap, nowMs = Date.now()) {
@@ -787,7 +923,7 @@
   function inferMasteryFromRecord(rec) {
     if (!rec) return '';
     if (rec.stage === 0) return 'again';
-    if (rec.stage === 1 && rec.pendingStep > 0) return 'vague';
+    if (rec.lastRating === 'vague' || (rec.stage === 1 && rec.pendingStep > 0)) return 'vague';
     return 'good';
   }
 
@@ -818,28 +954,42 @@
 
       const lRec = normalizeRecord(hasLS ? lSrs[id] : null, lm);
       const iRec = normalizeRecord(hasIS ? iSrs[id] : null, im);
-      const lTs = hasLS ? lRec.reviewedAt : 0;
-      const iTs = hasIS ? iRec.reviewedAt : 0;
+      const lTs = hasLS ? Math.max(lRec.reviewedAt, lRec.lastTouchAt) : 0;
+      const iTs = hasIS ? Math.max(iRec.reviewedAt, iRec.lastTouchAt) : 0;
 
       const incomingWins = iTs > lTs || (iTs === lTs && (hasIS || (!hasLS && Boolean(im))));
-      const winner = incomingWins ? { ...iRec } : { ...lRec };
+      const winSrc = incomingWins ? iRec : lRec;
+      const winner = { ...winSrc };
       let winMastery = incomingWins ? (im || inferMasteryFromRecord(iRec)) : (lm || inferMasteryFromRecord(lRec));
       if (!winMastery) winMastery = lm || im || 'good';
 
-      // Preserve cumulative forgetting history & confused pairs across devices
+      // Preserve cumulative forgetting history & confused pairs while honoring newer leech cures
       winner.lapses = Math.max(lRec.lapses, iRec.lapses);
-      winner.leech = Boolean(lRec.leech || iRec.leech || winner.lapses >= LEECH_THRESHOLD);
       winner.relearnFrom = Math.max(lRec.relearnFrom, iRec.relearnFrom);
       winner.confusedWith = [...new Set([...winner.confusedWith, ...lRec.confusedWith, ...iRec.confusedWith])].slice(0, 3);
+      if (winSrc.leech === false && (winSrc.lBase > 0 || iTs !== lTs)) {
+        // Newer side explicitly cured the leech (or stayed healthy) — never re-infect from older snapshot
+        winner.leech = false;
+        winner.lBase = Math.max(winSrc.lBase, winner.lapses);
+      } else {
+        winner.lBase = Math.max(lRec.lBase, iRec.lBase);
+        winner.leech = Boolean(winSrc.leech || (winner.lapses - winner.lBase) >= LEECH_THRESHOLD);
+      }
 
-      // Keep mastery and SRS stage coherent (prevent split-brain stage=5 + mastery='again')
+      // Keep mastery, SRS stage, stability and dueAt coherent (prevent split-brain stage=5 + mastery='again')
       if (winMastery === 'again' && winner.stage > 0) {
         winner.relearnFrom = Math.max(winner.relearnFrom, winner.stage);
         winner.stage = 0;
-        winner.pendingStep = Math.max(1, winner.pendingStep);
+        winner.s = 0.01;
+        winner.pendingStep = 2;
+        winner.lastRating = 'again';
+        if (winner.reviewedAt > 0) winner.dueAt = winner.reviewedAt + STAGES[0].ms;
       } else if (winMastery === 'good' && winner.stage === 0 && winner.reviewedAt > 0) {
         winner.stage = 2;
+        winner.s = STAGES[2].days;
         winner.pendingStep = 0;
+        winner.lastRating = 'good';
+        winner.dueAt = alignDueToStudyDay(winner.reviewedAt, STAGES[2].days);
       }
 
       mergedMastery[id] = winMastery;
@@ -865,10 +1015,13 @@
     let batchStartedAt = Date.now();
     let queue = [];
     let cursor = 0;
+    let highWaterCursor = 0;
     let batchUniqueWords = [];
     let firstTryMap = new Map();  // wordId -> boolean (clean first try)
-    let clearedSet = new Set();   // wordIds that graduated in this batch
+    let clearedSet = new Set();   // wordIds cleanly graduated in this batch
+    let exhaustedSet = new Set(); // wordIds that hit maxRetries without clean recall
     let retryCountMap = new Map();// wordId -> retries scheduled
+    let lastOutcomeMap = new Map();// wordId -> latest outcome (prevents back-nav double-count)
     let missedMap = new Map();    // wordId -> { word, outcomes: [], wrongInputs: [], confusedWith: [] }
     let outcomeCounts = { good: 0, easy: 0, vague: 0, again: 0 };
 
@@ -881,22 +1034,43 @@
       batchNumber++;
       batchStartedAt = Date.now();
       batchUniqueWords = slice;
-      queue = slice.map(word => ({ word, isRetry: false, retryCount: 0 }));
+      queue = slice.map(word => ({ word, isRetry: false, retryCount: 0, isSpacingBuffer: false }));
       cursor = 0;
+      highWaterCursor = 0;
       firstTryMap = new Map();
       clearedSet = new Set();
+      exhaustedSet = new Set();
       retryCountMap = new Map();
+      lastOutcomeMap = new Map();
       missedMap = new Map();
       outcomeCounts = { good: 0, easy: 0, vague: 0, again: 0 };
       return true;
     }
 
-    loadBatchSlice();
+    if (config._restoredState) {
+      const st = config._restoredState;
+      poolCursor = st.poolCursor;
+      batchNumber = st.batchNumber;
+      batchStartedAt = st.batchStartedAt;
+      batchUniqueWords = st.batchUniqueWords;
+      queue = st.queue;
+      cursor = st.cursor;
+      highWaterCursor = st.highWaterCursor;
+      firstTryMap = st.firstTryMap;
+      clearedSet = st.clearedSet;
+      exhaustedSet = st.exhaustedSet;
+      retryCountMap = st.retryCountMap;
+      lastOutcomeMap = st.lastOutcomeMap;
+      missedMap = st.missedMap;
+      outcomeCounts = st.outcomeCounts;
+    } else {
+      loadBatchSlice();
+    }
 
     function countPendingRetries() {
       let n = 0;
       for (let i = cursor; i < queue.length; i++) {
-        if (queue[i]?.isRetry) n++;
+        if (queue[i]?.isRetry && !queue[i]?.isSpacingBuffer) n++;
       }
       return n;
     }
@@ -908,10 +1082,13 @@
         word: item.word,
         index: cursor,
         total: queue.length,
-        isRetry: item.isRetry,
-        retryCount: item.retryCount,
+        isRetry: Boolean(item.isRetry),
+        isSpacingBuffer: Boolean(item.isSpacingBuffer),
+        retryCount: item.retryCount || 0,
         batchTotal: batchUniqueWords.length,
         doneUnique: clearedSet.size,
+        clearedUnique: clearedSet.size,
+        exhaustedUnique: exhaustedSet.size,
         pendingRetries: countPendingRetries()
       };
     }
@@ -926,6 +1103,7 @@
         ? {
             word: item.word,
             isRetry: Boolean(item.isRetry),
+            isSpacingBuffer: Boolean(item.isSpacingBuffer),
             retryCount: item.retryCount || 0,
             queueIndex: targetIdx,
             index: targetIdx
@@ -941,18 +1119,21 @@
       if (!queue.length) return null;
       const base = cursor >= queue.length ? queue.length - 1 : cursor;
       cursor = clamp(base + (delta || 0), 0, queue.length - 1);
+      if (cursor > highWaterCursor) highWaterCursor = cursor;
       return current();
     }
 
     function advance() {
       if (!queue.length) return null;
       cursor = Math.min(queue.length, cursor + 1);
+      if (cursor > highWaterCursor) highWaterCursor = cursor;
       return current();
     }
 
     function jumpTo(idx) {
       if (!queue.length) return null;
       cursor = clamp(Math.floor(idx || 0), 0, queue.length - 1);
+      if (cursor > highWaterCursor) highWaterCursor = cursor;
       return current();
     }
 
@@ -966,7 +1147,17 @@
 
       const outcome = ['again', 'vague', 'good', 'easy'].includes(payload.outcome) ? payload.outcome : 'good';
       const isClean = outcome === 'good' || outcome === 'easy';
-      outcomeCounts[outcome] = (outcomeCounts[outcome] || 0) + 1;
+      const isBackNavRerate = cursor < highWaterCursor;
+      const isBufferItem = Boolean(curItem?.isSpacingBuffer && curItem.word.id === wordId);
+
+      if (!isBufferItem) {
+        if (isBackNavRerate && lastOutcomeMap.has(wordId)) {
+          const prevOut = lastOutcomeMap.get(wordId);
+          if (outcomeCounts[prevOut] > 0) outcomeCounts[prevOut]--;
+        }
+        outcomeCounts[outcome] = (outcomeCounts[outcome] || 0) + 1;
+        lastOutcomeMap.set(wordId, outcome);
+      }
 
       if (!firstTryMap.has(wordId)) {
         firstTryMap.set(wordId, isClean && !payload.wrongInput && !payload.pickedWrongId);
@@ -989,37 +1180,62 @@
       }
 
       if (isClean) {
-        clearedSet.add(wordId);
+        if (!isBufferItem) {
+          clearedSet.add(wordId);
+          exhaustedSet.delete(wordId);
+        }
         // Remove any redundant future retries of this word once cleanly recalled
         for (let i = queue.length - 1; i > cursor; i--) {
-          if (queue[i].word.id === wordId && queue[i].isRetry) {
+          if (queue[i].word.id === wordId && queue[i].isRetry && !queue[i].isSpacingBuffer) {
             queue.splice(i, 1);
+            if (i < highWaterCursor) highWaterCursor = Math.max(cursor, highWaterCursor - 1);
           }
         }
       } else if (enableRetries) {
+        // Re-rating a previously cleared word as again/vague removes it from clearedSet
+        clearedSet.delete(wordId);
+        exhaustedSet.delete(wordId);
         const usedRetries = retryCountMap.get(wordId) || 0;
-        if (usedRetries < maxRetries) {
+        const effectiveMaxRetries = batchUniqueWords.length <= 1 ? 1 : maxRetries;
+        if (usedRetries < effectiveMaxRetries) {
           // Deduplicate any existing future retry slot for this word before re-spacing
           for (let i = queue.length - 1; i > cursor; i--) {
-            if (queue[i].word.id === wordId && queue[i].isRetry) {
+            if (queue[i].word.id === wordId && queue[i].isRetry && !queue[i].isSpacingBuffer) {
               queue.splice(i, 1);
+              if (i < highWaterCursor) highWaterCursor = Math.max(cursor, highWaterCursor - 1);
             }
           }
           const nextRetry = usedRetries + 1;
           retryCountMap.set(wordId, nextRetry);
           const gap = outcome === 'again' ? 3 : 6;
-          const insertAt = Math.min(queue.length, cursor + 1 + gap);
-          queue.splice(insertAt, 0, { word: wordObj, isRetry: true, retryCount: nextRetry });
+          const anchor = isBackNavRerate ? Math.min(queue.length - 1, Math.max(cursor, highWaterCursor - 1)) : cursor;
+          let insertAt = Math.min(queue.length, anchor + 1 + gap);
+          // Zero-gap echo guard: if failing the tail card of a >=2-word batch, interleave 1 spacing card before retry
+          if (insertAt === cursor + 1 && queue.length === cursor + 1 && batchUniqueWords.length >= 2 && !isBufferItem) {
+            const spacer = batchUniqueWords.find(w => w.id !== wordId && missedMap.has(w.id))
+              || batchUniqueWords.find(w => w.id !== wordId);
+            if (spacer) {
+              queue.splice(insertAt, 0, { word: spacer, isRetry: true, isSpacingBuffer: true, retryCount: 0 });
+              insertAt++;
+            }
+          }
+          queue.splice(insertAt, 0, { word: wordObj, isRetry: true, isSpacingBuffer: false, retryCount: nextRetry });
         } else {
-          // Reached retry cap in this sprint so user never gets trapped in an infinite loop
-          clearedSet.add(wordId);
+          // Reached retry cap: mark exhausted separately (never falsely inflate clearedSet!)
+          exhaustedSet.add(wordId);
         }
       } else {
-        clearedSet.add(wordId);
+        clearedSet.delete(wordId);
+        exhaustedSet.add(wordId);
       }
 
       if (payload.autoAdvance !== false) {
-        cursor = Math.min(queue.length, cursor + 1);
+        if (isBackNavRerate && highWaterCursor > cursor && highWaterCursor <= queue.length) {
+          cursor = highWaterCursor;
+        } else {
+          cursor = Math.min(queue.length, cursor + 1);
+          if (cursor > highWaterCursor) highWaterCursor = cursor;
+        }
       }
       return current();
     }
@@ -1028,11 +1244,15 @@
       return {
         batchNumber,
         doneUnique: clearedSet.size,
+        clearedUnique: clearedSet.size,
+        exhaustedUnique: exhaustedSet.size,
+        visitedUnique: clearedSet.size + exhaustedSet.size,
         batchTotal: batchUniqueWords.length,
         pendingRetries: countPendingRetries(),
         currentIndex: queue.length ? Math.min(cursor, queue.length - 1) : 0,
         queueLength: queue.length,
         isRetry: Boolean(queue[cursor]?.isRetry),
+        isSpacingBuffer: Boolean(queue[cursor]?.isSpacingBuffer),
         isComplete: isBatchComplete()
       };
     }
@@ -1044,17 +1264,24 @@
       const evaluatedCount = firstTryMap.size || totalUnique;
       const accuracyPct = evaluatedCount > 0 ? Math.round(firstTryOk / evaluatedCount * 100) : 100;
       const durationSec = Math.max(1, Math.round((Date.now() - batchStartedAt) / 1000));
+      let promotedUnique = 0;
+      for (const out of lastOutcomeMap.values()) {
+        if (out === 'good' || out === 'easy') promotedUnique++;
+      }
       return {
         batchNumber,
         mode,
         deck,
         totalUnique,
         doneUnique: clearedSet.size,
+        clearedUnique: clearedSet.size,
+        exhaustedUnique: exhaustedSet.size,
+        visitedUnique: clearedSet.size + exhaustedSet.size,
         firstTryOk,
         accuracyPct,
         durationSec,
         counts: { ...outcomeCounts },
-        promotedCount: outcomeCounts.good + outcomeCounts.easy,
+        promotedCount: promotedUnique,
         missedItems: [...missedMap.values()],
         hasNextBatch: poolCursor < fullPool.length,
         remainingPoolCount: Math.max(0, fullPool.length - poolCursor)
@@ -1078,6 +1305,42 @@
       });
     }
 
+    function serialize() {
+      return {
+        v: 1,
+        mode,
+        deck,
+        batchSize,
+        maxRetries,
+        enableRetries,
+        poolCursor,
+        batchNumber,
+        batchStartedAt,
+        cursor,
+        highWaterCursor,
+        poolIds: fullPool.map(w => w.id),
+        batchWordIds: batchUniqueWords.map(w => w.id),
+        queue: queue.map(q => ({
+          id: q.word.id,
+          isRetry: Boolean(q.isRetry),
+          isSpacingBuffer: Boolean(q.isSpacingBuffer),
+          retryCount: q.retryCount || 0
+        })),
+        firstTry: [...firstTryMap.entries()],
+        cleared: [...clearedSet],
+        exhausted: [...exhaustedSet],
+        retryCounts: [...retryCountMap.entries()],
+        lastOutcome: [...lastOutcomeMap.entries()],
+        missed: [...missedMap.values()].map(m => ({
+          id: m.word.id,
+          outcomes: [...m.outcomes],
+          wrongInputs: [...m.wrongInputs],
+          confusedWith: [...m.confusedWith]
+        })),
+        outcomeCounts: { ...outcomeCounts }
+      };
+    }
+
     return Object.freeze({
       get mode() { return mode; },
       get deck() { return deck; },
@@ -1091,8 +1354,75 @@
       isBatchComplete,
       getProgress,
       getSummary,
+      summary: getSummary,
       nextBatch,
-      createMissedDrill
+      createMissedDrill,
+      serialize
+    });
+  }
+
+  function restoreSession(snap, poolWords) {
+    if (!snap || typeof snap !== 'object' || snap.v !== 1 || !Array.isArray(snap.queue)) return null;
+    const poolList = Array.isArray(poolWords) ? poolWords.filter(Boolean) : [];
+    const lookup = new Map();
+    for (const w of poolList) if (w?.id) lookup.set(w.id, w);
+    const resolve = id => lookup.get(id) || findWordById(id) || null;
+
+    const fullPool = Array.isArray(snap.poolIds) && snap.poolIds.length
+      ? snap.poolIds.map(resolve).filter(Boolean)
+      : poolList;
+    if (!fullPool.length) return null;
+
+    const batchUniqueWords = Array.isArray(snap.batchWordIds)
+      ? snap.batchWordIds.map(resolve).filter(Boolean)
+      : [];
+    const queue = snap.queue
+      .map(q => {
+        const w = resolve(q?.id);
+        return w ? { word: w, isRetry: Boolean(q.isRetry), isSpacingBuffer: Boolean(q.isSpacingBuffer), retryCount: Math.max(0, Math.floor(q.retryCount || 0)) } : null;
+      })
+      .filter(Boolean);
+    if (!queue.length && !batchUniqueWords.length) return null;
+
+    const cursor = clamp(Math.floor(snap.cursor || 0), 0, queue.length);
+    const highWaterCursor = clamp(Math.floor(snap.highWaterCursor ?? cursor), cursor, queue.length);
+    const missedMap = new Map();
+    if (Array.isArray(snap.missed)) {
+      for (const m of snap.missed) {
+        const w = resolve(m?.id);
+        if (!w) continue;
+        missedMap.set(w.id, {
+          word: w,
+          outcomes: Array.isArray(m.outcomes) ? m.outcomes.filter(x => typeof x === 'string') : [],
+          wrongInputs: Array.isArray(m.wrongInputs) ? m.wrongInputs.filter(x => typeof x === 'string') : [],
+          confusedWith: Array.isArray(m.confusedWith) ? m.confusedWith.filter(x => typeof x === 'string') : []
+        });
+      }
+    }
+
+    return createSession({
+      pool: fullPool,
+      batchSize: Number.isFinite(snap.batchSize) ? snap.batchSize : 20,
+      mode: snap.mode,
+      deck: snap.deck,
+      maxRetriesPerWord: snap.maxRetries,
+      enableRetries: snap.enableRetries,
+      _restoredState: {
+        poolCursor: clamp(Math.floor(snap.poolCursor || batchUniqueWords.length), 0, fullPool.length),
+        batchNumber: Math.max(1, Math.floor(snap.batchNumber || 1)),
+        batchStartedAt: Number.isFinite(snap.batchStartedAt) ? snap.batchStartedAt : Date.now(),
+        batchUniqueWords,
+        queue,
+        cursor,
+        highWaterCursor,
+        firstTryMap: new Map(Array.isArray(snap.firstTry) ? snap.firstTry.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
+        clearedSet: new Set(Array.isArray(snap.cleared) ? snap.cleared.filter(x => typeof x === 'string') : []),
+        exhaustedSet: new Set(Array.isArray(snap.exhausted) ? snap.exhausted.filter(x => typeof x === 'string') : []),
+        retryCountMap: new Map(Array.isArray(snap.retryCounts) ? snap.retryCounts.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
+        lastOutcomeMap: new Map(Array.isArray(snap.lastOutcome) ? snap.lastOutcome.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
+        missedMap,
+        outcomeCounts: Object.assign({ good: 0, easy: 0, vague: 0, again: 0 }, snap.outcomeCounts && typeof snap.outcomeCounts === 'object' ? snap.outcomeCounts : {})
+      }
     });
   }
 
@@ -1136,7 +1466,23 @@
     ['calibre', 'caliber'], ['spectre', 'specter'], ['sombre', 'somber'], ['lustre', 'luster'], ['meagre', 'meager'], ['sabre', 'saber'],
     ['pyjamas', 'pajamas'], ['moustache', 'mustache'], ['omelette', 'omelet'], ['aeroplane', 'airplane'], ['aeroplanes', 'airplanes'],
     ['yoghurt', 'yogurt'], ['yoghurts', 'yogurts'],
-    ['acknowledgement', 'acknowledgment'], ['judgement', 'judgment'], ['ageing', 'aging']
+    ['acknowledgement', 'acknowledgment'], ['judgement', 'judgment'], ['ageing', 'aging'],
+    ['inquire', 'enquire'], ['inquires', 'enquires'], ['inquired', 'enquired'], ['inquiring', 'enquiring'],
+    ['inquiry', 'enquiry'], ['inquiries', 'enquiries'],
+    ['despatch', 'dispatch'], ['despatches', 'dispatches'], ['despatched', 'dispatched'], ['despatching', 'dispatching'],
+    ['barbecue', 'barbeque'], ['barbecues', 'barbeques'], ['barbecuing', 'barbequing'],
+    ['disc', 'disk'], ['discs', 'disks'],
+    ['whisky', 'whiskey'], ['whiskies', 'whiskeys'],
+    ['axe', 'ax'],
+    ['cosy', 'cozy'], ['speciality', 'specialty'], ['mollusc', 'mollusk'], ['doughnut', 'donut'],
+    ['cypher', 'cipher'], ['furore', 'furor'], ['leukaemia', 'leukemia'], ['anaemia', 'anemia'],
+    ['haemoglobin', 'hemoglobin'], ['haemorrhage', 'hemorrhage'], ['palaeontology', 'paleontology'],
+    ['oedema', 'edema'], ['oesophagus', 'esophagus'], ['councillor', 'councilor'],
+    // Standard IELTS closed / hyphenated / spaced compound spelling equivalents
+    ['cooperate', 'co-operate'], ['cooperates', 'co-operates'], ['cooperated', 'co-operated'], ['cooperating', 'co-operating'],
+    ['coordinate', 'co-ordinate'], ['coordinates', 'co-ordinates'], ['coordinated', 'co-ordinated'], ['coordinating', 'co-ordinating'],
+    ['well-being', 'wellbeing'], ['make-up', 'makeup'], ['lay-off', 'layoff'], ['lay-offs', 'layoffs'],
+    ['health care', 'healthcare'], ['e-mail', 'email'], ['on-line', 'online'], ['carry-on', 'carryon']
   ];
 
   // Directional UK -> US only (prevents polluting US/shared words like 'story', 'tire', 'check', 'draft', 'curb' with unrelated UK meanings!)
@@ -1177,6 +1523,28 @@
     'size', 'downsize', 'oversize', 'resize', 'undersize', 'outsize', 'midsize', 'capsize', 'prize', 'seize'
   ]);
 
+  const NON_IZE_PREFIXES = ['counter', 'under', 'super', 'inter', 'anti', 'over', 'self', 'non', 'dis', 'mis', 'pre', 'sub', 'out', 'un', 'in', 'im', 're', 'de', 'co'];
+
+  function hasNonIzeBase(baseIse) {
+    if (NON_IZE_BASES.has(baseIse)) return true;
+    for (const pre of NON_IZE_PREFIXES) {
+      if (baseIse.startsWith(pre) && baseIse.length - pre.length >= 4) {
+        if (NON_IZE_BASES.has(baseIse.slice(pre.length))) return true;
+      }
+    }
+    return false;
+  }
+
+  function hasNonIseBase(baseIze) {
+    if (NON_ISE_FROM_IZE_BASES.has(baseIze)) return true;
+    for (const pre of NON_IZE_PREFIXES) {
+      if (baseIze.startsWith(pre) && baseIze.length - pre.length >= 4) {
+        if (NON_ISE_FROM_IZE_BASES.has(baseIze.slice(pre.length))) return true;
+      }
+    }
+    return false;
+  }
+
   function isBogusIseIzeVariant(canonWord, candidateAlt) {
     const cLow = String(canonWord || '').trim().toLowerCase();
     const aLow = String(candidateAlt || '').trim().toLowerCase();
@@ -1184,12 +1552,12 @@
     const iseM = cLow.match(/^([a-z]{2,})is(e|es|ed|ing|er|ers)$/);
     if (iseM && aLow === iseM[1] + 'iz' + iseM[2]) {
       const baseIse = iseM[1] + 'ise';
-      if (NON_IZE_BASES.has(baseIse) || NON_IZE_BASES.has(cLow)) return true;
+      if (hasNonIzeBase(baseIse) || hasNonIzeBase(cLow)) return true;
     }
     const izeM = cLow.match(/^([a-z]{2,})iz(e|es|ed|ing|er|ers)$/);
     if (izeM && aLow === izeM[1] + 'is' + izeM[2]) {
       const baseIze = izeM[1] + 'ize';
-      if (NON_ISE_FROM_IZE_BASES.has(baseIze) || NON_ISE_FROM_IZE_BASES.has(cLow)) return true;
+      if (hasNonIseBase(baseIze) || hasNonIseBase(cLow)) return true;
     }
     return false;
   }
@@ -1223,24 +1591,24 @@
       for (const alt of DIRECTIONAL_UK_TO_US.get(low)) push(alt);
     }
 
-    // 1. -our <-> -or (+ suffixes: -ours, -oured, -ouring, -ourable, -ourite, -ourless, -ourful, -ourhood)
+    // 1. -our <-> -or (+ prefixes & suffixes: unfavourable/unfavorable, behavioural/behavioral, etc.)
     if (!NON_OUR_OR.has(low) && low.length >= 5) {
-      const ourMatch = low.match(/^([a-z]{2,})our(s|ed|ing|able|ably|ite|ites|ful|less|hood)?$/);
+      const ourMatch = low.match(/^([a-z]{2,})our(s|ed|ing|able|ably|al|ally|er|ers|ite|ites|ful|less|hood|ism|ist|ists)?$/);
       if (ourMatch && !NON_OUR_OR.has(ourMatch[1] + 'our')) {
         push(ourMatch[1] + 'or' + (ourMatch[2] || ''));
       }
-      const orMatch = low.match(/^(vap|col|behav|fav|flav|harb|lab|hon|hum|rum|od|tum|vig|neighb|parl|arm|endeav|savi|splend|glam)or(s|ed|ing|able|ably|ite|ites|ful|less|hood)?$/);
+      const orMatch = low.match(/^((?:un|dis|mis|re|multi|water|off|bi|tri|inter|non|over|under|de)?(?:vap|col|behavi|fav|flav|harb|lab|hon|hum|rum|od|tum|vig|rig|val|cand|clam|demean|ferv|ranc|sav|neighb|parl|arm|endeav|savi|splend|glam|arb|ard))or(s|ed|ing|able|ably|al|ally|er|ers|ite|ites|ful|less|hood|ism|ist|ists)?$/);
       if (orMatch) {
         push(orMatch[1] + 'our' + (orMatch[2] || ''));
       }
     }
 
-    // 2. -ise/-isation/-ising/-ised/-iser <-> -ize/-ization/-izing/-ized/-izer
+    // 2. -ise/-isation/-ising/-ised/-iser <-> -ize/-ization/-izing/-ized/-izer (prefix-safe blocklist)
     if (low.length >= 5) {
       const iseMatch = low.match(/^([a-z]{3,})is(e|es|ed|ing|er|ers|ation|ations|able)$/);
       if (iseMatch) {
         const baseIse = iseMatch[1] + 'ise';
-        if (!NON_IZE_BASES.has(baseIse) && !NON_IZE_BASES.has(low)) {
+        if (!hasNonIzeBase(baseIse) && !hasNonIzeBase(low)) {
           push(iseMatch[1] + 'iz' + iseMatch[2]);
         }
       }
@@ -1248,7 +1616,7 @@
       if (izeMatch) {
         const baseIse = izeMatch[1] + 'ise';
         const baseIze = izeMatch[1] + 'ize';
-        if (!NON_IZE_BASES.has(baseIse) && !NON_ISE_FROM_IZE_BASES.has(baseIze) && !NON_ISE_FROM_IZE_BASES.has(low)) {
+        if (!hasNonIzeBase(baseIse) && !hasNonIseBase(baseIze) && !hasNonIseBase(low)) {
           push(izeMatch[1] + 'is' + izeMatch[2]);
         }
       }
@@ -1282,6 +1650,15 @@
       out.push(v);
     };
     add(canon);
+
+    // Check whole-headword symmetric/directional compound equivalents first (e.g. well-being <-> wellbeing, health care <-> healthcare)
+    const wholeLow = canon.toLowerCase();
+    if (SYM_VARIANT_MAP.has(wholeLow)) {
+      for (const alt of SYM_VARIANT_MAP.get(wholeLow)) add(matchCasePattern(canon, alt));
+    }
+    if (DIRECTIONAL_UK_TO_US.has(wholeLow)) {
+      for (const alt of DIRECTIONAL_UK_TO_US.get(wholeLow)) add(matchCasePattern(canon, alt));
+    }
 
     // Support compound words separated by space or hyphen (e.g. high-definition, well-known, eco-friendly)
     const parts = canon.split(/([\s\-]+)/);
@@ -1406,7 +1783,30 @@
     healthy: ['health'], wealthy: ['wealth'], guilty: ['guilt'], greedy: ['greed'],
     angry: ['anger'], hungry: ['hunger'], thirsty: ['thirst'],
     furnish: ['furniture'], speech: ['speak', 'spoke', 'spoken'],
-    high: ['height'], long: ['length'], strong: ['strength'], wide: ['width'], deep: ['depth']
+    high: ['height'], long: ['length'], strong: ['strength'], wide: ['width'], deep: ['depth'],
+    magnet: ['magnetic', 'magnetism'], magnetic: ['magnet', 'magnets'],
+    doctor: ['doctorate'], office: ['official', 'officials'],
+    stair: ['staircase', 'staircases', 'stairs', 'stairway'], staircase: ['stair', 'stairs'],
+    bombard: ['bomb', 'bombs', 'bombing'],
+    kneel: ['knee', 'knees'], movie: ['moving', 'move'],
+    equation: ['equal', 'equate', 'equates'],
+    medical: ['medicine', 'medicines'], vaccinate: ['vaccine', 'vaccines'],
+    differentiate: ['different', 'difference', 'differences'],
+    Portuguese: ['Portugal'], Chinese: ['China'], Japanese: ['Japan'], Vietnamese: ['Vietnam'],
+    Marxism: ['Marx'], energetic: ['energy'], spacious: ['space'],
+    commentator: ['comment', 'comments', 'commenting'],
+    questionnaire: ['question', 'questions'],
+    productive: ['produce', 'produces', 'producing', 'produced', 'product', 'products'],
+    descendant: ['descend', 'descended', 'descending', 'descends'],
+    hybridisation: ['hybrid', 'hybrids'], hybridization: ['hybrid', 'hybrids'],
+    laughter: ['laugh', 'laughing', 'laughed', 'laughs'],
+    youngster: ['young', 'younger', 'youngest'],
+    housewife: ['house', 'household', 'wife'],
+    workaholic: ['work', 'works', 'working'],
+    trustworthy: ['trust', 'trusted', 'trusting', 'worthy'],
+    electron: ['electric', 'electrical', 'electricity', 'electronic', 'electronics'],
+    fireman: ['fire', 'fires'], haircut: ['hair', 'cut', 'cutting', 'hairstyle'],
+    overall: ['over']
   };
 
   function generateRegularInflections(word) {
@@ -1415,6 +1815,7 @@
     const out = new Set([wl]);
     if (!wl || wl.includes(' ') || wl.length < 2) return [...out];
     out.add(wl + 's');
+    out.add(wl + "'s");
     out.add(wl + 'es');
     out.add(wl + 'd');
     out.add(wl + 'ed');
@@ -1520,45 +1921,70 @@
     const errs = ops.filter(o => o.op !== 'ok');
     if (!errs.length) return { errorCategory: '', errorLabel: '' };
 
-    if (errs.some(o => o.op === 'swap')) {
+    // Prevent gross mismatches (e.g. "zz" or "xxxxxx" vs "accommodation") from receiving narrow micro-diagnostics
+    if (errs.length > Math.max(2, Math.floor(expected.length * 0.45))) {
+      return { errorCategory: 'other', errorLabel: '拼写字母偏差' };
+    }
+
+    if (errs.length <= 2 && errs.some(o => o.op === 'swap')) {
       return { errorCategory: 'transposition', errorLabel: '相邻字母颠倒' };
     }
 
-    // Check doubled consonant omission or over-doubling (e.g. accomodation, reccommend)
-    for (let idx = 0; idx < ops.length; idx++) {
-      const o = ops[idx];
-      if (o.op === 'missing' && o.expected && !VOWELS.has(o.expected.toLowerCase())) {
-        const ch = o.expected.toLowerCase();
-        const prevCh = (ops[idx - 1]?.expected || '').toLowerCase();
-        const nextCh = (ops[idx + 1]?.expected || '').toLowerCase();
-        if (ch === prevCh || ch === nextCh) {
-          return { errorCategory: 'double-consonant', errorLabel: '双写辅音漏写' };
+    // Check doubled consonant omission or over-doubling (gated on errs.length <= 2)
+    if (errs.length <= 2) {
+      for (let idx = 0; idx < ops.length; idx++) {
+        const o = ops[idx];
+        if (o.op === 'missing' && o.expected && !VOWELS.has(o.expected.toLowerCase())) {
+          const ch = o.expected.toLowerCase();
+          const prevCh = (ops[idx - 1]?.expected || '').toLowerCase();
+          const nextCh = (ops[idx + 1]?.expected || '').toLowerCase();
+          if (ch === prevCh || ch === nextCh) {
+            return { errorCategory: 'double-consonant', errorLabel: '双写辅音漏写' };
+          }
         }
-      }
-      if (o.op === 'extra' && o.actual && !VOWELS.has(o.actual.toLowerCase())) {
-        const ch = o.actual.toLowerCase();
-        const prevCh = (ops[idx - 1]?.actual || '').toLowerCase();
-        const nextCh = (ops[idx + 1]?.actual || '').toLowerCase();
-        if (ch === prevCh || ch === nextCh) {
-          return { errorCategory: 'double-consonant', errorLabel: '辅音误作双写' };
+        if (o.op === 'extra' && o.actual && !VOWELS.has(o.actual.toLowerCase())) {
+          const ch = o.actual.toLowerCase();
+          const prevCh = (ops[idx - 1]?.actual || '').toLowerCase();
+          const nextCh = (ops[idx + 1]?.actual || '').toLowerCase();
+          if (ch === prevCh || ch === nextCh) {
+            return { errorCategory: 'double-consonant', errorLabel: '辅音误作双写' };
+          }
         }
       }
     }
 
-    // Silent-letter omission heuristics common in IELTS Listening
+    // Position-aware silent-letter omission heuristics (excludes pronounced digraphs ch/th & checks exact missing index)
     if (errs.length === 1 && errs[0].op === 'missing') {
       const miss = (errs[0].expected || '').toLowerCase();
       const lowExp = expected.toLowerCase();
+      let pos = 0;
+      for (const o of ops) {
+        if (o === errs[0]) break;
+        if (o.expected) pos += o.expected.length;
+      }
+      const prevChar = pos > 0 ? lowExp[pos - 1] : '';
+      const nextChar = pos + 1 < lowExp.length ? lowExp[pos + 1] : '';
       const isSilentPattern =
-        (miss === 'e' && lowExp.endsWith('e') && ops[ops.length - 1].op === 'missing') ||
-        (miss === 'k' && lowExp.startsWith('kn')) ||
-        (miss === 'w' && lowExp.startsWith('wr')) ||
-        (miss === 'p' && /^p[sn]/.test(lowExp)) ||
-        (miss === 'b' && /(?:mb|bt)/.test(lowExp)) ||
-        (miss === 'h' && /(?:gh|rh|wh|ch|th|xh)/.test(lowExp)) ||
-        (miss === 't' && /(?:sten|stle|tch|gage)/.test(lowExp)) ||
-        (miss === 'n' && /mn/.test(lowExp)) ||
-        (miss === 'u' && /gu[eia]/.test(lowExp));
+        (miss === 'e' && pos === lowExp.length - 1) ||
+        (miss === 'k' && pos === 0 && lowExp.startsWith('kn')) ||
+        (miss === 'w' && pos === 0 && (lowExp.startsWith('wr') || lowExp.startsWith('who'))) ||
+        (miss === 'p' && pos === 0 && /^p[sn]/.test(lowExp)) ||
+        (miss === 'b' && ((prevChar === 'm' && pos === lowExp.length - 1) || nextChar === 't')) ||
+        (miss === 'h' && (
+          (pos === 0 && /^h(?:our|onest|onour|onor|eir|erb)/.test(lowExp)) ||
+          (pos > 0 && (prevChar === 'g' || prevChar === 'r' || prevChar === 'x' || (prevChar === 'w' && pos === 1)))
+        )) ||
+        (miss === 't' && pos >= 1 && (
+          /(?:sten|stle|tch|tgage)/.test(lowExp.slice(Math.max(0, pos - 1), pos + 5)) &&
+          (lowExp.slice(Math.max(0, pos - 1), pos + 3) === 'sten' ||
+           lowExp.slice(Math.max(0, pos - 1), pos + 3) === 'stle' ||
+           lowExp.slice(pos, pos + 3) === 'tch' ||
+           lowExp.slice(pos, pos + 5) === 'tgage')
+        )) ||
+        (miss === 'n' && pos === lowExp.length - 1 && prevChar === 'm') ||
+        (miss === 'u' && prevChar === 'g' && /[eia]/.test(nextChar)) ||
+        (miss === 'g' && ((pos === 0 && lowExp.startsWith('gn')) || (nextChar === 'n' && pos + 2 >= lowExp.length - 1))) ||
+        (miss === 'l' && pos > 0 && /[aou]/.test(prevChar) && /[kmdf]/.test(nextChar));
       if (isSilentPattern) {
         return { errorCategory: 'silent-letter', errorLabel: '静音字母漏写' };
       }
@@ -1587,25 +2013,53 @@
 
   function normalizeUserSpelling(s) {
     return String(s || '')
+      .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+      .replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/\u3000/g, ' ')
       .replace(/[\u2018\u2019\u02BC]/g, "'")
-      .replace(/[\u2010-\u2015]/g, '-')
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
       .trim()
+      .replace(/\s*-\s*/g, '-')
       .replace(/\s+/g, ' ');
   }
 
-  function gradeSpelling(headword, userInput, opts = {}) {
+  function getLengthHint(headword, extraAlts = []) {
+    const variants = getAcceptedVariants(headword, extraAlts);
+    if (!variants.length) return '';
+    let minLen = Infinity, maxLen = 0;
+    for (const v of variants) {
+      if (v.length < minLen) minLen = v.length;
+      if (v.length > maxLen) maxLen = v.length;
+    }
+    return minLen === maxLen ? String(minLen) : `${minLen}–${maxLen}`;
+  }
+
+  function gradeSpelling(headwordOrInput, userInputOrWord, opts = {}) {
+    let headword = headwordOrInput;
+    let userInput = userInputOrWord;
+    let extraAlts = Array.isArray(opts.extraAlts) ? [...opts.extraAlts] : [];
+    // Support polymorphic (input, wordObj, opts) as well as canonical (headword, userInput, opts)
+    if (userInputOrWord && typeof userInputOrWord === 'object' && typeof userInputOrWord.word === 'string') {
+      headword = userInputOrWord.word;
+      userInput = headwordOrInput;
+      extraAlts = [...extraAlts, ...getAltSpellings(userInputOrWord)];
+    }
+
     const canonicalHeadword = String(headword || '').trim();
     const cleanInput = normalizeUserSpelling(userInput);
-    const variants = getAcceptedVariants(canonicalHeadword, opts.extraAlts);
+    const variants = getAcceptedVariants(canonicalHeadword, extraAlts);
+    const lengthHint = getLengthHint(canonicalHeadword, extraAlts);
     const variantLowSet = new Set(variants.map(v => v.toLowerCase()));
 
     const allAccepted = [...variants];
+    const diffCandidates = [...variants];
     const extraSet = new Set();
     if (Array.isArray(opts.extraAccepted)) {
       for (const ex of opts.extraAccepted) {
         const cleanEx = normalizeUserSpelling(ex);
-        if (cleanEx && !variantLowSet.has(cleanEx.toLowerCase())) {
+        if (cleanEx && !variantLowSet.has(cleanEx.toLowerCase()) && !extraSet.has(cleanEx.toLowerCase())) {
           allAccepted.push(cleanEx);
+          diffCandidates.push(cleanEx);
           extraSet.add(cleanEx.toLowerCase());
         }
       }
@@ -1622,7 +2076,6 @@
     }
 
     const inputLow = cleanInput.toLowerCase();
-    // Allow hyphen/space leniency when comparing multi-word compounds if letters match? Keep strict IELTS hyphen/space check except direct accepted variants.
     const matched = allAccepted.find(a => a.toLowerCase() === inputLow);
     if (matched) {
       const exact = matched.toLowerCase() === canonicalHeadword.toLowerCase();
@@ -1642,18 +2095,19 @@
         variantBanner,
         diffOps: okOps,
         errorCategory: '',
-        errorLabel: ''
+        errorLabel: '',
+        lengthHint
       };
     }
 
-    // Diff against the closest accepted UK/US form so valid US letters ('z' in hybridize) aren't flagged as errors!
+    // Diff against closest accepted form (UK/US variants AND opts.extraAccepted inflections!)
     let bestTarget = canonicalHeadword;
     let bestDiff = computeDiffOps(canonicalHeadword, cleanInput);
-    for (let i = 1; i < variants.length; i++) {
-      const candDiff = computeDiffOps(variants[i], cleanInput);
+    for (let i = 1; i < diffCandidates.length; i++) {
+      const candDiff = computeDiffOps(diffCandidates[i], cleanInput);
       if (candDiff.distance < bestDiff.distance) {
         bestDiff = candDiff;
-        bestTarget = variants[i];
+        bestTarget = diffCandidates[i];
       }
     }
 
@@ -1667,7 +2121,8 @@
       variantBanner: '',
       diffOps: bestDiff.ops,
       errorCategory,
-      errorLabel
+      errorLabel,
+      lengthHint
     };
   }
 
@@ -1683,6 +2138,64 @@
     'has', 'his', 'how', 'man', 'new', 'now', 'old', 'see', 'two', 'way', 'who', 'did', 'get', 'let', 'put', 'say',
     'she', 'too', 'use', 'with', 'from', 'that', 'this', 'have', 'more', 'into', 'than', 'some', 'very', 'when'
   ]);
+
+  // Productive compound components for anti-spoiler masking of closed compounds (e.g. earthquake -> earth, waterfall -> water/falling)
+  const COMPOUND_HALVES = new Set([
+    'earth', 'rain', 'water', 'snow', 'wind', 'sun', 'moon', 'star', 'sea', 'air', 'fire', 'wood', 'stone',
+    'brick', 'paper', 'hand', 'foot', 'head', 'hair', 'heart', 'eye', 'ear', 'arm', 'back', 'side', 'top',
+    'way', 'road', 'line', 'land', 'world', 'home', 'house', 'room', 'book', 'work', 'time', 'day', 'night',
+    'year', 'month', 'week', 'north', 'south', 'east', 'west', 'space', 'check', 'list', 'stair', 'case',
+    'craft', 'ship', 'bow', 'fall', 'quake', 'wide', 'cut', 'wife', 'trust', 'worthy', 'coat', 'wear',
+    'shop', 'mark', 'board', 'light', 'box', 'ball', 'pool', 'ground', 'field', 'port', 'mate', 'proof',
+    'free', 'born', 'made', 'sick', 'worn', 'break', 'turn', 'flow', 'grow', 'hold', 'keep', 'make', 'walk', 'watch', 'write'
+  ]);
+
+  // Short-stem over-masking blocklist for direct Cloze matching (prevents flow->flower, corn->corner, ban->banner, cent->center, etc.)
+  const DIRECT_MASK_EXCLUSIONS = new Map([
+    ['flow', new Set(['flower', 'flowers', 'flowery'])],
+    ['corn', new Set(['corner', 'corners', 'cornered', 'cornering'])],
+    ['ban', new Set(['banner', 'banners'])],
+    ['cent', new Set(['center', 'centers', 'centered', 'centering', 'centre', 'centres'])],
+    ['form', new Set(['former', 'formerly'])],
+    ['port', new Set(['porter', 'porters'])],
+    ['numb', new Set(['number', 'numbers', 'numbered', 'numbering'])],
+    ['count', new Set(['counter', 'counters', 'countered', 'countering'])],
+    ['show', new Set(['shower', 'showers', 'showered', 'showering'])],
+    ['tow', new Set(['tower', 'towers', 'towered', 'towering'])],
+    ['man', new Set(['manner', 'manners', 'manly'])],
+    ['mat', new Set(['matter', 'matters', 'mattered'])],
+    ['let', new Set(['letter', 'letters'])],
+    ['sum', new Set(['summer', 'summers'])],
+    ['bit', new Set(['bitter', 'bitterly'])],
+    ['cop', new Set(['copper'])],
+    ['rub', new Set(['rubber'])],
+    ['din', new Set(['dinner', 'dinners'])],
+    ['but', new Set(['butter'])],
+    ['sup', new Set(['supper'])],
+    ['lad', new Set(['ladder', 'ladders'])],
+    ['severe', new Set(['several', 'severally'])],
+    ['deter', new Set(['determine', 'determined', 'determining', 'determines'])],
+    ['parallel', new Set(['parallelogram', 'parallelograms'])]
+  ]);
+
+  const SHARED_PREFIX_ONLY = [
+    'electro', 'thermo', 'counter', 'hydro', 'micro', 'macro', 'photo', 'inter', 'super', 'trans',
+    'multi', 'under', 'over', 'anti', 'auto', 'semi', 'tele', 'post', 'mono', 'poly', 'mega', 'mini',
+    'bio', 'geo', 'eco', 'sub', 'pre', 'non', 'dis', 'mis', 'out'
+  ];
+
+  function isPrefixOnlyCousin(a, b) {
+    for (const pre of SHARED_PREFIX_ONLY) {
+      if (a.startsWith(pre) && b.startsWith(pre) && a.length > pre.length && b.length > pre.length) {
+        const ra = a.slice(pre.length);
+        const rb = b.slice(pre.length);
+        let cp = 0;
+        while (cp < ra.length && cp < rb.length && ra[cp] === rb[cp]) cp++;
+        if (cp < 3) return true;
+      }
+    }
+    return false;
+  }
 
   function deriveRootStems(headword, wordObj) {
     const w = String(headword || '').trim();
@@ -1701,35 +2214,49 @@
     const spoilerFam = ROOT_SPOILER_FAMILIES[w] || ROOT_SPOILER_FAMILIES[wl];
     if (spoilerFam) spoilerFam.forEach(addRoot);
 
-    // 2. Store word-family relations if present
+    // 2. Store word-family relations if present (skip prefix-only cousins like microbe <-> microscope)
     if (wordObj) {
       const rel = getRelations(wordObj);
-      for (const fam of rel.family) addRoot(fam.word);
+      for (const fam of rel.family) {
+        const fl = String(fam?.word || '').trim().toLowerCase();
+        if (fl && !isPrefixOnlyCousin(wl, fl)) addRoot(fl);
+      }
     }
 
-    // 3. Productive suffix stripping -> base root (e.g. sandy->sand, forestry->forest, painter->paint, musical->music, wooden->wood)
+    // 3. Productive suffix stripping -> base root (e.g. sandy->sand, forestry->forest, southern->south, monthly->month, painting->paint)
     const suffixRules = [
       [/^([a-z]{3,})ry$/, r => [r, r + 's']],                    // forestry -> forest
       [/^([a-z]{3,})ery$/, r => [r, r + 'e', r + 's']],          // scenery -> scene, bakery -> bake
       [/^([a-z]{4,})ics$/, r => [r + 'ic', r]],                  // electronics -> electronic
       [/^([a-z]{3,})y$/, r => [r, r + 'e', r + 's', r + 'es', r + 'fall']], // sandy->sand, stony->stones, snowy->snowfall, spicy->spices
       [/^([a-z]{3,})en$/, r => [r, r + 's']],                    // wooden -> wood, golden -> gold
+      [/^([a-z]{3,})ern$/, r => [r, r + 's']],                   // southern -> south, eastern -> east
+      [/^([a-z]{4,})ly$/, r => [r, r + 's']],                    // seriously -> serious, monthly -> month, yearly -> year, secondly -> second
+      [/^([a-z]{4,})ing$/, r => [r, r + 's', r + 'ed', r + 'e']], // painting -> paint
+      [/^([a-z]{4,})age$/, r => [r, r + 's', r + 'ed', r + 'ing', r + 'e']], // passage -> pass, postage -> post
+      [/^([a-z]{3,})(?:ism|ist)$/, r => [r, r + 's', r + 'e']],  // Marxism -> Marx
       [/^([a-z]{3,})(?:er|or|ar)$/, r => [r, r + 'e', r + 's', r + 'ing', r + 'ed']], // painter->paint, sailor->sails, steamer->steam
+      [/^([a-z]{4,})(?:ator|itor)$/, r => [r, r + 's', r + 'ed', r + 'ing', r + 'e']], // commentator -> comment/comments
+      [/^([a-z]{4,})(?:ant|ent)$/, r => [r, r + 's', r + 'ed', r + 'ing', r + 'e']],   // descendant -> descend/descended
+      [/^([a-z]{4,})aire$/, r => [r, r + 's']],                  // questionnaire -> question/questions
+      [/^([a-z]{4,})ster$/, r => [r, r + 's']],                  // youngster -> young
       [/^([a-z]{3,})al$/, r => [r, r + 'e', r + 's']],           // musical -> music, natural -> nature, seasonal -> season
       [/^([a-z]{4,})ive$/, r => [r, r + 'e', r + 'ion', r + 'ions']], // destructive -> destruct / destruction
+      [/^([a-z]{4,})(?:isation|ization)$/, r => [r, r + 's', r + 'e']], // hybridisation -> hybrid/hybrids
       [/^([a-z]{4,})ation$/, r => [r, r + 'e', r + 'ed', r + 'ing']],
       [/^([a-z]{4,})ment$/, r => [r, r + 'e', r + 'ed', r + 'ing']],
       [/^([a-z]{4,})ness$/, r => [r]],
       [/^([a-z]{4,})ful$/, r => [r, r + 's']],
       [/^([a-z]{4,})less$/, r => [r, r + 's']],
+      [/^([a-z]{4,})(?:ious|eous)$/, r => [r, r + 'e', r + 'y']], // spacious -> space
       [/^([a-z]{4,})ous$/, r => [r, r + 'e']],
+      [/^([a-z]{4,})(?:etic|ic|ical)$/, r => [r, r + 'y', r + 'e']], // energetic -> energy, magnetic -> magnet
       [/^([a-z]{4,})(?:ian|an)$/, r => [r, r + 'a', r + 'ia']]   // African -> Africa, European -> Europe, Russian -> Russia
     ];
     for (const [reRule, expand] of suffixRules) {
       const m = wl.match(reRule);
       if (m) {
         for (const cand of expand(m[1])) {
-          // Ensure stemmed root shares >= 60% length with headword to prevent accidental short prefix collisions
           if (cand.length >= 3) addRoot(cand);
         }
       }
@@ -1750,6 +2277,25 @@
       }
     }
 
+    // 5. Closed compound splitter (e.g. earthquake -> earth, waterfall -> water/falling, southeast -> south/east, brickwork -> bricks/work)
+    if (wl.length >= 6 && /^[a-z]+$/.test(wl)) {
+      for (let split = 3; split <= wl.length - 3; split++) {
+        const left = wl.slice(0, split);
+        const right = wl.slice(split);
+        if (COMPOUND_HALVES.has(left) && COMPOUND_HALVES.has(right)) {
+          for (const part of [left, right]) {
+            if (part.length >= 4) {
+              addRoot(part);
+              addRoot(part + 's');
+              addRoot(part + 'ed');
+              addRoot(part + 'ing');
+            }
+          }
+          break;
+        }
+      }
+    }
+
     return roots;
   }
 
@@ -1761,34 +2307,44 @@
     for (const v of variants) {
       const vl = v.toLowerCase();
       if (vl.includes(' ') || vl.includes('-')) {
-        // Allow flexible space/hyphen matching on multi-word headwords + standard grammatical inflection
-        const flex = vl.split(/[\s\-]+/).map(esc).join('[\\s\\-]+') + "(?:s|es|d|ed|ing|'s)?";
-        patterns.push(flex);
+        const parts = vl.split(/[\s\-]+/).filter(Boolean);
+        // 1. Standard flexible multi-word + last-token inflection
+        const flexLast = parts.map(esc).join('[\\s\\-]+') + "(?:s'|'s|es|ed|ing|s|d)?";
+        patterns.push(flexLast);
+        // 2. First-token inflection for phrasal verbs & hyphenated head-initial compounds (break down -> broke down, father-in-law -> fathers-in-law)
+        if (parts.length >= 2 && parts[0].length >= 2) {
+          const restEsc = parts.slice(1).map(esc).join('[\\s\\-]+');
+          const headInfs = generateRegularInflections(parts[0]).filter(inf => inf !== parts[0]);
+          if (headInfs.length) {
+            headInfs.sort((a, b) => b.length - a.length);
+            patterns.push('(?:' + headInfs.map(esc).join('|') + ')[\\s\\-]+' + restEsc);
+          }
+        }
       } else {
-        // Bounded English inflectional suffixes (prevents parallel->parallelogram, deter->determined, severe->several)
-        patterns.push(esc(vl) + "(?:s|es|d|ed|ing|er|ers|est|ly|'s|s')?");
+        // Bounded English inflectional suffixes (longer suffixes first; handles s' possessive via lookahead boundary)
+        patterns.push(esc(vl) + "(?:s'|'s|ing|ers|est|es|ed|er|ly|s|d)?");
         if (vl.length >= 2) {
           const irreg = IRREGULAR_INFLECTIONS[v] || IRREGULAR_INFLECTIONS[vl];
           if (irreg) {
-            for (const alt of irreg) patterns.push(esc(alt.toLowerCase()) + "(?:s|'s)?");
+            for (const alt of irreg) patterns.push(esc(alt.toLowerCase()) + "(?:s'|'s|s)?");
           }
         }
         if (vl.length >= 3) {
           // Final consonant doubling (e.g. dripped, committed, inferred, wrapped, patrolled)
           if (/[bdfgklmnprstvz]$/i.test(vl)) {
-            patterns.push(esc(vl + vl.slice(-1)) + '(?:ed|ing|er|ers|est|y)');
+            patterns.push(esc(vl + vl.slice(-1)) + '(?:ing|ers|est|ed|er|y)');
           }
           // Consonant + y -> ied/ies/ier/iest/ily (length >= 3 covers spy->spied/spies, try->tried, fly->flies)
           if (/[^aeiou]y$/i.test(vl)) {
-            patterns.push(esc(vl.slice(0, -1)) + 'i(?:es|ed|er|ers|est|ly)');
+            patterns.push(esc(vl.slice(0, -1)) + 'i(?:ers|est|es|ed|er|ly)');
           }
           // -c -> -cked / -cking (e.g. panic -> panicked, mimic -> mimicking)
           if (vl.endsWith('c')) {
-            patterns.push(esc(vl) + 'k(?:ed|ing|er|ers)');
+            patterns.push(esc(vl) + 'k(?:ing|ers|ed|er)');
           }
           // Silent -e dropping (excludes 'al' so 'severe' never matches 'several')
           if (vl.length >= 4 && vl.endsWith('e') && !/(?:ee|oe|ye)$/i.test(vl)) {
-            patterns.push(esc(vl.slice(0, -1)) + '(?:ing|ed|es|er|ers|est|or|ors|ly|able|ible)');
+            patterns.push(esc(vl.slice(0, -1)) + '(?:able|ible|ing|ers|est|ors|ed|es|er|or|ly)');
           }
           if (vl.endsWith('f')) patterns.push(esc(vl.slice(0, -1)) + 'ves');
           if (vl.endsWith('fe')) patterns.push(esc(vl.slice(0, -2)) + 'ves');
@@ -1796,7 +2352,9 @@
         }
       }
     }
-    return new RegExp('\\b(?:' + patterns.join('|') + ')\\b', 'ig');
+    patterns.sort((a, b) => b.length - a.length);
+    // Negative lookbehind/lookahead handles trailing possessive s' cleanly (unlike \b which fails between ' and space)
+    return new RegExp('(?<![A-Za-z0-9_])(?:' + patterns.join('|') + ')(?![A-Za-z0-9_])', 'ig');
   }
 
   function tokenizeCloze(text, headword, opts = {}) {
@@ -1808,11 +2366,17 @@
     const maskRootStems = opts.maskRootStems !== false;
     const extraAlts = opts.extraAlts || [];
     const directRe = buildDirectMatchRegexes(canon, extraAlts);
+    const exclSet = DIRECT_MASK_EXCLUSIONS.get(canon.toLowerCase()) || null;
 
     // Collect intervals [start, end, isRootLeak]
     const spans = [];
     let m;
     while ((m = directRe.exec(src)) !== null) {
+      const matchedLow = m[0].toLowerCase().replace(/(?:'s|s')$/, '');
+      if (exclSet && exclSet.has(matchedLow)) {
+        if (m[0].length === 0) directRe.lastIndex++;
+        continue;
+      }
       spans.push({ start: m.index, end: m.index + m[0].length, isRootLeak: false });
       if (m[0].length === 0) directRe.lastIndex++;
     }
@@ -1821,13 +2385,13 @@
       const wordObj = opts.wordObj || findWordByLower(canon.toLowerCase());
       const roots = deriveRootStems(canon, wordObj);
       if (roots.size) {
-        const wordTokRe = /\b[A-Za-z]{3,}(?:'s)?\b/g;
+        const wordTokRe = /(?<![A-Za-z0-9_])[A-Za-z]{3,}(?:'s|s')?(?![A-Za-z0-9_])/g;
         let wm;
         while ((wm = wordTokRe.exec(src)) !== null) {
           const s0 = wm.index;
           const e0 = s0 + wm[0].length;
           if (spans.some(sp => s0 < sp.end && e0 > sp.start)) continue;
-          const tokLow = wm[0].toLowerCase().replace(/'s$/, '');
+          const tokLow = wm[0].toLowerCase().replace(/(?:'s|s')$/, '');
           if (roots.has(tokLow)) {
             spans.push({ start: s0, end: e0, isRootLeak: true });
           }
@@ -1937,8 +2501,11 @@
 
     const glossTokens = new Set();
     for (const g of groups) {
-      for (const tk of splitGlossesFallback(g.text)) {
-        const clean = tk.replace(/（[^）]*）|\([^)]*\)|[\s，,。、]/g, '').trim();
+      const stripped = String(g.text || '').replace(/（[^）]*）|\([^)]*\)|【[^】]*】/g, '');
+      for (const rawTok of stripped.split(/[；;，,、/\s]+/)) {
+        const trimmed = rawTok.trim();
+        if (!trimmed) continue;
+        const clean = trimmed.length >= 3 ? trimmed.replace(/[的地着]$/, '') : trimmed;
         if (clean) glossTokens.add(clean);
       }
     }
@@ -1968,15 +2535,35 @@
     if (Array.isArray(storeWords) && storeWords.length) {
       if (!featureMap || storeWords !== featureWordsRef || storeWords.length !== featureWordsLen) {
         featureMap = new Map();
-        for (const w of storeWords) featureMap.set(w.id, extractFeature(w));
+        reverseSynMap = new Map();
+        for (const w of storeWords) {
+          featureMap.set(w.id, extractFeature(w));
+          const rel = getRelations(w);
+          for (const syn of rel.synonyms) {
+            if (!syn?.id) continue;
+            let set = reverseSynMap.get(syn.id);
+            if (!set) { set = new Set(); reverseSynMap.set(syn.id, set); }
+            set.add(w.id);
+          }
+        }
         featureWordsRef = storeWords;
         featureWordsLen = storeWords.length;
       }
     }
     if (Array.isArray(customWords)) {
       if (!featureMap) featureMap = new Map();
+      if (!reverseSynMap) reverseSynMap = new Map();
       for (const w of customWords) {
-        if (w?.id && !featureMap.has(w.id)) featureMap.set(w.id, extractFeature(w));
+        if (w?.id && !featureMap.has(w.id)) {
+          featureMap.set(w.id, extractFeature(w));
+          const rel = getRelations(w);
+          for (const syn of rel.synonyms) {
+            if (!syn?.id) continue;
+            let set = reverseSynMap.get(syn.id);
+            if (!set) { set = new Set(); reverseSynMap.set(syn.id, set); }
+            set.add(w.id);
+          }
+        }
       }
     }
     return featureMap;
@@ -1997,11 +2584,15 @@
     if (!featA.glossTokens.size || !featB.glossTokens.size) return false;
     let shared = 0;
     for (const tk of featA.glossTokens) {
-      if (featB.glossTokens.has(tk)) shared++;
+      if (featB.glossTokens.has(tk)) {
+        // Any shared >=2-char core Chinese gloss token makes 4-choice options ambiguous
+        if (tk.length >= 2) return true;
+        shared++;
+      }
     }
     if (shared === 0) return false;
     const minSize = Math.min(featA.glossTokens.size, featB.glossTokens.size);
-    return (shared / minSize) >= 0.65;
+    return (shared / minSize) >= 0.50;
   }
 
   function pickDistractors(targetWord, count = 3, strategy = {}) {
@@ -2016,12 +2607,15 @@
     const quizType = strategy.quizType || 'en2zh';
     const isAudioHeavy = quizType === 'audio2zh' || quizType === 'audio2en' || quizType === 'listen';
     const isFormHeavy = quizType === 'img2en' || quizType === 'cloze' || quizType === 'audio2en';
+    const isCloze = quizType === 'cloze';
 
     const targetVariants = new Set(
       getAcceptedVariants(targetWord.word, getAltSpellings(targetWord)).map(v => v.toLowerCase())
     );
     const rel = getRelations(targetWord);
     const synonymIds = new Set(rel.synonyms.map(x => x.id));
+    const revSyns = reverseSynMap?.get(targetWord.id);
+    if (revSyns) for (const sid of revSyns) synonymIds.add(sid);
     const synonymWords = new Set(rel.synonyms.map(x => x.word.toLowerCase()));
     const confusableIds = new Set(rel.confusables.map(x => x.id));
     const antonymIds = new Set(rel.antonyms.map(x => x.id));
@@ -2029,9 +2623,10 @@
     const historyConfused = new Set(
       Array.isArray(strategy.srsRecord?.confusedWith) ? strategy.srsRecord.confusedWith : []
     );
+    const srsMap = strategy.srsMap || S?.srsMap?.() || null;
 
     const deterministic = Boolean(strategy.deterministic);
-    const TOP_K = Math.max(16, count * 4);
+    const TOP_K = Math.max(24, count * 6);
     const topScored = [];
     let minTopScore = -Infinity;
 
@@ -2040,15 +2635,28 @@
       const cf = getFeature(cand);
       if (targetVariants.has(cf.wordLower)) continue;
       if (synonymIds.has(cand.id) || synonymWords.has(cf.wordLower)) continue;
+      // Never pick exact IPA homophones in blind audio-only modes (unsolvable 50/50 coin flip!)
+      if (isAudioHeavy && tf.ipaSkel && cf.ipaSkel && cf.ipaSkel === tf.ipaSkel) continue;
 
       let score = 0;
       if (historyConfused.has(cand.id)) score += 6.5;
+      // Bidirectional weak confusion boost (if cand was previously confused with target)
+      if (srsMap && Array.isArray(srsMap[cand.id]?.confusedWith) && srsMap[cand.id].confusedWith.includes(targetWord.id)) {
+        score += 2.8;
+      }
       if (confusableIds.has(cand.id)) score += 5.2;
       if (antonymIds.has(cand.id)) score += 1.6;
       if (familyIds.has(cand.id)) score += (tf.primaryPos && cf.primaryPos === tf.primaryPos) ? 1.8 : -0.8;
 
-      if (tf.primaryPos && cf.primaryPos === tf.primaryPos) score += 4.0;
-      else if (tf.primaryPos && cf.allPos.has(tf.primaryPos)) score += 2.0;
+      if (isCloze && tf.primaryPos) {
+        // Hard POS preference in Cloze so distractors remain grammatically plausible in the sentence blank
+        if (cf.primaryPos === tf.primaryPos) score += 12.0;
+        else if (cf.allPos.has(tf.primaryPos)) score += 7.0;
+        else score -= 4.0;
+      } else {
+        if (tf.primaryPos && cf.primaryPos === tf.primaryPos) score += 4.5;
+        else if (tf.primaryPos && cf.allPos.has(tf.primaryPos)) score += 2.2;
+      }
 
       const orthDice = diceSim(tf.orthBigrams, cf.orthBigrams);
       const prefixBonus = tf.prefix2 && tf.prefix2 === cf.prefix2 ? 0.18 : (tf.wordLower[0] === cf.wordLower[0] ? 0.08 : 0);
@@ -2097,6 +2705,8 @@
         if (picked.length >= count) break;
         if (!cand || cand.id === targetWord.id || picked.some(p => p.id === cand.id)) continue;
         if (cand.word.toLowerCase() === targetWord.word.toLowerCase()) continue;
+        const cf = getFeature(cand);
+        if (isAudioHeavy && tf.ipaSkel && cf.ipaSkel && cf.ipaSkel === tf.ipaSkel) continue;
         picked.push(cand);
       }
     }
@@ -2170,8 +2780,11 @@
   }
 
   // ================= 5. IELTS CONTEXT & COLLOCATION CLOZE GENERATOR =================
-  function buildClozeQuestion(word, opts = {}) {
+  function buildClozeQuestion(word, allWordsOrOpts = {}, maybeOpts = {}) {
     if (!word) return null;
+    const opts = Array.isArray(allWordsOrOpts)
+      ? Object.assign({ pool: allWordsOrOpts }, maybeOpts || {})
+      : (allWordsOrOpts || {});
     const preferExample = opts.preferExample !== false;
     const distractorCount = Number.isFinite(opts.distractorCount) ? Math.max(0, Math.floor(opts.distractorCount)) : 3;
     const extraAlts = getAltSpellings(word);
@@ -2185,7 +2798,11 @@
     let promptTokens = [];
 
     if (preferExample && examples.length) {
-      for (const ex of examples) {
+      const startIdx = Number.isFinite(opts.exampleIndex) && examples.length > 1
+        ? (((Math.floor(opts.exampleIndex) % examples.length) + examples.length) % examples.length)
+        : 0;
+      for (let step = 0; step < examples.length; step++) {
+        const ex = examples[(startIdx + step) % examples.length];
         const toks = tokenizeCloze(ex.en, word.word, { maskRootStems: false, extraAlts, wordObj: word });
         if (toks.some(t => t.mask)) {
           sourceType = 'example';
@@ -2291,10 +2908,14 @@
   const api = Object.freeze({
     version: '2.0.0',
     init,
+    invalidateFeatures,
     srs: Object.freeze({
       STAGES,
       LEECH_THRESHOLD,
+      studyDayParts,
       studyDayKey,
+      startOfCurrentStudyDayMs,
+      alignDueToStudyDay,
       normalizeRecord,
       isDue,
       previewNextIntervals,
@@ -2307,7 +2928,8 @@
       mergeBackupRecords
     }),
     session: Object.freeze({
-      create: createSession
+      create: createSession,
+      restore: restoreSession
     }),
     distractors: Object.freeze({
       pick: pickDistractors,
@@ -2315,6 +2937,7 @@
     }),
     spelling: Object.freeze({
       getAcceptedVariants,
+      getLengthHint,
       grade: gradeSpelling,
       tokenizeCloze
     }),

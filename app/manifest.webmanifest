@@ -7,6 +7,7 @@
   "start_url": "./index.html",
   "scope": "../",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
   "categories": ["education", "books", "productivity"],
   "background_color": "#f7f6f2",
   "theme_color": "#f7f6f2",
@@ -18,10 +19,76 @@
       "purpose": "any"
     },
     {
+      "src": "../v30/assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "../v30/assets/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "../v30/assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "今日到期复习",
+      "short_name": "今日复习",
+      "description": "进入 SRS v2 今日到期复习队列",
+      "url": "./index.html#/study?deck=due",
+      "icons": [
+        {
+          "src": "../v30/assets/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "拼写听写训练",
+      "short_name": "拼写听写",
+      "description": "开启英美双通跟打与机考盲打听写",
+      "url": "./index.html#/study?mode=typing",
+      "icons": [
+        {
+          "src": "../v30/assets/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "顽固错词攻坚",
+      "short_name": "顽固错词",
+      "description": "专项攻克高频反复遗忘词",
+      "url": "./index.html#/study?deck=leech",
+      "icons": [
+        {
+          "src": "../v30/assets/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "全书词表检索",
+      "short_name": "词表检索",
+      "description": "检索全部 3,623 词、笔记与释义",
+      "url": "./index.html#/lookup?scope=all",
+      "icons": [
+        {
+          "src": "../v30/assets/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

@@ -4,9 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f7f6f2">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="词间">
   <meta name="description" content="词间 · 雅思词汇真经：一词一画、双语发音、语境挖空、拼写听写、科学间隔复习与沉浸连播剧场。">
   <title>词间 · 雅思词汇真经</title>
   <link rel="icon" href="./assets/cijian.ico">
+  <link rel="apple-touch-icon" href="./v30/assets/icon-192.png">
   <script>
     (function () {
       try {
@@ -15,6 +20,8 @@
           document.documentElement.style.background = '#0e0e0d';
           var mc = document.querySelector('meta[name="theme-color"]');
           if (mc) mc.content = '#0e0e0d';
+          var sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+          if (sb) sb.content = 'black-translucent';
         }
       } catch (_) {}
       var hash = location.hash === '#/vocabulary' ? '#/lookup' : location.hash;

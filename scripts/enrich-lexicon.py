@@ -18,11 +18,16 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
+import sys
+import time
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -51,7 +56,7 @@ CHAPTER_EN: dict[str, str] = {
     "ch22": "Time & Chronology",
 }
 
-# Strict 1-to-1 orthographic UK <-> US spelling pairs (pure spelling variants of the same lexeme)
+# Strict 1-to-1 symmetric orthographic UK <-> US spelling pairs (pure spelling variants of the same lexeme)
 UK_TO_US_PAIRS: list[tuple[str, str]] = [
     ("vapour", "vapor"), ("colour", "color"), ("colourless", "colorless"), ("colourful", "colorful"),
     ("flavour", "flavor"), ("favour", "favor"), ("favourable", "favorable"), ("favourite", "favorite"),
@@ -72,7 +77,7 @@ UK_TO_US_PAIRS: list[tuple[str, str]] = [
     ("programme", "program"), ("grey", "gray"), ("mould", "mold"), ("plough", "plow"),
     ("skilful", "skillful"), ("wilful", "willful"), ("fulfil", "fulfill"), ("fulfilment", "fulfillment"),
     ("enrol", "enroll"), ("enrolment", "enrollment"), ("instil", "instill"), ("distil", "distill"),
-    ("instalment", "installment"),
+    ("instal", "install"), ("instalment", "installment"),
     ("traveller", "traveler"), ("travelling", "traveling"), ("travelled", "traveled"),
     ("counsellor", "counselor"), ("counselling", "counseling"), ("modelling", "modeling"),
     ("labelling", "labeling"), ("labelled", "labeled"), ("cancelling", "canceling"), ("cancelled", "canceled"),
@@ -82,6 +87,7 @@ UK_TO_US_PAIRS: list[tuple[str, str]] = [
     ("paediatric", "pediatric"), ("foetus", "fetus"), ("diarrhoea", "diarrhea"),
     ("artefact", "artifact"), ("sceptical", "skeptical"), ("sceptic", "skeptic"), ("scepticism", "skepticism"),
     ("aesthetic", "esthetic"), ("medieval", "mediaeval"), ("disc", "disk"), ("whisky", "whiskey"), ("axe", "ax"),
+    ("enquire", "inquire"), ("despatch", "dispatch"), ("barbeque", "barbecue"), ("kerb", "curb"),
     ("ageing", "aging"), ("judgement", "judgment"), ("acknowledgement", "acknowledgment"),
     ("cosy", "cozy"), ("speciality", "specialty"), ("moustache", "mustache"),
     ("sulphur", "sulfur"), ("marvellous", "marvelous"), ("chilli", "chili"), ("yoghurt", "yogurt"),
@@ -103,16 +109,247 @@ UK_TO_US_PAIRS: list[tuple[str, str]] = [
     ("immunise", "immunize"), ("hospitalise", "hospitalize"), ("socialise", "socialize"),
 ]
 
-SAFE_ISE_EXCEPTIONS = {
-    "advertise", "advise", "arise", "chastise", "comprise", "compromise", "demise", "despise",
-    "devise", "disguise", "downsize", "enterprise", "enterprising", "excise", "exercise", "expertise",
-    "franchise", "improvise", "incise", "merchandise", "premise", "promise", "promising",
-    "revise", "sunrise", "supervise", "surmise", "surprise", "televise", "treatise", "wise",
-    "rise", "praise", "raise", "cruise", "bruise", "noise", "poise", "guise",
-    "otherwise", "likewise", "clockwise", "precise", "concise", "paradise", "tortoise",
+# One-way UK -> US spelling variants where the US form is a distinct homograph in the corpus
+# (prevents polluting 'story', 'tire', 'check' with UK building/wheel/bank senses)
+DIRECTIONAL_UK_TO_US_PAIRS: list[tuple[str, str]] = [
+    ("storey", "story"),
+    ("tyre", "tire"),
+    ("cheque", "check"),
+]
+
+# Clean Oxford/Cambridge Learner US IPA overrides for heteronyms with POS slashes or KK length drift
+HETERONYM_IPA_OVERRIDES: dict[str, str] = {
+    "ielts-00646": "v. /əˈbjuːz/ · n. /əˈbjuːs/",
+    "ielts-00980": "/ˈriːsɜːrtʃ/ · /rɪˈsɜːrtʃ/",
+    "ielts-01064": "/ˌmʌltiˈmiːdiə/ · /ˌmʌltaɪˈmiːdiə/",
+    "ielts-01255": "adj./n. /ˈkɑːmpleks/ · adj. /kəmˈpleks/",
+    "ielts-01507": "n./adj. /ˈduːplɪkət/ · v. /ˈduːplɪˌkeɪt/",
+    "ielts-01641": "n. /ˈoʊvərˌɔːl/ · adj./adv. /ˌoʊvərˈɔːl/",
+    "ielts-01857": "n. /ˈpɜːrfjuːm/ · v. /pərˈfjuːm/",
+    "ielts-01884": "n./adj. /ˈkɑːnkriːt/ · adj. /kənˈkriːt/",
+    "ielts-02035": "/raʊt/ · /ruːt/",
+    "ielts-02333": "v. /dɪˈkriːs/ · n. /ˈdiːkriːs/",
+    "ielts-02338": "v. /ɪnˈkriːs/ · n. /ˈɪnkriːs/",
+    "ielts-02408": "n. /ˈriːfʌnd/ · v. /rɪˈfʌnd/",
+    "ielts-02512": "n./adj. /ˈsʌspekt/ · v. /səˈspekt/",
+    "ielts-02803": "/ˈdʒuːvəˌnaɪl/ · /ˈdʒuːvənəl/",
+    "ielts-03104": "v. /ɪkˈskjuːz/ · n. /ɪkˈskjuːs/",
+    "ielts-03141": "v. /əˈtrɪbjuːt/ · n. /ˈætrəˌbjuːt/",
+    "ielts-03579": "n./adj. /ˈprezənt/ · v. /prɪˈzent/",
+    "ielts-03602": "n. /ˈmɪnɪt/ · adj. /maɪˈnuːt/",
 }
 
-# Curated Latinate / irregular root families within IELTS 3,623 words
+# Verified non-circular English definitions (replaces 20 circular definitions that leaked exact headwords)
+CURATED_DEF_OVERRIDES: dict[str, str] = {
+    "ielts-00113": "The warm region of the Earth lying between 23.5 degrees north and south of the equator.",
+    "ielts-00452": "A large wild or domesticated ox-like animal with heavy horns, native to Asia and Africa.",
+    "ielts-01250": "A word that modifies a verb, adjective, clause, or whole sentence to express manner, place, time, or degree.",
+    "ielts-01366": "Relating to the major international athletic games held every four years.",
+    "ielts-01397": "A point scored by sending a ball or puck into a designated net, or an aim one works to achieve.",
+    "ielts-01506": "To reproduce a printed document quickly using an electrostatic photocopy machine.",
+    "ielts-01598": "A recurring inclination or likelihood to behave or develop in a particular way.",
+    "ielts-01789": "A round citrus fruit with bright reddish-yellow peel and sweet, juicy segments.",
+    "ielts-01802": "Domestic poultry raised for its eggs and tender white meat.",
+    "ielts-01803": "A large domestic bird originally native to North America, widely eaten at festive meals.",
+    "ielts-01833": "A pungent yellow or brown condiment prepared from finely ground seeds of a brassica plant.",
+    "ielts-01942": "A sanitary fixture or small room equipped with a flushing bowl for waste disposal.",
+    "ielts-02022": "A fast aircraft propelled forward by high-speed streams of hot exhaust gas.",
+    "ielts-02145": "Relating to government, public policy, elections, or the exercise of civic power.",
+    "ielts-02222": "Relating to ethnic heritage or perceived physical and cultural distinctions among human groups.",
+    "ielts-02268": "Relating to the ancient language of Rome, or to countries of Central and South America.",
+    "ielts-02269": "Relating to the heritage, faith, or historical traditions of Judaism and its people.",
+    "ielts-02278": "Relating to the former Union of Socialist Republics or its elected governing councils.",
+    "ielts-03283": "A highly contagious, often fatal epidemic disease historically spread by fleas and rodents.",
+    "ielts-03612": "The intervening period of time between two events.",
+}
+
+# Verified IELTS bilingual example overrides:
+# - Replaces homograph wrong-sense examples (can, lead, stable, stem, mate, bow, suspect, present, curb, crush, trigger)
+# - Replaces 2 possessive primary examples (bachelor, cathedral) so Cloze fill-in-the-blank accepts base headwords
+# - Replaces 6 duplicate examples across words (including dated political example on communism/mission)
+# - Replaces all 25 Tatoeba Tom/Mary/Sami stock-name sentences with academic IELTS contexts
+# - Replaces 3 multi-blank primary examples (owl, gossip, staple) for unambiguous Cloze blanking
+CURATED_EX_OVERRIDES: dict[str, list[list[str]]] = {
+    # Homograph sense-aligned examples (replaces full example list where both ex0 & ex1 were wrong-sense)
+    "ielts-01558": [
+        ["Always rinse empty aluminium food cans before placing them in the recycling bin.", "在把空铝制食品罐头放进回收箱之前，务必先冲洗干净。"],
+        ["Sealed tin cans made it possible for nineteenth-century explorers to carry preserved food across long ocean voyages.", "密封锡罐让十九世纪的探险家能够在漫长的远洋航行中携带保存完好的食物。"],
+    ],
+    "ielts-01564": [
+        ["Old plumbing pipes made of lead were replaced across the city to protect public drinking water.", "全城由铅制成的老旧水管已被更换，以保障公共饮用水安全。"],
+        ["Environmental agencies banned lead from petrol after studies linked heavy-metal exposure to neurological harm.", "研究表明重金属暴露会损害神经系统后，环保机构禁止在汽油中添加铅。"],
+    ],
+    "ielts-00487": [
+        ["The veterinarian inspected the wooden stable before the young horses arrived for winter.", "兽医在幼马入冬抵达前检查了这座木制马厩。"],
+        ["Clean straw and good ventilation help keep horses healthy inside a rural stable.", "干净的干草和良好的通风有助于让乡村马厩里的马匹保持健康。"],
+    ],
+    "ielts-00394": [
+        ["Many urban transport problems stem from poor planning rather than a simple shortage of road space.", "许多城市交通问题源于规划不善，而不只是道路空间不足。"],
+        ["Recent declines in pollinator populations largely stem from habitat fragmentation and pesticide use.", "近期授粉昆虫数量的下降主要源于栖息地破碎化与农药使用。"],
+    ],
+    "ielts-00404": [
+        ["Male peacocks fan out their bright tail feathers to attract a mate during the breeding season.", "雄孔雀在繁殖季会展开艳丽的尾羽以吸引配偶。"],
+        ["Some bird species stay with the same mate for years, sharing responsibility for raising their young.", "某些鸟类会与同一配偶相伴多年，共同承担养育幼鸟的责任。"],
+    ],
+    "ielts-01443": [
+        ["At the end of the concert, the violinist stepped forward to bow to the applauding audience.", "音乐会结束时，小提琴手走上前向鼓掌的观众鞠躬致意。"],
+        ["In some cultures, people bow when greeting others, while elsewhere a handshake is more common.", "在一些文化中，人们见面时会鞠躬，而在其他地方，握手更常见。"],
+    ],
+    "ielts-02512": [
+        ["Detectives questioned the main suspect for three hours after reviewing the security footage.", "侦探在查看监控录像后对主要嫌疑人讯问了三个小时。"],
+        ["Forensic DNA analysis helped investigators clear an innocent suspect before the case went to trial.", "法医DNA分析帮助调查人员在案件开庭审理前排除了一名无辜嫌疑人的嫌疑。"],
+    ],
+    "ielts-03579": [
+        ["Historians compare ancient trade routes with the present to trace how global commerce evolved.", "历史学家将古代商路与现在进行对比，以追溯全球贸易的演变历程。"],
+        ["Balancing environmental protection in the present with long-term economic growth remains a central policy challenge.", "在当下平衡环境保护与长期经济增长仍然是一项核心政策挑战。"],
+    ],
+    "ielts-02045": [
+        ["Drivers must avoid parking too close to the curb near busy pedestrian crossings.", "驾驶员在繁忙的人行横道附近切勿将车停得离路缘太近。"],
+        ["The council lowered every street curb along the avenue to improve wheelchair accessibility.", "市政委员会降低了大道沿线所有路缘石的高度，以改善轮椅无障碍通行条件。"],
+    ],
+    # Possessive primary examples -> base headword
+    "ielts-00695": [
+        ["After four years of undergraduate study, she graduated as a bachelor of civil engineering.", "完成四年本科学习后，她以土木工程学士学位毕业。"],
+        ["Many employers expect applicants to hold at least a bachelor degree in a relevant discipline.", "许多雇主希望求职者至少拥有相关学科的学士学位。"],
+    ],
+    "ielts-01172": [
+        ["Sunlight streamed through the tall stained-glass windows of the historic cathedral.", "阳光透过这座历史悠久的大教堂高大的彩色玻璃窗洒了进来。"],
+        ["Restoring a historic cathedral can preserve traditional craftsmanship while attracting visitors who support the local economy.", "修复历史悠久的大教堂既能保护传统工艺，也能吸引游客，支持当地经济。"],
+    ],
+    # Multi-blank primary examples -> crisp single blank
+    "ielts-00461": [
+        ["Silent wing feathers allow a barn owl to hunt small rodents in almost total darkness.", "无声的翼羽使仓鸮能够在几乎完全黑暗的环境中捕食小型啮齿动物。"],
+    ],
+    "ielts-01296": [
+        ["Workplace morale can decline rapidly when colleagues spread unverified gossip instead of communicating openly.", "当同事散布未经证实的流言而非坦诚沟通时，职场士气会迅速下降。"],
+    ],
+    "ielts-01490": [
+        ["Rice and wheat remain the primary staple crops feeding more than half of the world's population.", "水稻和小麦依然是养活全球一半以上人口的主要主食作物。"],
+    ],
+    # 6 Duplicate examples deduplicated (+ dated Cold War communism/mission replaced)
+    "ielts-02707": [
+        ["Many working parents sacrifice their personal leisure time to support their children's education.", "许多在职父母牺牲个人休闲时间来支持子女的教育。"],
+    ],
+    "ielts-03176": [
+        ["Archaeologists uncovered a nearly complete fossilised whale skeleton beneath the coastal cliffs.", "考古学家在沿海悬崖下发掘出了一具几乎完整的鲸鱼骨架化石。"],
+    ],
+    "ielts-02377": [
+        ["Local orchards export fresh apples and pears to supermarkets across neighbouring regions.", "当地果园向周边地区的超市出口新鲜苹果和梨。"],
+        ["Diversifying manufactured goods helps developing economies expand their export revenue more steadily.", "推动制成品多元化有助于发展中经济体更稳定地扩大出口收入。"],
+    ],
+    "ielts-01825": [
+        ["Adding roasted lentils to vegetable soup increases its protein content without raising saturated fat.", "在蔬菜汤中加入烤扁豆可以在不增加饱和脂肪的情况下提高蛋白质含量。"],
+    ],
+    "ielts-02141": [
+        ["The history seminar examined how twentieth-century communism reshaped industrial planning across Eastern Europe.", "历史研讨课探讨了二十世纪共产主义如何重塑东欧的工业规划。"],
+    ],
+    "ielts-02592": [
+        ["The international space agency launched a robotic mission to sample ice beneath the Martian surface.", "国际航天机构发射了一项机器人探测任务，以采集火星地表下的冰层样本。"],
+    ],
+    "ielts-03542": [
+        ["Consumers often hesitate to adopt unfamiliar technologies until independent safety tests prove reliable.", "在独立安全测试证明可靠之前，消费者往往会对采用陌生技术犹豫不决。"],
+    ],
+    # 25 Tatoeba stock-name (Tom/Mary/Sami) sentences replaced with authentic IELTS examples
+    "ielts-00071": [
+        ["Without timely coastal maintenance, sea walls can deteriorate rapidly under repeated winter storms.", "如果没有及时的海岸维护，海堤在冬季暴风雨反复冲击下会迅速恶化受损。"],
+    ],
+    "ielts-00157": [
+        ["Regulators fined the platform for failing to filter inappropriate advertisements aimed at young viewers.", "监管机构因该平台未能过滤面向年轻观众的不当广告而对其处以罚款。"],
+    ],
+    "ielts-00699": [
+        ["As a university sophomore, she joined the environmental laboratory to assist with water-quality sampling.", "作为一名大学二年级学生，她加入了环境实验室协助水质采样工作。"],
+    ],
+    "ielts-00741": [
+        ["Before building a scale model, the architect drew a rough pencil sketch of the courtyard facade.", "在制作比例模型之前，建筑师用铅笔绘制了一张庭院立面的粗略草图。"],
+    ],
+    "ielts-01174": [
+        ["During the Middle Ages, a scholarly monk often copied rare scientific manuscripts by hand.", "在中世纪，博学的修道士常常手抄珍稀的科学手稿。"],
+    ],
+    "ielts-01276": [
+        ["The veteran sports commentator analysed the tactical shift that decided the championship final.", "这位资深体育评论员剖析了决定冠军决赛胜负的战术调整。"],
+    ],
+    "ielts-01402": [
+        ["Gymnasts must generate enough momentum to flip cleanly through the air before landing.", "体操运动员必须产生足够的动量，才能在落地前在空中干净利落地完成空翻。"],
+    ],
+    "ielts-01463": [
+        ["Municipal recycling centres sort electronic junk separately to recover valuable copper and rare metals.", "市政回收中心将电子垃圾单独分拣，以回收宝贵的铜和稀有金属。"],
+    ],
+    "ielts-01478": [
+        ["Sleep specialists recommend replacing a worn mattress every eight years to support spinal alignment.", "睡眠专家建议每八年更换一次磨损的床垫，以维持脊柱健康曲线。"],
+    ],
+    "ielts-01516": [
+        ["Geologists collected basalt samples along the steep outer rim of the dormant volcanic crater.", "地质学家沿着休眠火山口陡峭的外缘采集了玄武岩样本。"],
+    ],
+    "ielts-01617": [
+        ["Traditional textile workshops extract natural indigo dye from fermented plant leaves.", "传统纺织作坊从发酵的植物叶片中提取天然靛蓝染料。"],
+    ],
+    "ielts-01863": [
+        ["Nutritionists advise steaming vegetables rather than using excessive oil to fry them at high heat.", "营养学家建议清蒸蔬菜，而非使用过多油高温油炸。"],
+    ],
+    "ielts-01937": [
+        ["South-facing windows fill the open-plan living room with natural daylight throughout winter afternoons.", "朝南的窗户让开放式客厅在整个冬日午后都洒满自然采光。"],
+    ],
+    "ielts-01949": [
+        ["Historic red telephone booths in central London have been repurposed as miniature community libraries.", "伦敦市中心极具历史感的红色电话亭已被改造成微型社区图书馆。"],
+    ],
+    "ielts-01959": [
+        ["Museum curators store fragile parchment scrolls inside airtight glass cases to prevent moisture damage.", "博物馆策展人将脆弱的羊皮纸卷轴存放在密闭玻璃柜中以防受潮损坏。"],
+    ],
+    "ielts-02006": [
+        ["Improved marine chronometers allowed eighteenth-century navigators to calculate longitude during a long voyage.", "改良后的航海精密计时器使十八世纪的航海家得以在漫长航行中准确计算经度。"],
+    ],
+    "ielts-02076": [
+        ["Heavy freight lorries can crush fragile packaging unless cargo is stacked and secured properly.", "如果货物未妥善堆放固定，重型货运卡车可能会压碎易碎包装。"],
+    ],
+    "ielts-02281": [
+        ["Strict biosecurity inspections protect native bird sanctuaries across New Zealand from invasive predators.", "严格的生物安全检查保护新西兰各地的本土鸟类保护区免受入侵捕食者侵害。"],
+    ],
+    "ielts-02536": [
+        ["Cross-examination revealed contradictions in his timeline, exposing the witness as a deliberate liar.", "交叉质询揭露了其时间线中的矛盾，暴露出这名证人蓄意说谎。"],
+    ],
+    "ielts-02578": [
+        ["Mining engineers schedule every controlled rock blast carefully to minimise ground vibration nearby.", "采矿工程师仔细安排每一次可控岩石爆破，以最大限度减轻周边地面震动。"],
+    ],
+    "ielts-02772": [
+        ["Lack of affordable childcare remains a major obstacle preventing qualified parents from returning to full-time work.", "缺乏可负担的托育服务仍是阻碍有资质的父母重返全职工作的主要障碍。"],
+    ],
+    "ielts-02840": [
+        ["Higher levels of civic engagement often correlate with stronger trust in local public institutions.", "更高水平的公民参与往往与对地方公共机构更强的信任度密切相关。"],
+    ],
+    "ielts-02880": [
+        ["Rural livestock farmers depend on mobile veterinary clinics for routine vaccinations and emergency care.", "乡村畜牧农户依赖流动兽医诊所提供常规疫苗接种与紧急救治。"],
+    ],
+    "ielts-02883": [
+        ["The defence attorney presented forensic records demonstrating that the accused could not have been at the scene.", "辩护律师出示了法医记录，证明被告当时不可能在案发现场。"],
+    ],
+    "ielts-03115": [
+        ["Sudden shifts in ocean temperature can trigger widespread coral bleaching across tropical reefs.", "海水温度的骤变会引发热带珊瑚礁出现大面积白化现象。"],
+    ],
+}
+
+# Verified collocation overrides:
+# - Replaces 3 headword-less collocations + 9 derivational collocations so 100% of all collocations pass Cloze
+# - Fixes wrong-sense primary collocations on homographs (can, lead)
+# - Strips trailing ' ...' punctuation glitches (presume, assure)
+CURATED_COLLOC_OVERRIDES: dict[str, list[list[str]]] = {
+    "ielts-01558": [["a tin can", "锡罐；金属罐"], ["can of soup", "一罐汤"], ["recycle aluminium cans", "回收铝罐"]],
+    "ielts-01564": [["a lead pipe", "铅管"], ["lead poisoning", "铅中毒"], ["lead-free petrol", "无铅汽油"]],
+    "ielts-00054": [["the African continent", "非洲大陆"], ["across continents", "跨越各洲"], ["explore a continent", "探索大陆"]],
+    "ielts-00425": [["intestinal parasite", "肠道寄生虫"], ["blood-sucking parasite", "吸血寄生虫"], ["control parasites", "防治寄生虫"]],
+    "ielts-00533": [["a local shepherd", "当地牧羊人"], ["mountain shepherd", "山地牧羊人"], ["a shepherd's hut", "牧羊人的小屋"]],
+    "ielts-01126": [["local culture", "本土文化"], ["diverse cultures", "多元文化"], ["popular culture", "流行文化"]],
+    "ielts-01157": [["freedom of religion", "宗教自由"], ["organised religion", "制度化宗教"], ["world religions", "世界各大宗教"]],
+    "ielts-01190": [["medieval knight", "中世纪骑士"], ["knight in armour", "披甲骑士"], ["armoured knight", "身披铠甲的骑士"]],
+    "ielts-01251": [["a preposition of place", "地点介词"], ["a preposition of time", "时间介词"], ["use a preposition", "使用介词"]],
+    "ielts-02162": [["vice president", "副总统；副总裁"], ["elect a president", "选举总统"], ["former president", "前总统；前任总裁"]],
+    "ielts-02166": [["member of parliament", "议会议员"], ["act of parliament", "议会法案"], ["dissolve parliament", "解散议会"]],
+    "ielts-02891": [["local fishermen", "当地渔民"], ["commercial fishermen", "商业捕捞渔民"], ["coastal fisherman", "沿海渔民"]],
+    "ielts-03025": [["intervene in a dispute", "介入纠纷"], ["intervene to prevent", "介入以防止"], ["intervene early", "及早干预"]],
+    "ielts-00932": [["presume innocence", "推定无罪"], ["presume that something is true", "假定某事属实"]],
+    "ielts-03042": [["assure customers", "向顾客保证"], ["assure someone of safety", "向某人保证安全"], ["rest assured", "放心"]],
+}
+
+# Verified corpus-grounded IELTS Word Family clusters (all irregular/Latinate/academic families + rescued confusable families)
 CURATED_FAMILY_CLUSTERS: list[list[str]] = [
     ["destroy", "destruction", "destructive", "destruct"],
     ["produce", "product", "production", "productive", "productivity", "reproduce", "byproduct"],
@@ -122,11 +359,10 @@ CURATED_FAMILY_CLUSTERS: list[list[str]] = [
     ["history", "historic", "historical", "historian", "prehistoric"],
     ["politics", "political", "politician"],
     ["compete", "competition", "competitive", "competitor"],
-    ["create", "creation", "creative", "creativity", "creator", "recreation"],
+    ["create", "creation", "creative", "creativity", "creator"],
     ["decide", "decision", "decisive"],
     ["conclude", "conclusion", "conclusive"],
     ["include", "inclusion", "inclusive", "exclude", "exclusion", "exclusive"],
-    ["erode", "erosion"],
     ["explode", "explosion", "explosive"],
     ["invade", "invasion", "invader"],
     ["persuade", "persuasion", "persuasive"],
@@ -140,7 +376,6 @@ CURATED_FAMILY_CLUSTERS: list[list[str]] = [
     ["absorb", "absorption"],
     ["describe", "description", "descriptive"],
     ["prescribe", "prescription"],
-    ["inscribe", "inscription"],
     ["subscribe", "subscription"],
     ["succeed", "success", "successful", "succession", "successive", "successor"],
     ["proceed", "process", "procedure", "procession"],
@@ -153,18 +388,15 @@ CURATED_FAMILY_CLUSTERS: list[list[str]] = [
     ["retain", "retention"],
     ["maintain", "maintenance"],
     ["sustain", "sustainable"],
-    ["abstain", "abstinence"],
-    ["solve", "solution", "dissolve"],
     ["evolve", "evolution", "evolutionary"],
     ["revolve", "revolution", "revolutionary"],
     ["involve", "involvement"],
     ["analyse", "analysis", "analyst", "analytical"],
-    ["paralyse", "paralysis"],
     ["synthesise", "synthesis", "synthetic"],
     ["hypothesise", "hypothesis", "hypothetical"],
     ["emphasise", "emphasis", "emphatic"],
     ["diagnose", "diagnosis", "diagnostic"],
-    ["genes", "gene", "genetic", "genetics", "genome"],
+    ["gene", "genetic", "genetics", "genome"],
     ["long", "length", "lengthen", "prolong"],
     ["high", "height", "heighten"],
     ["deep", "depth", "deepen"],
@@ -174,7 +406,6 @@ CURATED_FAMILY_CLUSTERS: list[list[str]] = [
     ["choose", "choice"],
     ["live", "life", "alive", "lively"],
     ["die", "death", "dead", "deadly"],
-    ["prove", "proof", "disprove", "approve", "approval"],
     ["speak", "speech", "speaker"],
     ["think", "thought", "thoughtful"],
     ["know", "knowledge", "acknowledge"],
@@ -182,12 +413,11 @@ CURATED_FAMILY_CLUSTERS: list[list[str]] = [
     ["hot", "heat"],
     ["warm", "warmth"],
     ["true", "truth", "truly"],
-    ["young", "youth", "youthful"],
+    ["young", "youth", "youthful", "youngster"],
     ["wise", "wisdom"],
     ["able", "ability", "enable", "disable", "unable", "capability", "capable"],
     ["sense", "sensitive", "sensible", "sensation", "sensory"],
     ["respire", "respiration", "respiratory"],
-    ["perspire", "perspiration"],
     ["inspire", "inspiration"],
     ["conspire", "conspiracy"],
     ["fertile", "fertilise", "fertiliser", "fertility"],
@@ -199,17 +429,300 @@ CURATED_FAMILY_CLUSTERS: list[list[str]] = [
     ["populate", "population", "popular", "popularity"],
     ["educate", "education", "educational", "educator"],
     ["graduate", "graduation", "undergraduate", "postgraduate"],
-    ["literate", "literacy", "illiterate", "literature", "literary"],
+    ["literate", "literacy", "illiterate", "illiteracy", "literature", "literary"],
     ["numerate", "numeracy", "numerous", "number"],
     ["innovate", "innovation", "innovative", "innovator"],
     ["invent", "invention", "inventor", "inventive"],
-    ["discover", "discovery", "cover", "uncover", "recover", "recovery"],
     ["origin", "original", "originate"],
-    ["SIGN_PLACEHOLDER"],
+    # Rescued from rel.c false confusables + core academic word families for uncovered words
+    ["surrounding", "surroundings", "surround"],
+    ["mechanism", "mechanics", "mechanical", "mechanic"],
+    ["minimal", "minimum", "minimise", "minor", "minority"],
+    ["intuitive", "intuition"],
+    ["stimulate", "stimulus", "stimulation"],
+    ["sewage", "sewerage", "sewer"],
+    ["paint", "painter", "painting"],
+    ["appetite", "appetiser"],
+    ["ignorance", "ignorant", "ignore"],
+    ["relief", "relieve"],
+    ["apologise", "apology"],
+    ["grief", "grieve"],
+    ["hate", "hatred"],
+    ["temperate", "temperature"],
+    ["company", "accompany", "companion"],
+    ["ecology", "ecosystem", "ecologist", "eco-friendly"],
+    ["botany", "botanist", "botanical"],
+    ["geology", "geologist", "geological"],
+    ["biology", "biologist", "biological"],
+    ["archaeology", "archaeologist", "archaeological"],
+    ["anthropology", "anthropologist"],
+    ["sociology", "social", "society", "socialism"],
+    ["technology", "technological", "polytechnic", "technique"],
+    ["democracy", "democratic"],
+    ["bureaucracy", "bureaucratic"],
+    ["industry", "industrial", "industrialise"],
+    ["commerce", "commercial"],
+    ["finance", "financial"],
+    ["agriculture", "agricultural"],
+    ["architecture", "architect"],
+    ["nutrition", "nutrient", "nutritious"],
+    ["environment", "environmental"],
+    ["extinct", "extinction"],
+    ["forest", "forestry", "deforest", "rainforest"],
+    ["vapour", "evaporate", "evaporation"],
+    ["circulate", "circulation", "circle", "circular"],
+    ["cultivate", "cultivation"],
+    ["hybrid", "hybridise", "hybridisation"],
+    ["hibernate", "hibernation"],
+    ["translate", "translation"],
+    ["interpret", "interpretation", "interpreter"],
+    ["communicate", "communication"],
+    ["negotiate", "negotiation"],
+    ["contradict", "contradiction"],
+    ["legislate", "legislation", "legal", "illegal"],
+    ["discriminate", "discrimination"],
+    ["accommodate", "accommodation"],
+    ["examine", "examination"],
+    ["operate", "operation", "operator"],
+    ["rehearse", "rehearsal"],
+    ["entertain", "entertainment"],
+    ["acquire", "acquisition"],
+    ["develop", "development"],
+    ["tolerate", "tolerance", "tolerant"],
+    ["sympathy", "sympathetic"],
+    ["humour", "humorous"],
+    ["mystery", "mysterious"],
+    ["enthusiasm", "enthusiastic"],
+    ["frustrate", "frustrating", "frustration"],
+    ["trouble", "troublesome"],
+    ["child", "childish", "childhood"],
+    ["self", "selfish"],
+    ["friend", "friendly", "friendship"],
+    ["imagine", "imaginary", "imagination"],
+    ["period", "periodically", "periodic"],
+    ["initial", "initially", "initiate"],
+    ["immediate", "immediately"],
+    ["incident", "incidentally", "incidence"],
+    ["quarter", "quarterly", "quadruple"],
+    ["atmosphere", "hydrosphere", "lithosphere", "hemisphere"],
+    ["microscope", "microcomputer", "microbe", "microphone"],
+    ["astronomy", "astronomer", "astronaut"],
+    ["language", "linguistics", "bilingual"],
+    ["chronology", "chronic"],
+    ["religion", "religious"],
+    ["empire", "imperial"],
+    ["colony", "colonial"],
+    ["king", "kingdom", "royal", "majesty"],
+    ["volunteer", "voluntary"],
+    ["athlete", "athletic"],
+    ["music", "musical", "musician"],
+    ["craft", "craftsman"],
+    ["electric", "electricity", "electronics", "electron"],
+    ["machine", "machinery"],
+    ["vary", "variation", "variety", "various"],
+    ["differ", "different", "difference"],
+    ["depend", "dependent", "independent", "independence"],
+    ["equal", "equality", "egalitarian"],
+    ["employ", "employee", "employer", "employment", "unemployment"],
+    ["invest", "investment", "investor"],
+    ["consume", "consumer", "consumption"],
+    ["commerce", "commercial", "merchandise"],
+    ["transport", "transportation"],
+    ["construct", "construction", "structure", "infrastructure"],
+    ["architect", "architecture"],
+    ["memory", "memorise", "memorial", "memorandum"],
+    ["opaque", "opacity"],
+    ["defend", "defence", "defensive"],
+    ["offend", "offence", "offensive"],
+    ["explode", "explosion", "explosive"],
+    ["adolescent", "adolescence"],
+    ["pregnant", "pregnancy"],
+    ["function", "functional", "dysfunction"],
+    ["comfort", "comfortable", "uncomfortable"],
+    ["ready", "readiness"],
+    ["grateful", "gratitude"],
+    ["picture", "picturesque"],
+    ["serious", "seriously"],
+    ["continue", "continuous", "continual"],
+    ["regular", "regularly", "irregular", "irregularly"],
+    ["reverse", "reversible", "irreversible"],
+    ["snow", "snowy"],
+    ["mud", "muddy"],
+    ["rain", "rainfall"],
+    ["season", "seasonal"],
+    ["plant", "plantation"],
+    ["thermal", "thermodynamic"],
+    ["query", "questionnaire"],
+    ["correspond", "correspondent"],
+    ["type", "typist"],
+    ["drain", "drainage"],
+    ["use", "usage"],
+    ["own", "ownership"],
+    ["laugh", "laughter"],
+    ["man", "manly"],
+    ["second", "secondly"],
+    ["final", "finally"],
+    ["month", "monthly"],
+    ["subordinate", "coordinate", "ordinary"],
+    ["engage", "engagement"],
+    ["equip", "equipment"],
+    ["provide", "provision"],
+    ["serve", "service", "servant"],
+    ["govern", "government", "governor"],
+    ["inherit", "heir", "heritage"],
+    ["marry", "marriage"],
+    ["divorce", "divorced"],
+    ["house", "household", "housewife"],
+    ["landlord", "landlady"],
+    ["work", "workaholic", "workshop"],
+    ["law", "lawyer", "lawsuit"],
+    ["judge", "judgement", "judicial", "jury"],
+    ["crime", "criminal"],
+    ["prison", "prisoner", "imprison"],
+    ["punish", "punishment"],
+    ["justify", "justice", "just"],
+    ["war", "warrior", "warfare"],
+    ["army", "armour", "armed"],
+    ["conquer", "conquest"],
+    ["invade", "invasion"],
+    ["ally", "alliance"],
+    ["treat", "treatment", "treaty"],
+    ["infect", "infection", "infectious"],
+    ["immune", "immunity", "immunise"],
+    ["digest", "digestion", "digestive"],
+    ["breathe", "breath"],
+    ["blood", "bleed"],
+    ["muscle", "muscular"],
+    ["nerve", "nervous"],
+    ["vision", "visual", "visible", "invisible"],
+    ["audio", "audience", "auditorium", "audit"],
+    ["write", "handwriting", "written"],
+    ["edit", "editor", "edition"],
+    ["publish", "publication", "publisher"],
+    ["comment", "commentary", "commentator"],
+    ["announce", "announcement", "announcer"],
+    ["perform", "performance", "performer"],
+    ["direct", "director", "direction"],
+    ["act", "action", "active", "actor", "actress", "activity"],
+    ["comply", "compliance"],
+    ["apply", "application", "applicant"],
+    ["qualify", "qualification"],
+    ["certify", "certificate"],
+    ["identify", "identity", "identical"],
+    ["classify", "classification"],
+    ["specify", "specific"],
+    ["verify", "verification"],
+    ["simplify", "simple"],
+    ["magnify", "magnificent"],
+    ["modify", "modification"],
+    ["notify", "notification", "notice"],
+    ["justify", "justification"],
+    ["satisfy", "satisfaction", "satisfactory", "unsatisfactory"],
+    ["terrify", "terror", "terrible", "terrorism"],
+    ["horrify", "horror", "horrible"],
+    ["pure", "purify", "purity"],
+    ["clear", "clarify", "clarity"],
+    ["real", "realise", "reality", "realistic"],
+    ["material", "materialism"],
+    ["social", "socialism", "society"],
+    ["capital", "capitalism"],
+    ["feudal", "feudalism"],
+    ["optimism", "optimistic"],
+    ["pessimism", "pessimistic"],
+    ["sceptic", "sceptical", "scepticism"],
+    ["critic", "critical", "criticise", "criticism"],
+    ["journal", "journalist", "journalism"],
+    ["tour", "tourist", "tourism"],
+    ["race", "racial", "racism"],
+    ["nation", "national", "international", "nationality"],
+    ["globe", "global", "globalise"],
+    ["region", "regional"],
+    ["local", "locate", "location"],
+    ["urban", "urbanise", "suburb"],
+    ["public", "publicity", "republic"],
+    ["private", "privacy", "privilege"],
+    ["person", "personal", "personality", "personnel"],
+    ["individual", "individualism"],
+    ["human", "humanity", "humanitarian"],
+    ["civil", "civilian", "civilisation"],
+    ["citizen", "citizenship"],
+    ["resident", "residence", "residential"],
+    ["demography", "demographic"],
+    ["stat", "statistics", "statistical"],
+    ["math", "maths", "mathematics"],
+    ["calculate", "calculation", "calculator"],
+    ["measure", "measurement"],
+    ["weigh", "weight"],
+    ["accelerate", "acceleration"],
+    ["radiate", "radiation", "radioactive"],
+    ["atom", "atomic"],
+    ["molecule", "molecular"],
+    ["chemistry", "chemical", "chemist"],
+    ["physics", "physical", "physician"],
+    ["gravity", "gravitational"],
+    ["orbit", "orbital"],
+    ["galaxy", "galactic"],
+    ["planet", "planetary"],
+    ["solar", "solstice"],
+    ["lunar", "eclipse"],
+    ["volcano", "volcanic"],
+    ["earthquake", "seismic"],
+    ["meteorology", "meteorite"],
+    ["climate", "climatic"],
+    ["glacier", "glacial"],
+    ["tropic", "tropics", "tropical"],
+    ["continent", "continental"],
+    ["ocean", "oceanic"],
+    ["coast", "coastal"],
+    ["margin", "marginal"],
+    ["periphery", "peripheral"],
+    ["centre", "central", "concentrate"],
+    ["core", "central"],
+    ["vertical", "vertex"],
+    ["horizon", "horizontal"],
+    ["angle", "triangle", "rectangle", "diagonal"],
+    ["form", "format", "formation", "formula"],
+    ["transform", "reform", "uniform"],
+    ["compose", "composition", "component"],
+    ["impose", "expose", "propose", "proposal", "oppose", "opposite"],
+    ["press", "pressure", "compress", "depress", "suppress"],
+    ["transport", "export", "import", "portable"],
+    ["erupt", "disrupt", "corrupt", "bankrupt"],
+    ["attract", "contract", "extract", "subtract", "distract"],
+    ["inspect", "prospect", "respect", "aspect", "perspective"],
+    ["predict", "contradict", "verdict"],
+    ["conduct", "deduct", "viaduct", "aqueduct"],
+    ["convert", "divert", "invert", "revert"],
+    ["admit", "commit", "emit", "permit", "submit", "transmit"],
+    ["compel", "expel", "propel", "repel"],
+    ["concede", "exceed", "precede", "proceed", "recede"],
+    ["attain", "contain", "detain", "maintain", "obtain", "retain"],
+    ["confer", "defer", "infer", "prefer", "refer", "transfer"],
 ]
-CURATED_FAMILY_CLUSTERS = [c for c in CURATED_FAMILY_CLUSTERS if len(c) >= 2]
 
-# High-value IELTS lexical antonym pairs
+# Verified false-stem pairs that must NEVER be linked by heuristic affix stripping in rel.f
+FALSE_FAMILY_PAIRS: set[frozenset[str]] = {
+    frozenset(p) for p in [
+        ("gust", "disgust"), ("flat", "flatter"), ("fringe", "infringe"), ("release", "lease"),
+        ("bull", "bully"), ("habitat", "habit"), ("stable", "unstable"), ("vent", "invent"),
+        ("tail", "detail"), ("refraction", "fraction"), ("chart", "charter"), ("deem", "redeem"),
+        ("prove", "improve"), ("count", "discount"), ("refine", "fine"), ("fault", "default"),
+        ("jury", "injury"), ("vest", "invest"), ("port", "import"), ("press", "impress"),
+        ("pulse", "impulse"), ("court", "courtship"), ("compose", "decompose"), ("claim", "reclaim"),
+        ("grade", "degrade"), ("mine", "undermine"), ("respect", "respective"), ("author", "authority"),
+        ("object", "objective"), ("present", "presentation"), ("emerge", "emergency"), ("cite", "recite"),
+        ("operate", "cooperate"), ("cover", "discover"), ("cover", "uncover"), ("solve", "dissolve"),
+        ("planet", "plane"), ("county", "count"), ("stringent", "string"), ("corner", "corn"),
+        ("matter", "mat"), ("letter", "let"), ("butter", "butt"), ("master", "mast"),
+        ("season", "sea"), ("reason", "rea"), ("treaty", "treat"), ("carpet", "car"),
+        ("market", "mark"), ("patent", "pat"), ("casual", "case"), ("flower", "flow"),
+        ("banner", "ban"), ("center", "cent"), ("centre", "cent"), ("liver", "live"),
+        ("liver", "lively"), ("test", "testify"), ("account", "accounting"), ("descend", "descendant"),
+        ("view", "preview"), ("view", "review"),
+    ]
+}
+
+# Deduplicated, verified IELTS lexical antonym pairs
 CURATED_ANTONYM_PAIRS: list[tuple[str, str]] = [
     ("maximum", "minimum"), ("maximal", "minimal"), ("maximise", "minimise"),
     ("optimistic", "pessimistic"), ("optimism", "pessimism"),
@@ -223,47 +736,46 @@ CURATED_ANTONYM_PAIRS: list[tuple[str, str]] = [
     ("fertile", "barren"), ("arid", "humid"), ("arid", "moist"),
     ("smooth", "rough"), ("vertical", "horizontal"),
     ("interior", "exterior"), ("internal", "external"),
-    ("superior", "inferior"), ("senior", "junior"),
+    ("superior", "inferior"), ("senior", "junior"), ("superior", "subordinate"),
     ("majority", "minority"), ("wholesale", "retail"),
     ("supply", "demand"), ("profit", "loss"), ("asset", "liability"),
-    ("boom", "slump"), ("boom", "recession"),
-    ("wealth", "poverty"), ("wealthy", "poor"), ("wealthy", "destitute"),
+    ("boom", "slump"), ("boom", "recession"), ("boom", "bust"),
+    ("wealth", "poverty"), ("wealthy", "poor"), ("affluent", "poor"), ("wealthy", "destitute"),
     ("guilty", "innocent"), ("defensive", "offensive"), ("defend", "attack"),
-    ("victory", "defeat"), ("peace", "war"), ("peaceful", "hostile"),
+    ("victory", "defeat"), ("triumph", "defeat"), ("peace", "war"), ("peaceful", "hostile"), ("peaceful", "turbulent"),
     ("amateur", "professional"), ("compulsory", "optional"), ("compulsory", "voluntary"),
     ("mandatory", "optional"), ("mandatory", "voluntary"), ("compulsory", "elective"),
     ("abstract", "concrete"), ("theoretical", "empirical"), ("theoretical", "practical"),
     ("subjective", "objective"), ("ambiguous", "explicit"), ("vague", "clear"), ("vague", "explicit"),
+    ("explicit", "implicit"), ("synonym", "antonym"),
     ("abundant", "scarce"), ("plentiful", "scarce"), ("dense", "sparse"),
     ("complex", "simple"), ("complicated", "simple"),
     ("artificial", "natural"), ("synthetic", "natural"), ("genuine", "counterfeit"), ("genuine", "fake"),
-    ("broaden", "narrow"), ("widen", "narrow"),
+    ("broaden", "narrow"), ("widen", "narrow"), ("broad", "narrow"), ("wide", "narrow"),
     ("strengthen", "weaken"), ("reinforce", "undermine"),
     ("prolong", "shorten"), ("include", "exclude"), ("inclusion", "exclusion"),
-    ("accept", "reject"), ("allow", "forbid"), ("permit", "prohibit"), ("permit", "forbid"),
+    ("accept", "reject"), ("accept", "refuse"), ("allow", "forbid"), ("permit", "prohibit"), ("permit", "forbid"),
     ("conceal", "reveal"), ("hide", "expose"), ("create", "destroy"), ("construct", "demolish"),
     ("praise", "scold"), ("praise", "criticise"), ("success", "failure"), ("succeed", "fail"),
     ("sunrise", "sunset"), ("dawn", "dusk"), ("Arctic", "Antarctic"),
     ("active", "passive"), ("positive", "negative"), ("advantage", "disadvantage"),
-    ("benefit", "drawback"), ("boom", "bust"), ("borrow", "lend"),
-    ("brave", "cowardly"), ("bright", "dim"), ("broad", "narrow"),
-    ("calm", "turbulent"), ("captive", "wild"), ("careful", "careless"),
+    ("benefit", "drawback"), ("borrow", "lend"), ("brave", "cowardly"),
+    ("bright", "dim"), ("calm", "turbulent"), ("captive", "wild"), ("careful", "careless"),
     ("cheap", "expensive"), ("clean", "dirty"), ("coarse", "fine"),
     ("comedy", "tragedy"), ("common", "rare"), ("discord", "harmony"),
     ("domestic", "foreign"), ("drought", "flooding"), ("dynamic", "static"),
     ("early", "late"), ("east", "west"), ("eastern", "western"),
     ("northern", "southern"), ("northeast", "southwest"), ("northwest", "southeast"),
-    ("empty", "full"), ("entrance", "exit"), ("Explicit", "implicit"),
-    ("fast", "slow"), ("fat", "thin"), ("fiction", "non-fiction"),
-    ("flexible", "rigid"), ("flexible", "stiff"), ("float", "sink"),
+    ("empty", "full"), ("entrance", "exit"), ("fast", "slow"), ("fat", "thin"),
+    ("fiction", "non-fiction"), ("flexible", "rigid"), ("flexible", "stiff"), ("float", "sink"),
     ("former", "latter"), ("forward", "backward"), ("freeze", "melt"),
     ("fresh", "stale"), ("friend", "enemy"), ("friend", "foe"),
-    ("front", "rear"), ("generous", "stingy"), ("Generous", "greedy"),
+    ("front", "rear"), ("generous", "stingy"), ("generous", "greedy"), ("generous", "selfish"),
     ("giant", "tiny"), ("giant", "miniature"), ("global", "local"),
     ("harmony", "conflict"), ("harsh", "mild"), ("heavy", "light"),
     ("high", "low"), ("hollow", "solid"), ("humble", "arrogant"), ("modest", "arrogant"),
     ("ignore", "notice"), ("illness", "health"), ("initial", "final"),
-    ("innocent", "guilty"), ("input", "output"), ("joy", "sorrow"), ("joy", "grief"),
+    ("input", "output"), ("joy", "sorrow"), ("joy", "grief"),
     ("kind", "cruel"), ("landlord", "tenant"), ("large", "small"),
     ("lazy", "diligent"), ("slothful", "diligent"), ("loose", "tight"),
     ("loud", "quiet"), ("love", "hatred"), ("love", "hate"),
@@ -272,7 +784,7 @@ CURATED_ANTONYM_PAIRS: list[tuple[str, str]] = [
     ("mental", "physical"), ("merit", "defect"), ("miserable", "cheerful"),
     ("modern", "traditional"), ("moist", "dry"), ("damp", "dry"),
     ("monopoly", "competition"), ("mortal", "immortal"), ("native", "foreign"),
-    ("native", "alien"), ("neat", "messy"), ("noble", "humble"),
+    ("native", "exotic"), ("native", "alien"), ("neat", "messy"), ("noble", "humble"),
     ("noisy", "silent"), ("normal", "abnormal"), ("odd", "even"),
     ("old", "new"), ("old", "young"), ("open", "close"), ("open", "shut"),
     ("oral", "written"), ("ordinary", "extraordinary"), ("partial", "complete"),
@@ -283,33 +795,446 @@ CURATED_ANTONYM_PAIRS: list[tuple[str, str]] = [
     ("private", "public"), ("progress", "setback"), ("prosperity", "adversity"),
     ("protect", "endanger"), ("proud", "ashamed"), ("punish", "reward"),
     ("pure", "impure"), ("push", "pull"), ("quick", "slow"),
-    ("raise", "lower"), ("rapid", "gradual"), ("rare", "common"),
-    ("raw", "cooked"), ("real", "fake"), ("reduce", "increase"),
-    ("refuse", "accept"), ("regular", "irregular"), ("release", "capture"),
-    ("reluctant", "eager"), ("reluctant", "willing"), ("remote", "nearby"),
-    ("remote", "adjacent"), ("retain", "release"), ("retreat", "advance"),
-    ("rich", "poor"), ("rise", "fall"), ("safe", "dangerous"),
-    ("same", "different"), ("save", "spend"), ("save", "waste"),
+    ("raise", "lower"), ("rapid", "gradual"), ("raw", "cooked"),
+    ("real", "fake"), ("real", "imaginary"), ("reduce", "increase"),
+    ("regular", "irregular"), ("release", "capture"), ("reluctant", "eager"),
+    ("reluctant", "willing"), ("remote", "nearby"), ("remote", "adjacent"),
+    ("retain", "release"), ("retreat", "advance"), ("rise", "fall"),
+    ("safe", "dangerous"), ("same", "different"), ("save", "spend"), ("save", "waste"),
     ("scatter", "gather"), ("secret", "public"), ("shallow", "deep"),
     ("sharp", "blunt"), ("sharp", "dull"), ("short", "long"), ("short", "tall"),
-    ("shrink", "expand"), ("similar", "different"), ("singular", "plural"),
-    ("sink", "float"), ("slender", "thick"), ("smart", "stupid"), ("genius", "idiot"),
-    ("soft", "hard"), ("solid", "liquid"), ("sour", "sweet"), ("bitter", "sweet"),
-    ("start", "finish"), ("steep", "gentle"), ("stiff", "flexible"),
-    ("straight", "curved"), ("strange", "familiar"), ("strict", "lenient"),
-    ("strong", "weak"), ("subordinate", "superior"), ("subtle", "obvious"),
-    ("summit", "base"), ("superficial", "profound"), ("superficial", "thorough"),
-    ("sweet", "bitter"), ("tame", "wild"), ("tame", "fierce"),
-    ("thick", "thin"), ("tight", "loose"), ("tiny", "huge"), ("tiny", "massive"),
+    ("similar", "different"), ("singular", "plural"), ("slender", "thick"),
+    ("smart", "stupid"), ("genius", "idiot"), ("soft", "hard"),
+    ("solid", "liquid"), ("sour", "sweet"), ("bitter", "sweet"),
+    ("start", "finish"), ("steep", "gentle"), ("straight", "curved"),
+    ("strange", "familiar"), ("strict", "lenient"), ("strong", "weak"),
+    ("subtle", "obvious"), ("summit", "base"), ("superficial", "profound"),
+    ("superficial", "thorough"), ("tame", "wild"), ("tame", "fierce"),
+    ("thick", "thin"), ("tiny", "huge"), ("tiny", "massive"),
     ("tolerant", "intolerant"), ("tough", "tender"), ("tough", "fragile"),
-    ("transparent", "opaque"), ("triumph", "defeat"), ("true", "false"),
-    ("ugly", "beautiful"), ("unite", "divide"), ("unite", "separate"),
-    ("upward", "downward"), ("urgent", "trivial"), ("vacant", "occupied"),
-    ("valid", "invalid"), ("valuable", "worthless"), ("verbal", "non-verbal"),
-    ("visible", "invisible"), ("vital", "trivial"), ("vivid", "dull"),
-    ("voluntary", "compulsory"), ("warm", "cool"), ("wet", "dry"),
-    ("wide", "narrow"), ("win", "lose"), ("wise", "foolish"),
+    ("transparent", "opaque"), ("true", "false"), ("ugly", "beautiful"),
+    ("unite", "divide"), ("unite", "separate"), ("upward", "downward"),
+    ("urgent", "trivial"), ("vacant", "occupied"), ("valid", "invalid"),
+    ("valuable", "worthless"), ("verbal", "non-verbal"), ("visible", "invisible"),
+    ("vital", "trivial"), ("vital", "negligible"), ("vivid", "dull"),
+    ("warm", "cool"), ("wet", "dry"), ("win", "lose"), ("wise", "foolish"),
+    ("encourage", "discourage"), ("agree", "disagree"), ("satisfy", "disappoint"),
+    ("volatile", "steadfast"), ("add", "subtract"), ("comfortable", "uncomfortable"),
+    ("obtrusive", "subtle"), ("oblivious", "aware"), ("punctual", "late"),
+    ("regard", "disregard"), ("midday", "midnight"), ("asleep", "awake"),
+    ("former", "latter"), ("empirical", "theoretical"), ("genuine", "fake"),
+    ("plenty", "scarce"), ("conservative", "radical"), ("optimistic", "sceptical"),
 ]
+
+# High-value IELTS academic synonym / paraphrase clusters (cleanly links uncovered core words!)
+CURATED_SYNONYM_CLUSTERS: list[list[str]] = [
+    ["hurricane", "tornado", "typhoon", "cyclone"],
+    ["deteriorate", "worsen", "aggravate"],
+    ["contaminate", "pollute"],
+    ["inevitable", "unavoidable"],
+    ["downpour", "rainfall", "shower"],
+    ["fluctuate", "vary"],
+    ["cultivate", "farm", "plough"],
+    ["proliferate", "multiply", "flourish"],
+    ["exterminate", "eliminate", "eradicate"],
+    ["vulnerable", "fragile", "susceptible"],
+    ["potential", "latent"],
+    ["obscure", "vague", "ambiguous"],
+    ["emphasise", "highlight", "stress", "underline"],
+    ["brilliant", "outstanding", "magnificent"],
+    ["prestige", "reputation", "status"],
+    ["notorious", "infamous"],
+    ["painstaking", "meticulous", "thorough"],
+    ["approximately", "roughly"],
+    ["identical", "uniform"],
+    ["practical", "pragmatic", "feasible"],
+    ["prerequisite", "requirement"],
+    ["deliberate", "intentional"],
+    ["breakthrough", "innovation"],
+    ["accumulate", "gather", "amass", "collect"],
+    ["framework", "structure", "blueprint"],
+    ["pinpoint", "locate", "identify"],
+    ["exotic", "foreign", "alien"],
+    ["nostalgia", "homesick"],
+    ["anecdote", "story", "tale"],
+    ["paraphrase", "translate", "interpret"],
+    ["negotiate", "bargain"],
+    ["disseminate", "spread", "circulate"],
+    ["consensus", "agreement"],
+    ["extravagant", "lavish", "luxurious"],
+    ["exquisite", "delicate"],
+    ["shabby", "worn", "ragged"],
+    ["landmark", "monument"],
+    ["vicinity", "neighbourhood", "outskirts"],
+    ["peripheral", "marginal"],
+    ["hierarchy", "rank"],
+    ["aid", "assist", "support"],
+    ["affluent", "wealthy", "prosperous"],
+    ["redundant", "superfluous", "unnecessary"],
+    ["reimburse", "compensate", "refund"],
+    ["benchmark", "standard", "criterion"],
+    ["mandatory", "compulsory"],
+    ["fraud", "deception"],
+    ["stigma", "disgrace"],
+    ["reconcile", "mediate"],
+    ["privilege", "advantage"],
+    ["bombard", "attack", "assault"],
+    ["turbulent", "chaotic", "violent"],
+    ["casualty", "victim"],
+    ["devastate", "destroy", "demolish"],
+    ["collapse", "crumble"],
+    ["humiliate", "degrade"],
+    ["glorious", "magnificent", "splendid"],
+    ["camouflage", "disguise", "conceal"],
+    ["pioneer", "founder"],
+    ["juvenile", "youngster", "teenager", "adolescent"],
+    ["acquaintance", "colleague"],
+    ["apprentice", "trainee"],
+    ["glimpse", "glance"],
+    ["contemplate", "ponder", "consider"],
+    ["urge", "prompt", "encourage"],
+    ["smash", "shatter", "crush"],
+    ["penetrate", "pierce"],
+    ["bewilder", "confuse", "puzzle"],
+    ["replenish", "refill", "restore"],
+    ["saturate", "soak"],
+    ["enlighten", "educate", "inform"],
+    ["substitute", "replace"],
+    ["fatigue", "exhaustion"],
+    ["sanitary", "hygienic"],
+    ["precaution", "safeguard"],
+    ["quarantine", "isolate"],
+    ["negligible", "trivial", "minor"],
+    ["steadfast", "firm", "resolute"],
+    ["spontaneous", "impulsive"],
+    ["discourage", "deter"],
+    ["volatile", "unstable"],
+    ["envy", "jealousy"],
+    ["sceptical", "doubtful"],
+    ["arbitrary", "random"],
+    ["ridiculous", "absurd"],
+    ["clumsy", "awkward"],
+    ["oblivious", "unaware"],
+    ["obtrusive", "conspicuous"],
+    ["simultaneous", "concurrent"],
+    ["ongoing", "continuous"],
+    ["punctual", "prompt"],
+    ["consecutive", "successive"],
+    ["periodically", "regularly"],
+    ["shade", "shadow"],
+    ["insure", "assure", "guarantee"],
+    ["interfere", "intervene"],
+    ["meantime", "meanwhile"],
+    ["erode", "corrode", "weather"],
+    ["tsunami", "earthquake", "avalanche"],
+    ["oxygen", "hydrogen", "carbon dioxide", "ozone"],
+    ["Mediterranean", "Atlantic", "Pacific"],
+    ["Celsius", "Fahrenheit"],
+    ["smog", "fog", "mist"],
+    ["reservoir", "dam", "waterfall"],
+    ["sprinkle", "drizzle"],
+    ["wildlife", "fauna", "creature"],
+    ["bacteria", "microbe", "germ", "virus"],
+    ["vertebrate", "amphibian", "mammal", "reptile"],
+    ["vitamin", "nutrient", "supplement"],
+    ["interstellar", "celestial", "terrestrial"],
+    ["observatory", "telescope"],
+    ["spectrum", "frequency", "ultraviolet"],
+    ["recruit", "enrol", "hire"],
+    ["catalogue", "inventory", "bibliography", "checklist"],
+    ["timetable", "curriculum", "syllabus"],
+    ["arithmetic", "geometry", "algebra", "maths"],
+    ["diagram", "matrix", "chart", "graph"],
+    ["gadget", "gizmo", "accessory", "device"],
+    ["laptop", "microcomputer", "software", "network"],
+    ["loudspeaker", "microphone"],
+    ["symphony", "orchestra", "opera", "concert"],
+    ["guitar", "harmonica", "trumpet", "violin"],
+    ["badminton", "billiards", "volleyball", "marathon"],
+    ["stadium", "gym", "arena"],
+    ["souvenir", "artefact", "antique"],
+    ["spotlight", "flashlight"],
+    ["cutlery", "porcelain", "utensil"],
+    ["cuisine", "gourmet", "ingredient"],
+    ["skyscraper", "villa", "hut", "cathedral", "church"],
+    ["highway", "viaduct", "avenue"],
+    ["helicopter", "jet", "aeroplane", "locomotive", "ambulance"],
+    ["canoe", "oar", "ferry", "vessel"],
+    ["suitcase", "carry-on", "luggage"],
+    ["Marxism", "socialism", "communism", "feudalism"],
+    ["republic", "democracy", "parliament"],
+    ["association", "consortium", "federation"],
+    ["grocery", "supermarket"],
+    ["voucher", "coupon"],
+    ["downsize", "lay-off", "redundant"],
+    ["trespass", "intrude"],
+    ["backbone", "forehead", "elbow", "abdomen", "intestine", "thigh"],
+    ["obesity", "hypertension", "insomnia", "arthritis", "flu", "heart attack"],
+    ["antibiotic", "penicillin", "acupuncture", "prescription"],
+    ["era", "millennium", "century", "decade"],
+    ["midnight", "dawn", "dusk"],
+    ["immediately", "instantly", "promptly"],
+    ["welcome", "congratulate", "bless"],
+    ["farewell", "goodbye"],
+    ["anniversary", "festival", "celebration"],
+    ["Australia", "New Zealand", "Britain", "Canada"],
+    ["European", "Portuguese", "Latin"],
+    ["preposition", "conjunction", "adverb"],
+    ["alphabet", "logogram", "vocabulary", "abbreviation"],
+    ["leaflet", "brochure", "pamphlet", "propaganda"],
+    ["paperback", "magazine", "encyclopedia", "library"],
+    ["wardrobe", "uniform", "bracelet", "handkerchief"],
+    ["masquerade", "festival", "carnival"],
+    ["carpenter", "brickwork", "scaffold"],
+    ["embryo", "foetus"],
+    ["grandfather", "father-in-law", "husband", "twin"],
+    ["nightmare", "dream"],
+    ["retrospect", "nostalgia"],
+    # Additional curated IELTS semantic/paraphrase clusters for core uncovered words
+    ["volcano", "magma", "erupt"],
+    ["delta", "plateau", "peninsula", "oasis", "glacier"],
+    ["landscape", "hillside", "wilderness"],
+    ["frost", "chill", "snowy"],
+    ["lightning", "rainbow", "monsoon"],
+    ["blossom", "bloom", "pollen", "ripen"],
+    ["spider", "butterfly", "mosquito"],
+    ["penguin", "kangaroo", "panda", "zebra"],
+    ["ox", "buffalo", "calf", "livestock"],
+    ["hawk", "pigeon", "goose", "owl"],
+    ["epidemic", "plague", "flu"],
+    ["allergy", "headache", "trauma", "fatigue", "faint"],
+    ["sanitary", "hygiene"],
+    ["envy", "jealous"],
+    ["joke", "laughter", "rejoice", "humorous"],
+    ["turbulent", "turmoil"],
+    ["Arabian", "Roman", "Russian", "Indian", "soviet"],
+    ["nephew", "niece"],
+    ["jeans", "trousers", "stocking", "ribbon", "veil"],
+    ["cucumber", "mushroom", "eggplant", "turnip", "pea"],
+    ["papaya", "melon", "kiwi", "olive"],
+    ["sandwich", "hamburger", "pizza", "spaghetti", "porridge"],
+    ["juice", "soda", "coffee", "alcohol", "refreshment"],
+    ["mustard", "wasabi", "vinegar", "ketchup", "sugar"],
+    ["chocolate", "ice cream", "yogurt"],
+    ["eaves", "chimney", "arch", "lobby", "aisle"],
+    ["canal", "tunnel", "viaduct", "dam"],
+    ["bachelor", "sophomore", "alumni"],
+    ["headmaster", "lecturer", "scientist"],
+    ["philosophy", "logic", "sociology", "anthropology"],
+    ["chemistry", "agriculture", "statistics", "accounting", "logistics"],
+    ["fellowship", "scholarship"],
+    ["utterance", "intonation", "phoneme", "noun"],
+    ["narrate", "describe"],
+    ["decipher", "interpret", "translate"],
+    ["classical", "jazz", "hip-hop", "lyric", "piano"],
+    ["Olympic", "athlete", "champion", "training", "yoga"],
+    ["umbrella", "raincoat"],
+    ["browser", "screen", "multimedia", "digital", "binary"],
+    ["calendar", "schedule", "timetable"],
+    ["monthly", "quarterly", "periodically"],
+    ["initially", "secondly", "finally", "intermediate"],
+    ["plea", "appeal", "request"],
+    ["thief", "fraud", "liar"],
+    ["siege", "hijack", "massacre", "conspiracy"],
+    ["naval", "military", "nuclear"],
+    ["specialist", "apprentice", "pioneer", "ambassador"],
+    ["tongue", "shoulder", "thumb", "palm", "lung", "nerve"],
+    ["timid", "uneasy"],
+    ["sluggish", "lazy", "slothful"],
+    ["agony", "trauma", "suffering"],
+    ["illusion", "imaginary"],
+    ["promising", "desirable", "exciting", "interesting"],
+    ["exhale", "respire", "breathe"],
+    ["plummet", "collapse"],
+    ["upset", "panic", "frustrating"],
+    ["minus", "subtract", "decimal", "dividend"],
+    ["conservative", "traditional"],
+    ["coach", "wagon", "steamer", "locomotive"],
+    ["visa", "atlas", "destination", "navigate"],
+    ["oxide", "molecule", "ion", "substance", "mercury"],
+    ["photosynthesis", "enzyme", "catalyst", "metabolism", "hormone"],
+    ["conservation", "sustainable", "recycle"],
+    ["scissors", "razor", "knife", "needle"],
+    ["hammer", "ax"],
+    ["pagoda", "pyramid", "cathedral", "museum"],
+    ["Bible", "religion", "worship"],
+    ["queen", "king", "royal", "majesty"],
+    ["pharmacy", "morphine", "X-ray", "health care"],
+    ["biorhythm", "lifestyle"],
+    ["stubborn", "obstinate", "rigid"],
+    ["vulgar", "rude", "coarse"],
+    ["naughty", "childish"],
+    ["beloved", "dear", "precious"],
+    ["engagement", "honeymoon", "marriage"],
+    ["mortgage", "debt", "loan"],
+    ["enact", "legislate", "official"],
+    ["boycott", "protest"],
+    ["betray", "mislead", "deceive"],
+    ["trigger", "launch", "initiate"],
+    ["exert", "apply", "effort"],
+    ["overshadow", "eclipse"],
+    ["sprawl", "spread"],
+    ["glide", "slide", "ski"],
+    ["knock", "strike", "hit"],
+    ["squeeze", "compress", "press"],
+    ["twist", "bend", "warp"],
+    ["rumour", "gossip"],
+    ["magic", "drama", "opera"],
+    ["pretty", "beautiful", "picturesque"],
+    ["sincere", "genuine", "honest"],
+    ["naked", "bare"],
+    ["ready", "prepared"],
+    ["relax", "rest", "ease"],
+    ["virtue", "merit", "integrity"],
+    ["wisdom", "intelligence"],
+    ["experience", "background"],
+    ["forum", "seminar", "conference"],
+    ["plaza", "downtown", "square"],
+    ["tyre", "wheel"],
+    ["wreck", "ruin", "crash"],
+    ["emergency", "crisis", "contingency"],
+    ["asylum", "refuge", "shelter"],
+    ["slogan", "motto", "logo"],
+    ["enrich", "enhance", "improve"],
+    ["worthy", "valuable"],
+    ["default", "fail"],
+    ["copyright", "patent"],
+    ["anonymous", "unknown"],
+    ["proof", "evidence"],
+    ["alarm", "alert", "warning"],
+    ["scenario", "situation", "circumstance"],
+    ["adventure", "voyage", "expedition"],
+    ["conquer", "defeat", "triumph"],
+    ["contribute", "donate", "provide"],
+    ["herald", "announce", "signal"],
+    ["fireman", "policeman"],
+    ["accustom", "adapt", "adjust"],
+    ["reply", "respond", "answer"],
+    ["backup", "support", "reserve"],
+    ["absorb", "soak", "assimilate"],
+    ["energy", "power", "vigour"],
+    ["intensity", "strength", "severity"],
+    ["emerge", "appear", "arise"],
+    ["fluctuate", "vary", "shift"],
+    ["originate", "stem", "arise"],
+    ["undergo", "experience", "endure"],
+    ["alternate", "rotate", "switch"],
+    ["facilitate", "assist", "enable"],
+    ["innovate", "invent", "create"],
+    ["displace", "replace", "remove"],
+    ["emphasise", "stress", "highlight"],
+    ["diagnose", "identify", "detect"],
+    ["appreciate", "value", "admire"],
+    ["plagiarise", "copy", "imitate"],
+    ["communicate", "convey", "express"],
+    ["entertain", "amuse", "delight"],
+    ["embroider", "sew", "weave"],
+    ["lubricate", "oil", "grease"],
+    ["develop", "evolve", "grow"],
+    ["accelerate", "hasten", "speed"],
+    ["situated", "located"],
+    ["airtight", "sealed"],
+    ["up-to-date", "modern", "contemporary"],
+    ["worldwide", "global", "international"],
+    ["bilateral", "mutual"],
+    ["municipal", "urban", "civic"],
+    ["headquarters", "centre", "base"],
+    ["statesman", "politician", "diplomat"],
+    ["bureau", "agency", "department"],
+    ["citizen", "resident", "inhabitant"],
+    ["respondent", "participant"],
+    ["Oceania", "Australia", "New Zealand"],
+    ["tulip", "flower", "blossom"],
+    ["charcoal", "coal", "fuel"],
+    ["petroleum", "oil", "gas"],
+    ["perennial", "permanent", "lasting"],
+    ["horticulture", "agriculture", "botany"],
+    ["subgroup", "category", "branch"],
+    ["courtship", "mate", "mating"],
+    ["nocturnal", "night"],
+    ["hibernation", "dormant", "sleep"],
+    ["subsistence", "survival", "livelihood"],
+    ["shepherd", "farmer", "herder"],
+    ["dynamics", "mechanics", "motion"],
+    ["flyby", "orbit", "voyage"],
+    ["ecliptic", "orbit", "solar"],
+    ["dimension", "scale", "extent"],
+    ["antenna", "radar", "receiver"],
+    ["squash", "crush", "squeeze"],
+    ["empirical", "experimental", "practical"],
+    ["documentary", "film", "broadcast"],
+    ["platform", "stage", "terrace"],
+    ["matriculation", "enrolment", "admission"],
+    ["orientation", "guidance", "introduction"],
+    ["essay", "article", "thesis"],
+    ["presentation", "lecture", "speech"],
+    ["queue", "line", "row"],
+    ["foundation", "base", "basis"],
+    ["lens", "microscope", "telescope"],
+    ["echo", "sound", "resonance"],
+    ["hydraulic", "fluid", "water"],
+    ["prototype", "model", "sample"],
+    ["renaissance", "revival", "rebirth"],
+    ["aboriginal", "indigenous", "native"],
+    ["handwriting", "script", "calligraphy"],
+    ["brainstorm", "discuss", "debate"],
+    ["programme", "broadcast", "show"],
+    ["rehearsal", "practice", "drill"],
+    ["craftsman", "artisan", "carpenter"],
+    ["portrait", "painting", "sketch"],
+    ["pedestrian", "walker", "commuter"],
+    ["portfolio", "folder", "collection"],
+    ["stationery", "paper", "ink"],
+    ["badge", "emblem", "symbol"],
+    ["nylon", "fabric", "textile"],
+    ["wooden", "timber", "wood"],
+    ["miniature", "tiny", "small"],
+    ["available", "accessible", "ready"],
+    ["barbecue", "roast", "grill"],
+    ["takeaway", "fast food", "meal"],
+    ["chicken", "turkey", "poultry"],
+    ["thirsty", "parched", "dry"],
+    ["fry", "cook", "roast"],
+    ["nursery", "kindergarten", "school"],
+    ["casino", "gamble"],
+    ["placement", "position", "location"],
+    ["horsepower", "power", "engine"],
+    ["industry", "manufacturing", "commerce"],
+    ["financial", "economic", "monetary"],
+    ["turnover", "revenue", "income"],
+    ["benefit", "advantage", "profit"],
+    ["workaholic", "diligent"],
+    ["abortion", "pregnancy"],
+    ["discrimination", "prejudice", "bias"],
+    ["gunpowder", "explosive", "blast"],
+    ["seize", "capture", "grab"],
+    ["challenge", "contest", "dispute"],
+    ["compromise", "concede", "settle"],
+    ["individual", "personal", "single"],
+    ["veterinary", "livestock", "animal"],
+    ["beggar", "poor", "destitute"],
+    ["bait", "lure", "trap"],
+    ["attribute", "ascribe", "credit"],
+    ["sideways", "lateral"],
+    ["dwarf", "tiny", "miniature"],
+    ["invalid", "patient", "disabled"],
+    ["desirable", "attractive", "appealing"],
+    ["sympathetic", "compassionate", "kind"],
+    ["spontaneous", "natural", "voluntary"],
+    ["implicit", "implied", "tacit"],
+    ["ego", "pride", "self"],
+]
+
+# Explicit off-sense ECDICT synonym pairs to block
+BLOCKED_SYNONYM_PAIRS: set[frozenset[str]] = {
+    frozenset(p) for p in [
+        ("nature", "tag"), ("rear", "breed"), ("fungus", "mould"), ("derive", "stem"),
+        ("lay", "spawn"), ("lay", "burden"), ("fragment", "scene"), ("counterbalance", "counter"),
+        ("headmaster", "principal"), ("classify", "assort"), ("mate", "spouse"),
+        ("variation", "contrast"), ("calendar", "schedule"), ("situation", "instance"),
+        ("spur", "facilitate"), ("stimulate", "facilitate"),
+    ]
+}
 
 # Hand-crafted IELTS bilingual examples for the 386 words without existing approved bilingual examples
 CURATED_386_EXAMPLES: dict[str, list[str]] = {
@@ -1872,17 +2797,20 @@ STOPWORDS = {
 }
 
 
-def build_uk_us_map(us_vocab: set[str]) -> tuple[dict[str, str], dict[str, str]]:
+def build_uk_us_map() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     uk2us: dict[str, str] = {}
     us2uk: dict[str, str] = {}
+    dir_uk2us: dict[str, str] = {}
     for uk, us in UK_TO_US_PAIRS:
         uk2us[uk.lower()] = us.lower()
         us2uk[us.lower()] = uk.lower()
-    return uk2us, us2uk
+    for uk, us in DIRECTIONAL_UK_TO_US_PAIRS:
+        dir_uk2us[uk.lower()] = us.lower()
+    return uk2us, us2uk, dir_uk2us
 
 
-def get_alt_spellings(word: str, uk2us: dict[str, str], us2uk: dict[str, str], us_vocab: set[str]) -> list[str]:
-    """Return strictly dictionary-verified 1-to-1 UK <-> US spelling variants (zero heuristic guessing)."""
+def get_alt_spellings(word: str, uk2us: dict[str, str], us2uk: dict[str, str], dir_uk2us: dict[str, str]) -> list[str]:
+    """Return strictly dictionary-verified UK <-> US spelling variants (zero heuristic guessing)."""
     wl = word.strip().lower()
     alts: list[str] = []
     if wl in uk2us:
@@ -1890,6 +2818,9 @@ def get_alt_spellings(word: str, uk2us: dict[str, str], us2uk: dict[str, str], u
         alts.append(c.capitalize() if word[0].isupper() else c)
     elif wl in us2uk:
         c = us2uk[wl]
+        alts.append(c.capitalize() if word[0].isupper() else c)
+    if wl in dir_uk2us:
+        c = dir_uk2us[wl]
         alts.append(c.capitalize() if word[0].isupper() else c)
     out = []
     for a in alts:
@@ -1905,30 +2836,45 @@ def normalize_kk_segment_to_oxford_us(seg: str) -> str:
     inner = inner.replace("əʊ", "oʊ").replace("əu", "oʊ")
     inner = inner.replace("ɝ", "ɜːr").replace("ɚ", "ər").replace("ɛ", "e")
     inner = inner.replace("..", "")
-    # Normalize r-colored vowels where missing length mark in KK
+    # Normalize r-colored/long vowels where missing length mark in KK
     inner = re.sub(r"ɔ(?!ː|ɪ)", "ɔː", inner)
     inner = re.sub(r"ɑ(?!ː|ɪ|ʊ)", "ɑː", inner)
     inner = inner.replace("ːː", "ː")
     return f"/{inner}/"
 
 
-def resolve_best_ipa(cw: dict, vw: dict) -> str:
+def resolve_best_ipa(cw: dict, curated_ipa: dict[str, str]) -> str:
+    wid = cw["id"]
+    if wid in HETERONYM_IPA_OVERRIDES:
+        return HETERONYM_IPA_OVERRIDES[wid]
     raw_ipa = cw["ipa"].strip()
-    # Preserve POS-labeled heteronym dual-IPA (58 words, e.g. 'v. /.../ · n. /.../') unless single-sense card like 'lead' (metal)
-    if "·" in raw_ipa and cw["id"] != "ielts-01564":
-        return re.sub(r"/[^/]+/", lambda m: normalize_kk_segment_to_oxford_us(m.group(0)), raw_ipa)
-    # Otherwise take the 100% audited Oxford/Cambridge Learner US IPA from video-rebuild curated_b!
-    v_ipa = (vw.get("ipa") or "").strip()
+    # Preserve POS-labeled heteronym dual-IPA unless single-sense card like 'lead' (metal).
+    # Negative lookbehind (?<![A-Za-z.]) prevents matching POS slashes like 'adj./n.' or 'n./adj.'.
+    if "·" in raw_ipa and wid != "ielts-01564":
+        return re.sub(
+            r"(?<![A-Za-z.])/([^/\s][^/]*)/",
+            lambda m: normalize_kk_segment_to_oxford_us(m.group(0)),
+            raw_ipa,
+        )
+    v_ipa = (curated_ipa.get(wid) or "").strip()
     if v_ipa:
         return v_ipa
     return normalize_kk_segment_to_oxford_us(raw_ipa)
 
 
-def normalize_definition_en(defn: str) -> str:
-    s = (defn or "").strip()
+def clean_english_text(s: str) -> str:
+    """Normalize unusual Unicode spaces (U+202F, U+00A0) and collapse double whitespace."""
     if not s:
         return ""
-    s = re.sub(r"\s+", " ", s)
+    s = s.replace("\u202f", " ").replace("\u00a0", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def normalize_definition_en(defn: str) -> str:
+    s = clean_english_text(defn)
+    if not s:
+        return ""
     if s[0].islower():
         s = s[0].upper() + s[1:]
     if s[-1] not in ".!?":
@@ -1938,35 +2884,46 @@ def normalize_definition_en(defn: str) -> str:
 
 def align_headword_spelling_in_text(text: str, canonical_word: str, alts: list[str]) -> str:
     """
-    Ensure that if canonical_word is British (e.g., 'fertilise', 'vapour', 'colour', 'artefact')
-    and an example/collocation uses American ('fertilize', 'vapor', 'color', 'artifact'),
-    that target word token (and its inflections) is aligned to canonical_word's stem so
-    app.js blankWord(text, w.word) achieves 100% anti-spoiler masking!
+    Ensure that if canonical_word and an example/collocation use opposing UK/US spellings
+    (e.g. fertilise/fertilize, vapour/vapor, colour/color, centre/center, travelling/traveling),
+    the target word token (and its inflections) is aligned to canonical_word's stem so
+    Cloze blanking and anti-spoiler masking achieve 100% accuracy.
     """
-    if not text or not alts:
-        return text
-    out = text
+    out = clean_english_text(text)
+    if not out or not alts:
+        return out
     cw = canonical_word.strip()
     c_low = cw.lower()
     for alt in alts:
         a_low = alt.lower()
-        # Direct whole-word + suffix match (e.g. fertilize/fertilized/fertilizing -> fertilise/fertilised/fertilising)
         if a_low.endswith("ize") and c_low.endswith("ise"):
             a_stem, c_stem = a_low[:-3], c_low[:-3]
-            def _rep_ize(m: re.Match) -> str:
+            def _rep_ize(m: re.Match, _c=c_stem, _alen=len(a_stem)) -> str:
                 tok = m.group(0)
-                suf = tok[len(a_stem) + 2:]  # starts at 'e' or 'ed' or 'ing' or 'es'
-                # tok has 'iz' at len(a_stem)..len(a_stem)+2
-                rebuilt = c_stem + "is" + tok[len(a_stem) + 2:]
+                rebuilt = _c + "is" + tok[_alen + 2:]
                 return rebuilt.capitalize() if tok[0].isupper() else rebuilt
-            out = re.sub(rf"\b{re.escape(a_stem)}iz(?:e|es|ed|ing|er|ers)\b", _rep_ize, out, flags=re.I)
-        else:
-            def _rep_exact(m: re.Match) -> str:
+            out = re.sub(rf"\b{re.escape(a_stem)}iz(?:e|es|ed|ing|er|ers|ation|ations)\b", _rep_ize, out, flags=re.I)
+        elif a_low.endswith("ise") and c_low.endswith("ize"):
+            a_stem, c_stem = a_low[:-3], c_low[:-3]
+            def _rep_ise(m: re.Match, _c=c_stem, _alen=len(a_stem)) -> str:
+                tok = m.group(0)
+                rebuilt = _c + "iz" + tok[_alen + 2:]
+                return rebuilt.capitalize() if tok[0].isupper() else rebuilt
+            out = re.sub(rf"\b{re.escape(a_stem)}is(?:e|es|ed|ing|er|ers|ation|ations)\b", _rep_ise, out, flags=re.I)
+        elif a_low.endswith("ization") and c_low.endswith("isation"):
+            def _rep_izn(m: re.Match, _c=c_low) -> str:
                 tok = m.group(0)
                 rest = tok[len(a_low):]
-                rebuilt = c_low + rest
+                rebuilt = _c + rest
                 return rebuilt.capitalize() if tok[0].isupper() else rebuilt
-            out = re.sub(rf"\b{re.escape(a_low)}(?:s|es|ed|ing|ly)?\b", _rep_exact, out, flags=re.I)
+            out = re.sub(rf"\b{re.escape(a_low)}s?\b", _rep_izn, out, flags=re.I)
+        else:
+            def _rep_exact(m: re.Match, _c=c_low, _alen=len(a_low)) -> str:
+                tok = m.group(0)
+                rest = tok[_alen:]
+                rebuilt = _c + rest
+                return rebuilt.capitalize() if tok[0].isupper() else rebuilt
+            out = re.sub(rf"\b{re.escape(a_low)}(?:s|es|d|ed|ing|ly|er|ers|ful|less|able)?\b", _rep_exact, out, flags=re.I)
     return out
 
 
@@ -2022,34 +2979,49 @@ def seq_edit_dist(a: tuple[str, ...], b: tuple[str, ...], max_dist: int = 2) -> 
     return prev[lb]
 
 
-def load_cmu_phones() -> dict[str, tuple[str, ...]]:
+def load_curated_ipa_cmu() -> tuple[dict[str, str], dict[str, tuple[str, ...]], dict[str, str]]:
+    """
+    Load compact tracked Oxford/Cambridge Learner US IPA + CMUdict phonemes for the 3,623 words
+    from v30/uploads/curated-ipa-cmu.json (zero dependency on untracked video-rebuild/).
+    """
+    compact_path = ROOT / "v30" / "uploads" / "curated-ipa-cmu.json"
+    if compact_path.is_file():
+        doc = json.loads(compact_path.read_text(encoding="utf-8"))
+        ipa_map = doc.get("ipa") or {}
+        cmu_phones = {k: tuple(v.split()) for k, v in (doc.get("cmu") or {}).items() if v}
+        fallback_defs = doc.get("fallbackDefs") or {}
+        return ipa_map, cmu_phones, fallback_defs
+
+    # Legacy fallback when refreshing directly from local video-rebuild/ workspace
+    ipa_map = {}
+    fallback_defs = {}
+    course_doc = json.loads((ROOT / "v30/course.json").read_text(encoding="utf-8"))
+    raw_words = course_doc["course"]["words"]
+    curated_b_words: list[dict] = []
+    for ch_no in range(1, 23):
+        p = ROOT / f"video-rebuild/data/ch{ch_no:02d}_curated_b.json"
+        if not p.is_file():
+            raise FileNotFoundError(
+                f"Missing {compact_path.relative_to(ROOT)} and fallback {p.relative_to(ROOT)}!"
+            )
+        curated_b_words.extend(json.loads(p.read_text(encoding="utf-8"))["words"])
+    for cw, vw in zip(raw_words, curated_b_words):
+        if vw.get("ipa"):
+            ipa_map[cw["id"]] = vw["ipa"].strip()
+        if vw.get("definition"):
+            fallback_defs[cw["id"]] = vw["definition"].strip()
+
+    cmu_phones: dict[str, tuple[str, ...]] = {}
     cmu_file = ROOT / "video-rebuild/cache/dicts/nltk_data/corpora/cmudict/cmudict"
-    phones_map: dict[str, tuple[str, ...]] = {}
-    if not cmu_file.is_file():
-        return phones_map
-    for line in cmu_file.read_text(encoding="latin-1").splitlines():
-        if not line or line.startswith(";;;"):
-            continue
-        parts = line.strip().split()
-        if len(parts) < 2:
-            continue
-        raw_w = parts[0].lower()
-        if "(" in raw_w:
-            continue
-        # Strip stress digits 0/1/2 for pure phoneme comparison
-        phs = tuple(re.sub(r"[012]$", "", p) for p in parts[1:])
-        phones_map[raw_w] = phs
-    return phones_map
-
-
-def load_us_vocab() -> set[str]:
-    vocab: set[str] = set()
-    ipadict = ROOT / "video-rebuild/cache/dicts/en_US_ipadict.txt"
-    if ipadict.is_file():
-        for line in ipadict.read_text(encoding="utf-8").splitlines():
-            if "\t" in line:
-                vocab.add(line.split("\t", 1)[0].strip().lower())
-    return vocab
+    if cmu_file.is_file():
+        for line in cmu_file.read_text(encoding="latin-1").splitlines():
+            if not line or line.startswith(";;;"):
+                continue
+            parts = line.strip().split()
+            if len(parts) < 2 or "(" in parts[0]:
+                continue
+            cmu_phones[parts[0].lower()] = tuple(re.sub(r"[012]$", "", p) for p in parts[1:])
+    return ipa_map, cmu_phones, fallback_defs
 
 
 def build_enriched_lexicon() -> dict:
@@ -2070,17 +3042,8 @@ def build_enriched_lexicon() -> dict:
     tat_bi: dict[str, dict] = json.loads((ROOT / "v30/uploads/tatoeba-examples.json").read_text(encoding="utf-8"))["entries"]
     ecdict: dict[str, dict] = json.loads((ROOT / "v30/uploads/ecdict-reference.json").read_text(encoding="utf-8"))["entries"]
 
-    curated_b_words: list[dict] = []
-    for ch_no in range(1, 23):
-        p = ROOT / f"video-rebuild/data/ch{ch_no:02d}_curated_b.json"
-        curated_b_words.extend(json.loads(p.read_text(encoding="utf-8"))["words"])
-
-    if len(curated_b_words) != len(raw_words):
-        raise RuntimeError(f"Word count mismatch: course={len(raw_words)} vs curated_b={len(curated_b_words)}")
-
-    cmu_phones = load_cmu_phones()
-    us_vocab = load_us_vocab() | set(cmu_phones.keys())
-    uk2us, us2uk = build_uk_us_map(us_vocab)
+    curated_ipa, cmu_phones, fallback_defs = load_curated_ipa_cmu()
+    uk2us, us2uk, dir_uk2us = build_uk_us_map()
 
     # 1. Enrich chapters (22/22 with English subtitles)
     chapters = [
@@ -2096,17 +3059,18 @@ def build_enriched_lexicon() -> dict:
     n_words = len(raw_words)
     lower_to_idx: dict[str, int] = {}
     alt_to_idx: dict[str, int] = {}
-    idx_to_id: list[str] = [w["id"] for w in raw_words]
     idx_to_word: list[str] = [w["word"] for w in raw_words]
     idx_to_alts: list[list[str]] = []
 
     for i, w in enumerate(raw_words):
         wl = w["word"].strip().lower()
         lower_to_idx[wl] = i
-        alts = get_alt_spellings(w["word"], uk2us, us2uk, us_vocab)
+        alts = get_alt_spellings(w["word"], uk2us, us2uk, dir_uk2us)
         idx_to_alts.append(alts)
         for a in alts:
-            alt_to_idx[a.lower()] = i
+            al = a.lower()
+            if al not in lower_to_idx:
+                alt_to_idx[al] = i
 
     def lookup_word_idx(token: str) -> int | None:
         tl = token.strip().lower()
@@ -2116,10 +3080,15 @@ def build_enriched_lexicon() -> dict:
             return alt_to_idx[tl]
         return None
 
-    # Pre-extract POS sets, semantic tokens & Chinese chars per word for semantic gating
+    # Pre-extract clean primary meanings, POS sets, CJK content chars & EN definition stems
+    # Derive primary meaning strictly from SEED -> chapter-review.js groups[0] -> course.json
+    # so all 36 off-chapter raw meaningZh corruptions are eliminated cleanly!
+    CJK_STOP = set("的了着过地得使把被让与和或及在向从对为由之者性化度员家学品物人事时处某种一二三大小上下内外")
     idx_primary_pos: list[str] = []
     idx_all_pos: list[set[str]] = []
-    idx_cjk_chars: list[set[str]] = []
+    idx_primary_zh: list[str] = []
+    idx_primary_cjk: list[set[str]] = []
+    idx_all_cjk: list[set[str]] = []
     idx_def_stems: list[set[str]] = []
     idx_primary_gloss_tokens: list[list[str]] = []
     idx_norm_meaning: list[str] = []
@@ -2128,112 +3097,66 @@ def build_enriched_lexicon() -> dict:
         wid = w["id"]
         cr = chapter_review.get(wid, {})
         groups = cr.get("groups") or []
-        poses = []
-        gloss_tokens = []
+        poses: list[str] = []
+        primary_glosses: list[str] = []
+        primary_tokens: list[str] = []
+        all_cr_zh: list[str] = []
+
         for gi, g in enumerate(groups):
             p = (g.get("pos") or "").strip().lower()
             if p and p not in poses:
                 poses.append(p)
             for gl in (g.get("glosses") or []):
                 gtxt = (gl if isinstance(gl, str) else gl.get("text", "")).strip()
-                for tk in re.split(r"[；;]", gtxt):
-                    tk_clean = re.sub(r"（[^）]*）|\([^)]*\)", "", tk).strip()
-                    if gi == 0 and len(tk_clean) >= 2 and tk_clean not in gloss_tokens:
-                        gloss_tokens.append(tk_clean)
+                if not gtxt:
+                    continue
+                all_cr_zh.append(gtxt)
+                if gi == 0:
+                    if gtxt not in primary_glosses:
+                        primary_glosses.append(gtxt)
+                    for tk in re.split(r"[；;，,]", gtxt):
+                        tk_clean = re.sub(r"（[^）]*）|\([^)]*\)", "", tk).strip()
+                        if len(tk_clean) >= 2 and tk_clean not in primary_tokens:
+                            primary_tokens.append(tk_clean)
+
         idx_primary_pos.append(poses[0] if poses else "")
         idx_all_pos.append(set(poses))
-        idx_primary_gloss_tokens.append(gloss_tokens)
+        idx_primary_gloss_tokens.append(primary_tokens)
 
-        # Primary rendered meaning key (for excluding identical-meaning words from quiz confusables)
-        if wid in seed_entries:
-            m_str = seed_entries[wid].get("text", "")
-        elif gloss_tokens:
-            m_str = "；".join(gloss_tokens)
+        seed_txt = (seed_entries.get(wid, {}).get("text") or "").strip()
+        if seed_txt:
+            m_str = seed_txt
+        elif primary_glosses:
+            m_str = "；".join(primary_glosses)
         else:
-            m_str = w.get("meaningZh", "")
+            m_str = (w.get("meaningZh") or "").strip()
+
+        idx_primary_zh.append(m_str)
         idx_norm_meaning.append(re.sub(r"[\s；;，,（）()]", "", m_str))
 
-        # CJK semantic characters (excluding grammatical particles)
-        ec_tr = ecdict.get(wid, {}).get("translation", "")
-        all_zh = m_str + " " + w.get("meaningZh", "") + " " + ec_tr
-        cjk = {ch for ch in all_zh if "\u4e00" <= ch <= "\u9fff" and ch not in set("的了着过地得使把被让与和或及在向从对为由之者性化度员家学品物人事时处")}
-        idx_cjk_chars.append(cjk)
+        # Primary CJK content chars (strictly from chapter-aligned primary sense!)
+        prim_text = m_str + " " + " ".join(primary_glosses)
+        prim_cjk = {ch for ch in prim_text if "\u4e00" <= ch <= "\u9fff" and ch not in CJK_STOP}
+        idx_primary_cjk.append(prim_cjk)
 
-        # English definition content stems
-        defn_all = (cr.get("definitionEn") or w.get("definitionEn") or "") + " " + ecdict.get(wid, {}).get("definition", "")
-        toks = {t[:5] for t in re.findall(r"[a-zA-Z]{4,}", defn_all.lower()) if t not in STOPWORDS}
+        all_text = prim_text + " " + " ".join(all_cr_zh)
+        all_cjk = {ch for ch in all_text if "\u4e00" <= ch <= "\u9fff" and ch not in CJK_STOP}
+        idx_all_cjk.append(all_cjk)
+
+        # Clean English definition content stems (chapter-aligned definition only)
+        def_en_clean = CURATED_DEF_OVERRIDES.get(wid) or cr.get("definitionEn") or w.get("definitionEn") or fallback_defs.get(wid) or ""
+        toks = {t[:5] for t in re.findall(r"[a-zA-Z]{4,}", def_en_clean.lower()) if t not in STOPWORDS}
         idx_def_stems.append(toks)
 
-    def semantically_related(i: int, j: int) -> bool:
-        if idx_cjk_chars[i] & idx_cjk_chars[j]:
+    def semantically_related_strict(i: int, j: int) -> bool:
+        """Primary-sense semantic relatedness gate (zero raw course.json / ECDICT cross-sense noise)."""
+        if idx_primary_cjk[i] & idx_primary_cjk[j]:
             return True
-        if idx_def_stems[i] & idx_def_stems[j]:
+        if len(idx_def_stems[i] & idx_def_stems[j]) >= 1:
             return True
         return False
 
-    # ================= A. WORD FAMILY / DERIVATIVES GRAPH (f) =================
-    parent = list(range(n_words))
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    # 1. Apply curated irregular/Latinate IELTS clusters
-    for cluster in CURATED_FAMILY_CLUSTERS:
-        present = [lookup_word_idx(tok) for tok in cluster]
-        present = [idx for idx in present if idx is not None]
-        for k in range(1, len(present)):
-            union(present[0], present[k])
-
-    # 2. Strict productive affix derivation with semantic verification
-    PRODUCTIVE_SUFFIXES = (
-        "isation", "ization", "ational", "fulness", "ousness", "iveness", "ability", "ibility",
-        "ition", "ation", "ment", "ness", "ship", "hood", "ance", "ence", "ancy", "ency",
-        "able", "ible", "less", "ious", "eous", "ical", "tive", "sive", "ative",
-        "ise", "ize", "ify", "ate", "ful", "ous", "ive", "ing", "ed", "er", "or", "ist", "ian", "ant", "ent",
-        "ity", "al", "ic", "ly", "ry", "ty", "y", "th", "en"
-    )
-    PRODUCTIVE_PREFIXES = ("un", "in", "im", "ir", "il", "dis", "mis", "non", "over", "under", "re", "pre", "sub", "inter", "counter", "anti", "de", "co", "out")
-
-    for i, w in enumerate(raw_words):
-        forms = [w["word"].lower()] + [a.lower() for a in idx_to_alts[i]]
-        for wl in forms:
-            if " " in wl or "-" in wl or len(wl) <= 3:
-                continue
-            # Suffix check
-            for suf in PRODUCTIVE_SUFFIXES:
-                if wl.endswith(suf) and len(wl) - len(suf) >= 3:
-                    stem = wl[: -len(suf)]
-                    cands = [stem, stem + "e"]
-                    if stem.endswith("i"):
-                        cands.append(stem[:-1] + "y")
-                    if len(stem) >= 4 and stem[-1] == stem[-2]:
-                        cands.append(stem[:-1])
-                    for cand in cands:
-                        j = lookup_word_idx(cand)
-                        if j is not None and j != i:
-                            # Short stems (<=4 chars) MUST pass semantic relatedness gate!
-                            if len(cand) >= 5 or semantically_related(i, j):
-                                union(i, j)
-            # Prefix check
-            for pre in PRODUCTIVE_PREFIXES:
-                if wl.startswith(pre) and len(wl) - len(pre) >= 4:
-                    rem = wl[len(pre):]
-                    j = lookup_word_idx(rem)
-                    if j is not None and j != i:
-                        if len(rem) >= 5 or semantically_related(i, j):
-                            union(i, j)
-
-    fam_buckets: dict[int, list[int]] = defaultdict(list)
-    for i in range(n_words):
-        fam_buckets[find(i)].append(i)
-
-    # ================= B. ANTONYMS GRAPH (a) =================
+    # ================= A. ANTONYMS GRAPH (a) — BUILT FIRST SO f ∩ a == 0 =================
     ants_set: dict[int, set[int]] = defaultdict(set)
     for w1, w2 in CURATED_ANTONYM_PAIRS:
         i1, i2 = lookup_word_idx(w1), lookup_word_idx(w2)
@@ -2241,51 +3164,156 @@ def build_enriched_lexicon() -> dict:
             ants_set[i1].add(i2)
             ants_set[i2].add(i1)
 
-    # Polarity prefix/suffix antonym detection (e.g. legal <-> illegal, Reversible <-> irreversible, harmful <-> harmless)
-    NEG_PREFIXES = ("un", "in", "im", "ir", "il", "dis", "non")
+    # Strictly gated polarity prefix/suffix antonym detection:
+    # Requires (1) compatible adj./adv./v. POS, (2) not in FALSE_FAMILY_PAIRS,
+    # and (3) explicit Chinese negation cue in prefixed word's primary meaning!
+    NEG_PREFIXES = ("un", "non", "in", "im", "ir", "il", "dis")
+    NEG_CJK_CUES = set("不无非未反失免缺")
+    POLARITY_POS = {"adj.", "adv.", "v."}
     for i, w in enumerate(raw_words):
         wl = w["word"].lower()
+        if " " in wl or "-" in wl:
+            continue
+        p_set_i = idx_all_pos[i] & POLARITY_POS
+        if not p_set_i:
+            continue
+        has_neg_zh = any(ch in NEG_CJK_CUES for ch in idx_primary_zh[i])
         for pre in NEG_PREFIXES:
             if wl.startswith(pre) and len(wl) - len(pre) >= 4:
-                j = lookup_word_idx(wl[len(pre):])
-                if j is not None and j != i and semantically_related(i, j):
+                rem = wl[len(pre):]
+                j = lookup_word_idx(rem)
+                if j is None or j == i:
+                    continue
+                if frozenset((wl, rem)) in FALSE_FAMILY_PAIRS:
+                    continue
+                if not (p_set_i & idx_all_pos[j]):
+                    continue
+                if has_neg_zh and semantically_related_strict(i, j):
                     ants_set[i].add(j)
                     ants_set[j].add(i)
-        if wl.endswith("ful") and len(wl) > 5:
+        if wl.endswith("ful") and len(wl) > 5 and "adj." in idx_all_pos[i]:
             j = lookup_word_idx(wl[:-3] + "less")
-            if j is not None and j != i:
+            if j is not None and j != i and "adj." in idx_all_pos[j]:
                 ants_set[i].add(j)
                 ants_set[j].add(i)
+
+    # ================= B. WORD FAMILY / DERIVATIVES GRAPH (f) =================
+    parent = list(range(n_words))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    # 1. Apply verified corpus-grounded IELTS clusters
+    for cluster in CURATED_FAMILY_CLUSTERS:
+        present = [lookup_word_idx(tok) for tok in cluster]
+        present = [idx for idx in present if idx is not None]
+        if len(present) < 2:
+            continue
+        for k in range(1, len(present)):
+            if present[k] not in ants_set[present[0]]:
+                union(present[0], present[k])
+
+    # 2. Strict productive affix derivation — ALWAYS semantically verified (even for len >= 5!)
+    PRODUCTIVE_SUFFIXES = (
+        "isation", "ization", "ational", "fulness", "ousness", "iveness", "ability", "ibility",
+        "ition", "ation", "ment", "ness", "ship", "hood", "ance", "ence", "ancy", "ency",
+        "able", "ible", "less", "ious", "eous", "ical", "tive", "sive", "ative",
+        "ise", "ize", "ify", "ate", "ful", "ous", "ive", "ing", "ed", "er", "or", "ist", "ian", "ant", "ent",
+        "ity", "al", "ic", "ly", "ry", "ty", "y", "th", "en",
+    )
+    PRODUCTIVE_PREFIXES = (
+        "un", "in", "im", "ir", "il", "dis", "mis", "non", "over", "under",
+        "re", "pre", "sub", "inter", "counter", "anti", "de", "co", "out",
+    )
+
+    for i, w in enumerate(raw_words):
+        forms = [w["word"].lower()] + [a.lower() for a in idx_to_alts[i]]
+        for wl in forms:
+            if " " in wl or "-" in wl or len(wl) <= 3:
+                continue
+            for suf in PRODUCTIVE_SUFFIXES:
+                if wl.endswith(suf) and len(wl) - len(suf) >= 3:
+                    stem = wl[:-len(suf)]
+                    cands = [stem, stem + "e"]
+                    if stem.endswith("i"):
+                        cands.append(stem[:-1] + "y")
+                    if len(stem) >= 4 and stem[-1] == stem[-2]:
+                        cands.append(stem[:-1])
+                    for cand in cands:
+                        j = lookup_word_idx(cand)
+                        if j is None or j == i or j in ants_set[i]:
+                            continue
+                        if frozenset((wl, idx_to_word[j].lower())) in FALSE_FAMILY_PAIRS:
+                            continue
+                        if semantically_related_strict(i, j):
+                            union(i, j)
+            for pre in PRODUCTIVE_PREFIXES:
+                if wl.startswith(pre) and len(wl) - len(pre) >= 4:
+                    rem = wl[len(pre):]
+                    j = lookup_word_idx(rem)
+                    if j is None or j == i or j in ants_set[i]:
+                        continue
+                    if frozenset((wl, idx_to_word[j].lower())) in FALSE_FAMILY_PAIRS:
+                        continue
+                    if semantically_related_strict(i, j):
+                        union(i, j)
+
+    fam_buckets: dict[int, list[int]] = defaultdict(list)
+    for i in range(n_words):
+        fam_buckets[find(i)].append(i)
 
     # ================= C. IELTS SYNONYMS GRAPH (s) =================
     syns_score: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
 
-    # Signal 1: ECDICT WordNet synset lines (e.g., "v. forsake, leave behind")
+    # Signal 0: Curated high-value IELTS paraphrase & thematic synonym clusters
+    for cluster in CURATED_SYNONYM_CLUSTERS:
+        present = [lookup_word_idx(tok) for tok in cluster]
+        present = [idx for idx in present if idx is not None]
+        if len(present) < 2:
+            continue
+        for a in present:
+            for b in present:
+                if a != b and find(a) != find(b) and b not in ants_set[a]:
+                    syns_score[a][b] += 5
+
+    # Signal 1: ECDICT WordNet synset lines — gated on primary chapter POS & strict primary semantics
     POS_MAP = {"n": "n.", "v": "v.", "vt": "v.", "vi": "v.", "adj": "adj.", "a": "adj.", "s": "adj.", "adv": "adv.", "r": "adv."}
     for i, w in enumerate(raw_words):
         wid = w["id"]
         ec_def = ecdict.get(wid, {}).get("definition", "")
+        p_i = idx_primary_pos[i]
         for line in ec_def.splitlines():
             m = re.match(r"^([a-z]+)\.\s+(.+)$", line.strip())
             if not m:
                 continue
             p_norm = POS_MAP.get(m.group(1), "")
-            if p_norm and idx_all_pos[i] and p_norm not in idx_all_pos[i]:
+            if p_norm and p_i and p_norm != p_i:
                 continue
             first_clause = m.group(2).split(";")[0]
-            # Only treat comma-separated short items as WordNet synset peers
             parts = [x.strip() for x in first_clause.split(",")]
             if len(parts) >= 2 or (len(parts) == 1 and " " not in parts[0] and len(parts[0]) >= 3):
                 for item in parts:
                     if re.match(r"^[a-zA-Z\-]+$", item):
                         j = lookup_word_idx(item)
-                        if j is not None and j != i and find(i) != find(j) and j not in ants_set[i]:
-                            if not p_norm or not idx_all_pos[j] or (p_norm in idx_all_pos[j]):
-                                if semantically_related(i, j):
-                                    syns_score[i][j] += 3
-                                    syns_score[j][i] += 3
+                        if j is None or j == i or find(i) == find(j) or j in ants_set[i]:
+                            continue
+                        if frozenset((idx_to_word[i].lower(), idx_to_word[j].lower())) in BLOCKED_SYNONYM_PAIRS:
+                            continue
+                        if p_norm and idx_primary_pos[j] and p_norm != idx_primary_pos[j]:
+                            continue
+                        if idx_primary_cjk[i] & idx_primary_cjk[j]:
+                            syns_score[i][j] += 3
+                            syns_score[j][i] += 3
 
-    # Signal 2: Exact shared primary Chinese gloss token + identical primary POS (cluster size 2..7)
+    # Signal 2: Exact shared primary Chinese gloss token + identical primary POS (cluster size 2..6)
     gloss_index: dict[tuple[str, str], list[int]] = defaultdict(list)
     for i in range(n_words):
         p0 = idx_primary_pos[i]
@@ -2293,20 +3321,28 @@ def build_enriched_lexicon() -> dict:
             gloss_index[(p0, tk)].append(i)
 
     for (p0, tk), idxs in gloss_index.items():
-        if 2 <= len(idxs) <= 7:
+        if 2 <= len(idxs) <= 6:
             for a in idxs:
                 for b in idxs:
                     if a != b and find(a) != find(b) and b not in ants_set[a]:
+                        if frozenset((idx_to_word[a].lower(), idx_to_word[b].lower())) in BLOCKED_SYNONYM_PAIRS:
+                            continue
                         overlap = len(idx_def_stems[a] & idx_def_stems[b])
                         syns_score[a][b] += 2 + min(2, overlap)
 
     syns_list: dict[int, list[int]] = {}
+    syns_set: dict[int, set[int]] = defaultdict(set)
     for i in range(n_words):
         ranked = sorted(syns_score[i].items(), key=lambda kv: (-kv[1], abs(kv[0] - i)))
-        syns_list[i] = [k for k, _ in ranked[:5]]
+        top = [k for k, _ in ranked[:5]]
+        syns_list[i] = top
+        syns_set[i].update(top)
+    # Enforce clean exclusion symmetry for downstream confusables
+    for i in range(n_words):
+        for j in syns_list[i]:
+            syns_set[j].add(i)
 
-    # ================= D. ORTHOGRAPHIC & PHONETIC CONFUSABLES (c) =================
-    # Precompute phoneme tuples for single words
+    # ================= D. FAST SYMMETRIC CONFUSABLES (c) — O(N) BUCKET PRE-INDEX =================
     idx_phones: list[tuple[str, ...] | None] = []
     for i, w in enumerate(raw_words):
         wl = w["word"].lower()
@@ -2320,107 +3356,223 @@ def build_enriched_lexicon() -> dict:
 
     single_candidates = [
         i for i, w in enumerate(raw_words)
-        if " " not in w["word"] and len(w["word"]) >= 4
+        if " " not in w["word"] and "-" not in w["word"] and len(w["word"]) >= 3
     ]
-    by_wlen: dict[int, list[int]] = defaultdict(list)
-    by_phlen: dict[int, list[int]] = defaultdict(list)
-    for idx_c in single_candidates:
-        by_wlen[len(idx_to_word[idx_c])].append(idx_c)
-        if idx_phones[idx_c] and len(idx_phones[idx_c]) >= 4:
-            by_phlen[len(idx_phones[idx_c])].append(idx_c)
+
+    # Build fast O(N) orthographic & phonetic buckets (<2s, zero dropped confusables!)
+    ortho_p2: dict[tuple[str, int], list[int]] = defaultdict(list)
+    ortho_s3: dict[tuple[str, int], list[int]] = defaultdict(list)
+    ortho_fl: dict[tuple[str, str, int], list[int]] = defaultdict(list)
+    ortho_d1: dict[str, list[int]] = defaultdict(list)
+    phon_exact: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    phon_d1: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    phon_p2: dict[tuple[str, str, int], list[int]] = defaultdict(list)
+    phon_s2: dict[tuple[str, str, int], list[int]] = defaultdict(list)
+
+    for i in single_candidates:
+        w1 = idx_to_word[i].lower()
+        lw = len(w1)
+        if lw == 3:
+            for k in range(3):
+                ortho_d1[f"3:{k}:{w1[:k]}{w1[k+1:]}"].append(i)
+        else:
+            ortho_p2[(w1[:2], lw)].append(i)
+            ortho_s3[(w1[-3:], lw)].append(i)
+            ortho_fl[(w1[0], w1[-1], lw)].append(i)
+            # Delete-1 & adjacent-transposition keys catch 100% of dist-1 pairs (e.g. diary/dairy, quiet/quite)
+            for k in range(lw):
+                ortho_d1[f"d:{w1[:k]}{w1[k+1:]}"].append(i)
+            for k in range(lw - 1):
+                if w1[k] != w1[k + 1]:
+                    a, b = (w1[k], w1[k + 1]) if w1[k] < w1[k + 1] else (w1[k + 1], w1[k])
+                    ortho_d1[f"t:{k}:{w1[:k]}{a}{b}{w1[k+2:]}"].append(i)
+        ph = idx_phones[i]
+        if ph:
+            if len(ph) >= 3:
+                phon_exact[ph].append(i)
+            if len(ph) >= 4:
+                lph = len(ph)
+                for k in range(lph):
+                    phon_d1[ph[:k] + ph[k + 1:]].append(i)
+                phon_p2[(ph[0], ph[1], lph)].append(i)
+                phon_s2[(ph[-2], ph[-1], lph)].append(i)
+
+    # Pre-cache hot attributes + 26-bit letter / 39-bit phoneme bitmasks for O(1) XOR popcount pruning
+    w_lows = [w.lower() for w in idx_to_word]
+    w_lens = [len(w) for w in w_lows]
+    w_fams = [find(i) for i in range(n_words)]
+    w_alt_sets = [{a.lower() for a in idx_to_alts[i]} for i in range(n_words)]
+    w_char_masks: list[int] = []
+    for wl in w_lows:
+        m = 0
+        for ch in wl:
+            o = ord(ch) - 97
+            if 0 <= o < 26:
+                m |= 1 << o
+        w_char_masks.append(m)
+    ph_id_map: dict[str, int] = {}
+    w_ph_masks: list[int] = []
+    for ph in idx_phones:
+        m = 0
+        if ph:
+            for p_sym in ph:
+                pid = ph_id_map.get(p_sym)
+                if pid is None:
+                    pid = len(ph_id_map)
+                    ph_id_map[p_sym] = pid
+                m |= 1 << pid
+        w_ph_masks.append(m)
+
+    pair_candidates: dict[int, list[tuple[float, int]]] = defaultdict(list)
+    checked_pairs: set[int] = set()
+    STRIDE = n_words + 1
+
+    def eval_pair(i: int, j: int) -> None:
+        if i == j:
+            return
+        ii, jj = (i, j) if i < j else (j, i)
+        key_ij = ii * STRIDE + jj
+        if key_ij in checked_pairs:
+            return
+        checked_pairs.add(key_ij)
+
+        if w_fams[ii] == w_fams[jj] or jj in syns_set[ii] or jj in ants_set[ii]:
+            return
+        m1 = idx_norm_meaning[ii]
+        if m1 and m1 == idx_norm_meaning[jj]:
+            return
+        w1, w2 = w_lows[ii], w_lows[jj]
+        if w2 in w_alt_sets[ii] or w1 in w_alt_sets[jj]:
+            return
+
+        # Hard quiz-distractor safety gate: never mark semantically near-identical or shared-stem pairs as confusable
+        shared_cjk = idx_primary_cjk[ii] & idx_primary_cjk[jj]
+        if len(shared_cjk) >= 2:
+            return
+        lw1, lw2 = w_lens[ii], w_lens[jj]
+        min_lw = lw1 if lw1 < lw2 else lw2
+        if shared_cjk and min_lw >= 5 and w1[:5] == w2[:5]:
+            return
+
+        o_dist = 99
+        if min_lw == 3:
+            if lw1 == 3 and lw2 == 3 and (w_char_masks[ii] ^ w_char_masks[jj]).bit_count() <= 2:
+                d_o = damerau_levenshtein(w1, w2, max_dist=1)
+                if d_o == 1:
+                    o_dist = 1
+        elif abs(lw1 - lw2) <= 2:
+            max_o = 1 if min_lw <= 5 else 2
+            if (w_char_masks[ii] ^ w_char_masks[jj]).bit_count() <= (max_o << 1):
+                if w1[:2] == w2[:2] or w1[-3:] == w2[-3:] or (w1[0] == w2[0] and abs(lw1 - lw2) <= 1) or w1[1:4] == w2[1:4]:
+                    d_o = damerau_levenshtein(w1, w2, max_dist=max_o)
+                    if d_o <= max_o:
+                        o_dist = d_o
+
+        p_dist = 99
+        ph1, ph2 = idx_phones[ii], idx_phones[jj]
+        if ph1 and ph2:
+            if ph1 == ph2:
+                p_dist = 0
+            elif min(len(ph1), len(ph2)) >= 4 and abs(len(ph1) - len(ph2)) <= 1:
+                max_p = 1 if min(len(ph1), len(ph2)) <= 5 else 2
+                if (w_ph_masks[ii] ^ w_ph_masks[jj]).bit_count() <= (max_p << 1):
+                    if ph1[0] == ph2[0] or ph1[-2:] == ph2[-2:]:
+                        d_p = seq_edit_dist(ph1, ph2, max_dist=max_p)
+                        if d_p <= max_p:
+                            p_dist = d_p
+
+        if o_dist == 99 and p_dist == 99:
+            return
+
+        score = 0.0
+        if o_dist <= 2 and p_dist <= 2:
+            score -= 4.0
+        score += (o_dist * 1.2) if o_dist <= 2 else 3.0
+        score += (p_dist * 1.1) if p_dist <= 2 else 2.5
+        if idx_primary_pos[ii] and idx_primary_pos[ii] == idx_primary_pos[jj]:
+            score -= 1.5
+        if w1[0] == w2[0]:
+            score -= 0.4
+        score += abs(lw1 - lw2) * 0.25
+
+        pair_candidates[ii].append((score, jj))
+        pair_candidates[jj].append((score, ii))
+
+    # Same-bucket pairs for delete-1, transpositions & phonetic delete-1 / homophones
+    for bmap_exact in (ortho_d1, phon_exact, phon_d1):
+        for idxs in bmap_exact.values():
+            m_l = len(idxs)
+            if m_l < 2 or m_l > 80:
+                continue
+            for a in range(m_l - 1):
+                for b in range(a + 1, m_l):
+                    eval_pair(idxs[a], idxs[b])
+
+    # Length-windowed bucket pairs (max delta = 2 for ortho, 1 for phonetic) — never skips common prefixes!
+    def scan_len_buckets(bmap: dict, max_dl: int) -> None:
+        for key, idxs in bmap.items():
+            prefix = key[:-1]
+            ln = key[-1]
+            for a in range(len(idxs) - 1):
+                for b in range(a + 1, len(idxs)):
+                    eval_pair(idxs[a], idxs[b])
+            for dl in range(1, max_dl + 1):
+                other = bmap.get(prefix + (ln + dl,))
+                if other:
+                    for i in idxs:
+                        for j in other:
+                            eval_pair(i, j)
+
+    scan_len_buckets(ortho_p2, 2)
+    scan_len_buckets(ortho_s3, 2)
+    scan_len_buckets(ortho_fl, 1)
+    scan_len_buckets(phon_p2, 1)
+    scan_len_buckets(phon_s2, 1)
+
+    # Build top-5 confusables with reciprocity preference (dramatically lowers graph asymmetry)
+    top8_sets: dict[int, set[int]] = {}
+    for i in single_candidates:
+        cands = pair_candidates.get(i)
+        if not cands:
+            top8_sets[i] = set()
+            continue
+        cands.sort()
+        top8_sets[i] = {idx for _, idx in cands[:8]}
 
     conf_list: dict[int, list[int]] = {}
     for i in single_candidates:
-        w1 = idx_to_word[i].lower()
-        lw1 = len(w1)
-        p1 = idx_primary_pos[i]
-        ph1 = idx_phones[i]
-        fam1 = find(i)
-        excl = set(syns_list[i]) | ants_set[i]
-        m1 = idx_norm_meaning[i]
-        alts1 = {a.lower() for a in idx_to_alts[i]}
-
-        cand_pool: set[int] = set()
-        for dl in range(lw1 - 2, lw1 + 3):
-            cand_pool.update(by_wlen.get(dl, ()))
-        if ph1 and len(ph1) >= 4:
-            lph1 = len(ph1)
-            for dpl in (lph1 - 1, lph1, lph1 + 1):
-                cand_pool.update(by_phlen.get(dpl, ()))
-
-        scored: list[tuple[float, int]] = []
-        for j in cand_pool:
-            if i == j or find(j) == fam1 or j in excl:
-                continue
-            if m1 and m1 == idx_norm_meaning[j]:
-                continue
-            w2 = idx_to_word[j].lower()
-            if w2 in alts1:
-                continue
-
-            # Orthographic check
-            o_dist = 99
-            if abs(len(w1) - len(w2)) <= 2 and (
-                w1[:2] == w2[:2] or w1[-3:] == w2[-3:] or (w1[0] == w2[0] and abs(len(w1) - len(w2)) <= 1) or w1[1:4] == w2[1:4]
-            ):
-                max_o = 1 if len(w1) <= 5 else 2
-                o_dist = damerau_levenshtein(w1, w2, max_dist=max_o)
-                if o_dist > max_o:
-                    o_dist = 99
-
-            # Phonetic check (CMUdict stressless phoneme edit distance)
-            p_dist = 99
-            ph2 = idx_phones[j]
-            if ph1 and ph2 and len(ph1) >= 4 and abs(len(ph1) - len(ph2)) <= 1:
-                if ph1[0] == ph2[0] or ph1[-2:] == ph2[-2:]:
-                    max_p = 1 if len(ph1) <= 5 else 2
-                    p_dist = seq_edit_dist(ph1, ph2, max_dist=max_p)
-                    if p_dist > max_p:
-                        p_dist = 99
-
-            if o_dist == 99 and p_dist == 99:
-                continue
-
-            # Score lower = tighter/better confusable!
-            score = 0.0
-            if o_dist <= 2 and p_dist <= 2:
-                score -= 4.0  # Both look AND sound alike (highest IELTS trap value!)
-            if o_dist <= 2:
-                score += o_dist * 1.2
-            else:
-                score += 3.0
-            if p_dist <= 2:
-                score += p_dist * 1.1
-            else:
-                score += 2.5
-            if p1 and p1 == idx_primary_pos[j]:
-                score -= 1.5  # Same POS priority for 4-choice quiz!
-            if w1[0] == w2[0]:
-                score -= 0.4
-            score += abs(len(w1) - len(w2)) * 0.25
-            scored.append((score, j))
-
-        scored.sort()
-        conf_list[i] = [idx for _, idx in scored[:5]]
+        cands = pair_candidates.get(i)
+        if not cands:
+            conf_list[i] = []
+            continue
+        # Prioritize mutual top-8 peers first, preserving quality score order
+        ranked = sorted(cands, key=lambda kv: (0 if i in top8_sets.get(kv[1], set()) else 1, kv[0], kv[1]))
+        conf_list[i] = [idx for _, idx in ranked[:5]]
 
     # ================= E. ASSEMBLE FINAL 3,623 WORD RECORDS =================
     enriched_words: list[dict] = []
     for i, cw in enumerate(raw_words):
         wid = cw["id"]
-        vw = curated_b_words[i]
         word_str = cw["word"]
         alts = idx_to_alts[i]
-        ipa_str = resolve_best_ipa(cw, vw)
+        ipa_str = resolve_best_ipa(cw, curated_ipa)
 
         cr = chapter_review.get(wid, {})
-        def_en = normalize_definition_en(cr.get("definitionEn") or cw.get("definitionEn") or vw.get("definition") or "")
+        def_en = normalize_definition_en(
+            CURATED_DEF_OVERRIDES.get(wid)
+            or cr.get("definitionEn")
+            or cw.get("definitionEn")
+            or fallback_defs.get(wid)
+            or ""
+        )
 
-        # Keep meaningZh clean (fix ielts-01558 'can' raw fallback from 'aux. 可以；能' to '金属罐；罐头')
-        meaning_zh = "金属罐；罐头" if wid == "ielts-01558" else cw["meaningZh"].strip()
+        # Chapter-aligned primary Chinese meaning (SEED -> chapter-review groups[0] -> course.json)
+        meaning_zh = idx_primary_zh[i]
 
         # Collect up to 2 bilingual examples [en, zh], aligned with canonical headword spelling
         ex_list: list[list[str]] = []
         seen_ex: set[str] = set()
+
         def add_ex(en_s: str, zh_s: str) -> None:
             en_c = align_headword_spelling_in_text((en_s or "").strip(), word_str, alts)
             zh_c = (zh_s or "").strip()
@@ -2436,16 +3588,28 @@ def build_enriched_lexicon() -> dict:
             seen_ex.add(k)
             ex_list.append([en_c, zh_c])
 
-        if cw.get("exampleEn") and cw.get("exampleZh"):
-            add_ex(cw["exampleEn"], cw["exampleZh"])
-        if wid in wa_entries:
-            for ex in wa_entries[wid].get("examples") or []:
-                add_ex(ex.get("en", ""), ex.get("zh", ""))
-        if wid in tat_bi:
-            add_ex(tat_bi[wid].get("en", ""), tat_bi[wid].get("zh", ""))
-        if wid in CURATED_386_EXAMPLES:
-            pair = CURATED_386_EXAMPLES[wid]
-            add_ex(pair[0], pair[1])
+        if wid in CURATED_EX_OVERRIDES:
+            for pair in CURATED_EX_OVERRIDES[wid]:
+                add_ex(pair[0], pair[1])
+            # If override supplied only 1 replacement example, allow a valid non-duplicate secondary example
+            # (skipping homograph full replacements that already supplied 2 examples, and skipping Tatoeba/duplicate ex0)
+            if len(ex_list) < 2 and wid not in ("ielts-01558", "ielts-01564", "ielts-00487", "ielts-02512", "ielts-03579", "ielts-02045", "ielts-02141", "ielts-02592"):
+                if wid in wa_entries:
+                    wa_exs = wa_entries[wid].get("examples") or []
+                    for ex in wa_exs[1:]:
+                        if not re.search(r"\b(?:Tom|Mary|Sami|Layla)\b", ex.get("en", "")):
+                            add_ex(ex.get("en", ""), ex.get("zh", ""))
+        else:
+            if cw.get("exampleEn") and cw.get("exampleZh"):
+                add_ex(cw["exampleEn"], cw["exampleZh"])
+            if wid in wa_entries:
+                for ex in wa_entries[wid].get("examples") or []:
+                    add_ex(ex.get("en", ""), ex.get("zh", ""))
+            if wid in tat_bi:
+                add_ex(tat_bi[wid].get("en", ""), tat_bi[wid].get("zh", ""))
+            if wid in CURATED_386_EXAMPLES:
+                pair = CURATED_386_EXAMPLES[wid]
+                add_ex(pair[0], pair[1])
 
         if not ex_list:
             raise RuntimeError(f"Missing bilingual example for {wid} ({word_str})!")
@@ -2453,8 +3617,10 @@ def build_enriched_lexicon() -> dict:
         # Collect up to 3 deduplicated bilingual collocations [en, zh]
         collocs: list[list[str]] = []
         seen_col: set[str] = set()
+
         def add_col(en_s: str, zh_s: str) -> None:
             en_c = align_headword_spelling_in_text((en_s or "").strip(), word_str, alts)
+            en_c = re.sub(r"\s+\.{3}$", "", en_c).strip()
             zh_c = (zh_s or "").strip()
             if not en_c:
                 return
@@ -2464,27 +3630,28 @@ def build_enriched_lexicon() -> dict:
             seen_col.add(k)
             collocs.append([en_c, zh_c])
 
-        # Priority 1: app/phrases.json (100% curated primary collocation)
-        pj = phrases_map.get(wid)
-        if isinstance(pj, list) and len(pj) >= 1 and pj[0]:
-            add_col(pj[0], pj[1] if len(pj) > 1 else "")
-        # Priority 2: course.json phrases + phraseTranslations
-        c_phr = cw.get("phrases") or []
-        c_pzh = cw.get("phraseTranslations") or []
-        for pi, p_str in enumerate(c_phr):
-            add_col(p_str, c_pzh[pi] if pi < len(c_pzh) else "")
-        # Priority 3: word-atlas-reference.json collocations ("en｜zh")
-        if wid in wa_entries:
-            for raw_c in wa_entries[wid].get("collocations") or []:
-                if "｜" in raw_c:
-                    ce, cz = raw_c.split("｜", 1)
-                    add_col(ce, cz)
-                elif "|" in raw_c:
-                    ce, cz = raw_c.split("|", 1)
-                    add_col(ce, cz)
+        if wid in CURATED_COLLOC_OVERRIDES:
+            for pair in CURATED_COLLOC_OVERRIDES[wid]:
+                add_col(pair[0], pair[1])
+        else:
+            pj = phrases_map.get(wid)
+            if isinstance(pj, list) and len(pj) >= 1 and pj[0]:
+                add_col(pj[0], pj[1] if len(pj) > 1 else "")
+            c_phr = cw.get("phrases") or []
+            c_pzh = cw.get("phraseTranslations") or []
+            for pi, p_str in enumerate(c_phr):
+                add_col(p_str, c_pzh[pi] if pi < len(c_pzh) else "")
+            if wid in wa_entries:
+                for raw_c in wa_entries[wid].get("collocations") or []:
+                    if "｜" in raw_c:
+                        ce, cz = raw_c.split("｜", 1)
+                        add_col(ce, cz)
+                    elif "|" in raw_c:
+                        ce, cz = raw_c.split("|", 1)
+                        add_col(ce, cz)
 
-        # Build 4D relation indices (0..3622)
-        fam_peers = [idx for idx in fam_buckets[find(i)] if idx != i][:5]
+        # Build 4D relation indices (0..3622), strictly disjoint f ∩ a == 0
+        fam_peers = [idx for idx in fam_buckets[find(i)] if idx != i and idx not in ants_set[i]][:5]
         syn_peers = syns_list.get(i, [])[:5]
         ant_peers = sorted(ants_set.get(i, set()), key=lambda x: abs(x - i))[:3]
         cnf_peers = conf_list.get(i, [])[:5]
@@ -2493,6 +3660,7 @@ def build_enriched_lexicon() -> dict:
             "id": wid,
             "chapter": cw["chapter"],
             "word": word_str,
+            "pos": idx_primary_pos[i],
             "alt": alts,
             "ipa": ipa_str,
             "meaningZh": meaning_zh,
@@ -2520,12 +3688,12 @@ def build_enriched_lexicon() -> dict:
             "chapters": chapters,
             "words": enriched_words,
         },
-        "phrases": phrases_map,
+        "phrases": {w["id"]: w["collocations"][0] for w in enriched_words if w["collocations"]},
         "imageVersions": img_versions,
     }
 
 
-def print_summary(payload: dict) -> None:
+def print_summary(payload: dict, elapsed_s: float | None = None) -> None:
     words = payload["course"]["words"]
     n = len(words)
     n_alt = sum(1 for w in words if w["alt"])
@@ -2537,7 +3705,8 @@ def print_summary(payload: dict) -> None:
     n_ant = sum(1 for w in words if w["rel"]["a"])
     n_cnf = sum(1 for w in words if w["rel"]["c"])
     n_any_rel = sum(1 for w in words if any(w["rel"].values()))
-    print(f"[enrich-lexicon] Total words: {n}")
+    t_str = f" in {elapsed_s:.2f}s" if elapsed_s is not None else ""
+    print(f"[enrich-lexicon] Total words: {n}{t_str}")
     print(f"  alt spellings (UK<->US)  : {n_alt:4d} / {n} ({n_alt/n*100:5.1f}%)")
     print(f"  bilingual example >= 1   : {n_ex1:4d} / {n} ({n_ex1/n*100:5.1f}%)")
     print(f"  bilingual examples == 2  : {n_ex2:4d} / {n} ({n_ex2/n*100:5.1f}%)")
@@ -2549,6 +3718,79 @@ def print_summary(payload: dict) -> None:
     print(f"  any relation >= 1        : {n_any_rel:4d} / {n} ({n_any_rel/n*100:5.1f}%)")
 
 
-if __name__ == "__main__":
+def _js_safe_json(obj: object) -> str:
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def write_outputs(payload: dict) -> None:
+    contract_payload = {
+        "version": 2,
+        "course": payload["course"],
+        "imageVersions": payload["imageVersions"],
+    }
+    lex_path = ROOT / "app" / "lexicon-data.json"
+    lex_path.write_text(
+        json.dumps(contract_payload, ensure_ascii=False, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    off_path = ROOT / "app" / "offline-data.js"
+    off_content = (
+        "/* Auto-generated by scripts/enrich-lexicon.py / scripts/build-offline.py — do not edit by hand */\n"
+        "window.CIJIAN_OFFLINE_DATA=(function(d){"
+        "if(!d.phrases){d.phrases={};var ws=d.course&&d.course.words||[];"
+        "for(var i=0;i<ws.length;i++){var c=ws[i].collocations;if(c&&c[0])d.phrases[ws[i].id]=c[0];}}"
+        "return d;})("
+        + _js_safe_json(contract_payload)
+        + ");\n"
+    )
+    off_path.write_text(off_content, encoding="utf-8", newline="\n")
+    # Keep app/phrases.json synced with collocations[0] as well
+    phr_path = ROOT / "app" / "phrases.json"
+    phr_path.write_text(
+        json.dumps(payload["phrases"], ensure_ascii=False, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    print(
+        f"[OK] Wrote {lex_path.relative_to(ROOT)} ({lex_path.stat().st_size / 1024:.1f} KB), "
+        f"{off_path.relative_to(ROOT)} ({off_path.stat().st_size / 1024:.1f} KB), "
+        f"{phr_path.relative_to(ROOT)} ({phr_path.stat().st_size / 1024:.1f} KB)"
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build Cijian enriched lexicon and 4D knowledge graph")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true", help="Write app/lexicon-data.json, app/offline-data.js, and app/phrases.json (default)")
+    mode.add_argument("--dry-run", action="store_true", help="Build in memory and print metrics without writing files")
+    mode.add_argument("--check", action="store_true", help="Verify on-disk app/lexicon-data.json matches fresh build")
+    args = parser.parse_args()
+
+    t0 = time.perf_counter()
     data = build_enriched_lexicon()
-    print_summary(data)
+    elapsed = time.perf_counter() - t0
+    print_summary(data, elapsed)
+
+    if args.dry_run:
+        return 0
+    if args.check:
+        lex_path = ROOT / "app" / "lexicon-data.json"
+        if not lex_path.is_file():
+            print("[FAIL] app/lexicon-data.json is missing!", file=sys.stderr)
+            return 1
+        on_disk = json.loads(lex_path.read_text(encoding="utf-8"))
+        expected = {"version": 2, "course": data["course"], "imageVersions": data["imageVersions"]}
+        if on_disk != expected:
+            print("[FAIL] app/lexicon-data.json is out of sync with scripts/enrich-lexicon.py!", file=sys.stderr)
+            return 1
+        print("[PASS] app/lexicon-data.json matches fresh enrich-lexicon.py build.")
+        return 0
+
+    write_outputs(data)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -13,8 +13,13 @@
   const THEME_KEY = 'cijian.theme.v1';
   const RESET_SENSES_KEY = 'cijian.app.reset-senses.v1';
   const CLEARED_NOTES_KEY = 'cijian.app.cleared-notes.v1';
+  const CLEARED_NOTES_AT_KEY = 'cijian.app.cleared-notes-at.v1';
+  const RESET_SENSES_AT_KEY = 'cijian.app.reset-senses-at.v1';
+  const NOTE_META_KEY = 'cijian.app.note-meta.v1';
   const LEGACY_NOTE = id => 'cijian-vocabulary-note:' + id;
   const LEGACY_SENSES = id => 'cijian-vocabulary-senses:' + id;
+  const STUDY_DAY_ROLLOVER_HOUR = 4;
+  const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
 
   const CHAPTER_EN = {
     geography: 'The Natural World',
@@ -47,25 +52,172 @@
   const SRS_LABELS = ['10分钟', '明天', '3天', '7天', '15天', '30天', '60天', '120天', '180天'];
   const eng = () => window.CijianEngine || null;
 
+  // ================= Layered StorageAdapter (cache + write-through + blocked/quota/corrupt resilience) =================
+  const storageState = {
+    persistent: true,
+    quotaExceeded: false,
+    quarantined: []
+  };
+  const storageErrorListeners = new Set();
+  const syncListeners = new Set();
+  const memCache = new Map();
+  const EMPTY_SENTINEL = Symbol('cijian-ls-empty');
+  const quarantinedSet = new Set();
+
+  function emitStorageError(info) {
+    storageErrorListeners.forEach(fn => { try { fn(info); } catch (_) {} });
+  }
+  function emitSync(info) {
+    syncListeners.forEach(fn => { try { fn(info); } catch (_) {} });
+  }
+  function onStorageError(cb) {
+    if (typeof cb !== 'function') return () => {};
+    storageErrorListeners.add(cb);
+    return () => storageErrorListeners.delete(cb);
+  }
+  function onSync(cb) {
+    if (typeof cb !== 'function') return () => {};
+    syncListeners.add(cb);
+    return () => syncListeners.delete(cb);
+  }
+  function storageStatus() {
+    return {
+      persistent: storageState.persistent,
+      quotaExceeded: storageState.quotaExceeded,
+      quarantined: [...storageState.quarantined]
+    };
+  }
+
+  function isQuotaError(err) {
+    return Boolean(err && (
+      err.name === 'QuotaExceededError' ||
+      err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err.code === 22 ||
+      err.code === 1014
+    ));
+  }
+
+  // Probe storage writability once at boot so blocked/incognito environments degrade cleanly to in-memory session mode
+  try {
+    const probeKey = 'cijian.__probe__.' + Date.now();
+    localStorage.setItem(probeKey, '1');
+    localStorage.removeItem(probeKey);
+  } catch (err) {
+    if (isQuotaError(err)) {
+      storageState.quotaExceeded = true;
+    } else {
+      storageState.persistent = false;
+    }
+  }
+
   const ls = {
-    get(key, fallback) { try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch (_) { return fallback; } },
-    set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {} }
+    get(key, fallback) {
+      if (memCache.has(key)) {
+        const cached = memCache.get(key);
+        return (cached === EMPTY_SENTINEL || cached === undefined) ? fallback : cached;
+      }
+      let raw = null;
+      try {
+        raw = localStorage.getItem(key);
+      } catch (err) {
+        storageState.persistent = false;
+        emitStorageError({ type: 'blocked', key, error: err });
+        return fallback;
+      }
+      if (raw == null) {
+        memCache.set(key, EMPTY_SENTINEL);
+        return fallback;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        memCache.set(key, parsed);
+        return parsed;
+      } catch (err) {
+        if (!quarantinedSet.has(key)) {
+          quarantinedSet.add(key);
+          const qKey = key + '.corrupt.' + Date.now();
+          storageState.quarantined.push(qKey);
+          try { localStorage.setItem(qKey, raw); } catch (_) {}
+          emitStorageError({ type: 'corrupt', key, quarantineKey: qKey, error: err });
+        }
+        return fallback;
+      }
+    },
+    set(key, value) {
+      memCache.set(key, value);
+      try {
+        localStorage.setItem(key, JSON.stringify(value));
+        storageState.quotaExceeded = false;
+        return true;
+      } catch (err) {
+        const quota = isQuotaError(err);
+        if (quota) storageState.quotaExceeded = true;
+        else storageState.persistent = false;
+        emitStorageError({ type: quota ? 'quota' : 'blocked', key, error: err });
+        return false;
+      }
+    },
+    invalidate(key) {
+      if (key) memCache.delete(key);
+      else memCache.clear();
+    }
   };
 
   const pad2 = n => String(n).padStart(2, '0');
-  const todayKey = (offsetDays = 0) => {
-    const d = new Date(); d.setDate(d.getDate() - offsetDays);
+  // Unified 04:00 AM local wall-clock study day (DST-safe, synchronized with CijianEngine.srs.studyDayKey)
+  function studyDayKey(ms = Date.now(), offsetDays = 0) {
+    if (eng()?.srs?.studyDayKey) return eng().srs.studyDayKey(ms, offsetDays);
+    const d = new Date(Number.isFinite(ms) ? ms : Date.now());
+    if (d.getHours() < STUDY_DAY_ROLLOVER_HOUR) d.setDate(d.getDate() - 1);
+    const off = Number.isFinite(offsetDays) ? Math.trunc(offsetDays) : 0;
+    if (off) d.setDate(d.getDate() - off);
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-  };
+  }
+  const todayKey = (offsetDays = 0) => studyDayKey(Date.now(), offsetDays);
 
-  const opts = Object.assign({
+  const DEFAULT_OPTS = Object.freeze({
     zh: true, autoSpeak: 'en', gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
     sidebar: true, rail: true, thumbs: false, dailyGoal: 30,
     hideWord: false, hideMeaning: false, sfx: true, sfxStyle: 'topre', sfxVolume: 0.75,
     typingStyle: 'guided', clozeStyle: 'choice', sprintSize: 20,
     theaterChapters: []
-  }, ls.get(OPT_KEY, {}));
-  const saveOpts = () => ls.set(OPT_KEY, opts);
+  });
+  const VALID_SFX_IDS = new Set(['topre', 'cherry', 'pentatonic', 'minimal']);
+  function sanitizeOpts(raw, validChapterIds = null) {
+    const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    const out = Object.assign({}, DEFAULT_OPTS, { theaterChapters: [] });
+    const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    for (const k of ['zh', 'zhFirst', 'rail', 'thumbs', 'hideWord', 'hideMeaning', 'sidebar', 'sfx']) {
+      if (typeof src[k] === 'boolean') out[k] = src[k];
+    }
+    if (typeof src.dailyGoal === 'number' && Number.isFinite(src.dailyGoal) && src.dailyGoal >= 1) {
+      out.dailyGoal = Math.round(clampNum(src.dailyGoal, 5, 500));
+    }
+    if (typeof src.rate === 'number' && Number.isFinite(src.rate) && src.rate > 0) {
+      out.rate = +clampNum(src.rate, 0.5, 2).toFixed(2);
+    }
+    if (typeof src.repeats === 'number' && Number.isFinite(src.repeats) && src.repeats >= 1) {
+      out.repeats = Math.round(clampNum(src.repeats, 1, 5));
+    }
+    if (typeof src.gap === 'number' && Number.isFinite(src.gap) && src.gap >= 0) {
+      out.gap = +clampNum(src.gap, 0, 10).toFixed(2);
+    }
+    if (typeof src.sfxVolume === 'number' && Number.isFinite(src.sfxVolume) && src.sfxVolume >= 0) {
+      out.sfxVolume = +clampNum(src.sfxVolume, 0, 1).toFixed(2);
+    }
+    if (src.autoSpeak === 'off' || src.autoSpeak === 'en' || src.autoSpeak === 'both') out.autoSpeak = src.autoSpeak;
+    if (src.typingStyle === 'guided' || src.typingStyle === 'exam') out.typingStyle = src.typingStyle;
+    if (src.clozeStyle === 'choice' || src.clozeStyle === 'fill') out.clozeStyle = src.clozeStyle;
+    if ([0, 15, 20, 30].includes(src.sprintSize)) out.sprintSize = src.sprintSize;
+    if (typeof src.sfxStyle === 'string' && VALID_SFX_IDS.has(src.sfxStyle)) out.sfxStyle = src.sfxStyle;
+    if (Array.isArray(src.theaterChapters)) {
+      out.theaterChapters = [...new Set(src.theaterChapters.filter(id => typeof id === 'string' && (!validChapterIds || validChapterIds.has(id))))];
+    }
+    return out;
+  }
+
+  const opts = sanitizeOpts(ls.get(OPT_KEY, {}));
+  const saveOpts = () => ls.set(OPT_KEY, sanitizeOpts(opts, byChapter.size ? byChapter : null));
 
   let chapters = [], words = [], phrasesMap = {}, imgVersions = {};
   const byChapter = new Map(), byId = new Map(), chapterName = new Map(), chapterNo = new Map(), chapterEn = new Map();
@@ -108,7 +260,7 @@
 
   async function loadOfflineBundle() {
     if (!window.CIJIAN_OFFLINE_DATA) {
-      await loadScriptOnce('./offline-data.js?v=35', 'data-cijian-offline-data');
+      await loadScriptOnce('./offline-data.js?v=37', 'data-cijian-offline-data');
     }
     const unpacked = unpackBundle(window.CIJIAN_OFFLINE_DATA);
     if (!unpacked) throw new Error('离线词库数据包格式异常');
@@ -128,7 +280,7 @@
       }
     } else {
       try {
-        const lexRes = await fetch('./lexicon-data.json?v=35');
+        const lexRes = await fetch('./lexicon-data.json?v=37');
         if (lexRes && lexRes.ok) {
           const unpacked = unpackBundle(await lexRes.json());
           if (unpacked) {
@@ -139,12 +291,20 @@
         }
       } catch (_) {}
       if (!course) {
+        try {
+          const bundle = await loadOfflineBundle();
+          course = bundle.course;
+          phrasesMap = bundle.phrases;
+          imgVersions = bundle.imageVersions;
+        } catch (_) {}
+      }
+      if (!course) {
         let courseRes, phrasesRes, verRes;
         try {
           [courseRes, phrasesRes, verRes] = await Promise.all([
-            fetch('../v30/course.json?v=35'),
-            fetch('./phrases.json?v=35').catch(() => null),
-            fetch('./image-versions.json?v=35').catch(() => null)
+            fetch('../v30/course.json?v=37'),
+            fetch('./phrases.json?v=37').catch(() => null),
+            fetch('./image-versions.json?v=37').catch(() => null)
           ]);
         } catch (_) {}
         if (courseRes && courseRes.ok) {
@@ -156,14 +316,7 @@
             try { imgVersions = await verRes.json(); } catch (_) { imgVersions = {}; }
           }
         } else {
-          try {
-            const bundle = await loadOfflineBundle();
-            course = bundle.course;
-            phrasesMap = bundle.phrases;
-            imgVersions = bundle.imageVersions;
-          } catch (__) {
-            throw new Error('词库网络连接失败，请刷新重试');
-          }
+          throw new Error('词库网络连接失败，请刷新重试');
         }
       }
     }
@@ -241,6 +394,30 @@
   const saveResetSenses = set => ls.set(RESET_SENSES_KEY, [...set]);
   const clearedNotesSet = () => new Set(ls.get(CLEARED_NOTES_KEY, []) || []);
   const saveClearedNotes = set => ls.set(CLEARED_NOTES_KEY, [...set]);
+  const clearedNotesAtMap = () => ({ ...(ls.get(CLEARED_NOTES_AT_KEY, {}) || {}) });
+  const resetSensesAtMap = () => ({ ...(ls.get(RESET_SENSES_AT_KEY, {}) || {}) });
+  const noteMetaMap = () => ({ ...(ls.get(NOTE_META_KEY, {}) || {}) });
+  function parseIsoMs(iso) {
+    if (typeof iso !== 'string' || !iso) return 0;
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? t : 0;
+  }
+  function localNoteUpdatedAtMs(id) {
+    try {
+      const exp = notesStore()?.exportData?.();
+      const ts = parseIsoMs(exp?.entries?.[id]?.updatedAt);
+      if (ts > 0) return ts;
+    } catch (_) {}
+    return parseIsoMs(noteMetaMap()[id]);
+  }
+  function localMeaningUpdatedAtMs(id) {
+    try {
+      const exp = meaningStore()?.exportData?.();
+      const ts = parseIsoMs(exp?.entries?.[id]?.updatedAt);
+      if (ts > 0) return ts;
+    } catch (_) {}
+    return 0;
+  }
   function reviewedOf(w) {
     const r = window.cijianChapterReview?.[w.id];
     return r && r.chapter === w.chapter && r.word === w.word ? r : null;
@@ -427,11 +604,31 @@
 
   async function saveNote(w, text) {
     const clean = typeof text === 'string' && text.trim() ? text.replace(/\r\n?/g, '\n') : '';
+    const nowIso = new Date().toISOString();
     const cleared = clearedNotesSet();
-    if (!clean && personalEdits()[w.id]?.note) { cleared.add(w.id); saveClearedNotes(cleared); }
-    else if (clean && cleared.has(w.id)) { cleared.delete(w.id); saveClearedNotes(cleared); }
-    try { localStorage.setItem(LEGACY_NOTE(w.id), clean); } catch (_) {}
-    if (notesStore()?.save) await notesStore().save(w.id, clean);
+    const clearedAt = clearedNotesAtMap();
+    if (!clean && personalEdits()[w.id]?.note) {
+      cleared.add(w.id); saveClearedNotes(cleared);
+      clearedAt[w.id] = nowIso; ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
+    } else if (clean && cleared.has(w.id)) {
+      cleared.delete(w.id); saveClearedNotes(cleared);
+      delete clearedAt[w.id]; ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
+    }
+    const meta = noteMetaMap();
+    if (clean) meta[w.id] = nowIso; else delete meta[w.id];
+    ls.set(NOTE_META_KEY, meta);
+    if (notesStore()?.save) {
+      await notesStore().save(w.id, clean);
+      // Stop double-writing LEGACY_NOTE to conserve localStorage quota
+      try { localStorage.removeItem(LEGACY_NOTE(w.id)); } catch (_) {}
+    } else {
+      try {
+        if (clean) localStorage.setItem(LEGACY_NOTE(w.id), clean);
+        else localStorage.removeItem(LEGACY_NOTE(w.id));
+      } catch (err) {
+        emitStorageError({ type: isQuotaError(err) ? 'quota' : 'blocked', key: LEGACY_NOTE(w.id), error: err });
+      }
+    }
     searchCache.delete(w.id);
   }
 
@@ -439,10 +636,19 @@
     const clean = groups.map(g => ({ pos: (g.pos || '').trim(), text: (g.text || '').trim() })).filter(g => g.text);
     if (!clean.length) throw new Error('请至少填写一条中文释义。');
     const rs = resetSensesSet();
-    if (rs.has(w.id)) { rs.delete(w.id); saveResetSenses(rs); }
-    try { localStorage.setItem(LEGACY_SENSES(w.id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); } catch (_) {}
-    if (meaningStore()?.saveGroups) await meaningStore().saveGroups(w, clean);
+    if (rs.has(w.id)) {
+      rs.delete(w.id); saveResetSenses(rs);
+      const rsAt = resetSensesAtMap(); delete rsAt[w.id]; ls.set(RESET_SENSES_AT_KEY, rsAt);
+    }
+    if (meaningStore()?.saveGroups) {
+      await meaningStore().saveGroups(w, clean);
+      try { localStorage.removeItem(LEGACY_SENSES(w.id)); } catch (_) {}
+    } else {
+      try { localStorage.setItem(LEGACY_SENSES(w.id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); }
+      catch (err) { emitStorageError({ type: isQuotaError(err) ? 'quota' : 'blocked', key: LEGACY_SENSES(w.id), error: err }); }
+    }
     searchCache.delete(w.id);
+    try { eng()?.invalidateFeatures?.(w.id); } catch (_) {}
   }
 
   async function resetMeanings(w) {
@@ -451,9 +657,13 @@
       const rs = resetSensesSet();
       rs.add(w.id);
       saveResetSenses(rs);
+      const rsAt = resetSensesAtMap();
+      rsAt[w.id] = new Date().toISOString();
+      ls.set(RESET_SENSES_AT_KEY, rsAt);
     }
     if (meaningStore()?.reset) await meaningStore().reset(w);
     searchCache.delete(w.id);
+    try { eng()?.invalidateFeatures?.(w.id); } catch (_) {}
   }
 
   const spokenMeaning = w => meaningGroups(w).map(g => g.text.trim()).filter(Boolean).join('；');
@@ -478,11 +688,32 @@
     }
     return s;
   }
-  ['wordspace-simple-meanings-change', 'wordspace-word-notes-change'].forEach(ev => window.addEventListener(ev, () => { searchCache = new Map(); }));
+  ['wordspace-simple-meanings-change', 'wordspace-word-notes-change'].forEach(ev => window.addEventListener(ev, () => {
+    searchCache = new Map();
+    if (ev === 'wordspace-simple-meanings-change') {
+      try { eng()?.invalidateFeatures?.(); } catch (_) {}
+    }
+  }));
   window.addEventListener('storage', e => {
-    if (!e || !e.key) { seenCache = null; searchCache = new Map(); return; }
+    if (!e || !e.key) {
+      ls.invalidate();
+      seenCache = null;
+      searchCache = new Map();
+      Object.assign(opts, sanitizeOpts(ls.get(OPT_KEY, {}), byChapter.size ? byChapter : null));
+      try { eng()?.invalidateFeatures?.(); } catch (_) {}
+      emitSync({ key: null });
+      return;
+    }
+    ls.invalidate(e.key);
+    if (e.key === OPT_KEY) {
+      Object.assign(opts, sanitizeOpts(ls.get(OPT_KEY, {}), byChapter.size ? byChapter : null));
+    }
     if (e.key === SEEN_KEY || e.key === PROG_KEY) seenCache = null;
-    if (e.key.startsWith('cijian-vocabulary-') || e.key.startsWith('wordspace.')) searchCache = new Map();
+    if (e.key.startsWith('cijian-vocabulary-') || e.key.startsWith('wordspace.')) {
+      searchCache = new Map();
+      try { eng()?.invalidateFeatures?.(); } catch (_) {}
+    }
+    emitSync({ key: e.key });
   });
 
   // ================= favourites, progress, mastery, SRS, activity =================
@@ -555,6 +786,14 @@
 
   const masteryMap = () => ls.get(MASTERY_KEY, {}) || {};
   const srsMap = () => ls.get(SRS_KEY, {}) || {};
+  const MAX_UNDO_STEPS = 10;
+  const ratingUndoStack = [];
+
+  function pushRatingUndo(entry) {
+    ratingUndoStack.push(entry);
+    if (ratingUndoStack.length > MAX_UNDO_STEPS) ratingUndoStack.shift();
+  }
+  function canUndoRating() { return ratingUndoStack.length > 0; }
 
   function srsRecordOf(id) {
     const raw = srsMap()[id];
@@ -564,18 +803,27 @@
     const reviewedAt = Number.isFinite(raw?.reviewedAt) ? raw.reviewedAt : 0;
     const dueAt = Number.isFinite(raw?.dueAt) ? raw.dueAt : (reviewedAt ? reviewedAt + SRS_INTERVALS[stage] : 0);
     const lapses = Number.isFinite(raw?.lapses) && raw.lapses >= 0 ? Math.floor(raw.lapses) : 0;
+    const lBase = Number.isFinite(raw?.lBase) && raw.lBase >= 0 ? Math.min(lapses, Math.floor(raw.lBase)) : (raw?.leech === false && lapses >= 4 ? lapses : 0);
+    const leech = typeof raw?.leech === 'boolean' ? raw.leech : ((lapses - lBase) >= 4);
     return {
+      v: 2,
       stage,
       reviewedAt,
+      lastTouchAt: Number.isFinite(raw?.lastTouchAt) ? raw.lastTouchAt : reviewedAt,
       dueAt,
       ef: Number.isFinite(raw?.ef) ? raw.ef : 2.5,
+      s: Number.isFinite(raw?.s) && raw.s > 0 ? raw.s : (stage === 0 ? 0.01 : Math.max(1, Math.round(SRS_INTERVALS[stage] / DAY))),
+      d: Number.isFinite(raw?.d) ? raw.d : 5.0,
       reps: Number.isFinite(raw?.reps) ? raw.reps : 0,
       lapses,
-      leech: Boolean(raw?.leech || lapses >= 4),
+      lBase,
+      leech,
       relearnFrom: Number.isFinite(raw?.relearnFrom) ? raw.relearnFrom : 0,
       pendingStep: Number.isFinite(raw?.pendingStep) ? raw.pendingStep : 0,
       lastMode: raw?.lastMode || 'card',
-      confusedWith: Array.isArray(raw?.confusedWith) ? raw.confusedWith : []
+      lastRating: raw?.lastRating || st || '',
+      confusedWith: Array.isArray(raw?.confusedWith) ? raw.confusedWith : [],
+      confusedClean: Number.isFinite(raw?.confusedClean) ? raw.confusedClean : 0
     };
   }
 
@@ -602,8 +850,15 @@
   }
 
   function clearWordRating(id) {
-    const m = masteryMap(), s = srsMap();
+    const m = { ...masteryMap() }, s = { ...srsMap() };
     if (!m[id] && !s[id]) return false;
+    pushRatingUndo({
+      id,
+      word: byId.get(id)?.word || '',
+      prevMastery: m[id] || '',
+      prevSrs: s[id] ? JSON.parse(JSON.stringify(s[id])) : null,
+      addedActivityDay: null
+    });
     delete m[id];
     delete s[id];
     ls.set(MASTERY_KEY, m);
@@ -611,20 +866,78 @@
     return true;
   }
 
-  function rateWord(id, rating, toggleOff = false, meta = {}) {
-    const m = masteryMap(), s = srsMap(), now = meta.nowMs || Date.now();
+  function undoLastRating() {
+    if (!ratingUndoStack.length) return null;
+    const snap = ratingUndoStack.pop();
+    const m = { ...masteryMap() }, s = { ...srsMap() };
+    if (snap.prevMastery) m[snap.id] = snap.prevMastery;
+    else delete m[snap.id];
+    if (snap.prevSrs) s[snap.id] = snap.prevSrs;
+    else delete s[snap.id];
+    ls.set(MASTERY_KEY, m);
+    ls.set(SRS_KEY, s);
+    if (snap.addedActivityDay) {
+      const k = snap.addedActivityDay;
+      const seenMap = { ...(ls.get(ACT_WORDS_KEY, {}) || {}) };
+      if (Array.isArray(seenMap[k])) {
+        const filtered = seenMap[k].filter(wid => wid !== snap.id);
+        if (filtered.length !== seenMap[k].length) {
+          seenMap[k] = filtered;
+          ls.set(ACT_WORDS_KEY, seenMap);
+          const a = { ...(ls.get(ACT_KEY, {}) || {}) };
+          if ((a[k] || 0) > 0) {
+            a[k] = Math.max(0, a[k] - 1);
+            ls.set(ACT_KEY, a);
+          }
+        }
+      }
+    }
+    return { id: snap.id, word: snap.word, restoredMastery: snap.prevMastery, sprintBefore: snap.sprintBefore };
+  }
+
+  function rateWord(id, rating, toggleOffOrOpts = false, metaArg = {}) {
+    let toggleOff = false;
+    let meta = {};
+    if (toggleOffOrOpts && typeof toggleOffOrOpts === 'object') {
+      meta = toggleOffOrOpts;
+      toggleOff = Boolean(meta.toggleOff);
+    } else {
+      toggleOff = Boolean(toggleOffOrOpts);
+      meta = (metaArg && typeof metaArg === 'object') ? metaArg : {};
+    }
+    const m = { ...masteryMap() }, s = { ...srsMap() };
+    const now = Number.isFinite(meta.nowMs) ? meta.nowMs : Date.now();
+    const prevMastery = m[id] || '';
+    const prevSrsClone = s[id] ? JSON.parse(JSON.stringify(s[id])) : null;
     const mappedState = rating === 'easy' ? 'good' : rating;
-    if (toggleOff && m[id] === mappedState) {
+
+    if (toggleOff && prevMastery === mappedState) {
+      pushRatingUndo({ id, word: byId.get(id)?.word || '', prevMastery, prevSrs: prevSrsClone, addedActivityDay: null });
       delete m[id];
       delete s[id];
       ls.set(MASTERY_KEY, m);
       ls.set(SRS_KEY, s);
-      return { state: '', rating: '', goalReached: false, intervalLabel: '', becameLeech: false, curedLeech: false };
+      return {
+        state: '', rating: '', record: null, rec: null, prevMastery,
+        goalReached: false, intervalLabel: '', becameLeech: false, curedLeech: false,
+        isEarlyReview: false, canUndo: ratingUndoStack.length > 0
+      };
     }
+
+    const todayStr = studyDayKey(now, 0);
+    const seenMapBefore = ls.get(ACT_WORDS_KEY, {}) || {};
+    const hadActToday = Array.isArray(seenMapBefore[todayStr]) && seenMapBefore[todayStr].includes(id);
+
+    const { sprintBefore, ...ratingMeta } = meta;
+    const normalizedMeta = Object.assign({ nowMs: now }, ratingMeta);
+    if (meta.confusedWordId && !normalizedMeta.confusedWithId) {
+      normalizedMeta.confusedWithId = meta.confusedWordId;
+    }
+
     let res = null;
     if (eng()?.srs?.evaluateRating) {
       try {
-        res = eng().srs.evaluateRating(id, rating, s, m, Object.assign({ nowMs: now }, meta));
+        res = eng().srs.evaluateRating(id, rating, s, m, normalizedMeta);
       } catch (_) { res = null; }
     }
     if (res && res.record) {
@@ -633,16 +946,26 @@
       ls.set(MASTERY_KEY, m);
       ls.set(SRS_KEY, s);
       markSeenWord(id);
-      const goalReached = bumpActivity(id);
+      const goalReached = bumpActivity(id, now);
+      pushRatingUndo({
+        id,
+        word: byId.get(id)?.word || '',
+        prevMastery,
+        prevSrs: prevSrsClone,
+        sprintBefore, addedActivityDay: hadActToday ? null : todayStr
+      });
       return {
         state: m[id],
         rating,
         record: res.record,
+        rec: res.record,
+        prevMastery,
         goalReached,
         intervalLabel: res.intervalLabel || nextIntervalLabel(id, rating),
         becameLeech: Boolean(res.becameLeech),
         curedLeech: Boolean(res.curedLeech),
-        isEarlyReview: Boolean(res.isEarlyReview)
+        isEarlyReview: Boolean(res.isEarlyReview),
+        canUndo: ratingUndoStack.length > 0
       };
     }
     const prev = srsRecordOf(id);
@@ -650,42 +973,59 @@
     if (rating === 'again') {
       stage = 0;
       const lapses = (prev.lapses || 0) + 1;
+      const lBase = prev.lBase || 0;
       s[id] = Object.assign({}, prev, {
-        stage: 0, reviewedAt: now, dueAt: now + SRS_INTERVALS[0],
-        lapses, leech: lapses >= 4, pendingStep: 2,
+        stage: 0, reviewedAt: now, lastTouchAt: now, dueAt: now + SRS_INTERVALS[0], s: 0.01,
+        lapses, lBase, leech: prev.leech || (lapses - lBase) >= 4, pendingStep: 2, lastRating: 'again',
         relearnFrom: Math.max(prev.stage || 0, prev.relearnFrom || 0)
       });
     } else if (rating === 'vague') {
-      stage = prev.stage >= 3 ? Math.max(1, prev.stage - 1) : 1;
+      const isMature = prev.reviewedAt > 0 && prev.stage >= 3;
+      stage = isMature ? Math.max(1, prev.stage - 1) : 1;
       s[id] = Object.assign({}, prev, {
-        stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], pendingStep: 1
+        stage, reviewedAt: now, lastTouchAt: now, dueAt: now + SRS_INTERVALS[stage],
+        s: Math.max(1, Math.round(SRS_INTERVALS[stage] / DAY)), pendingStep: isMature ? 0 : 1, lastRating: 'vague'
       });
     } else if (rating === 'easy') {
       stage = 7;
       s[id] = Object.assign({}, prev, {
-        stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], ef: Math.max(prev.ef || 2.5, 2.8), reps: (prev.reps || 0) + 1, pendingStep: 0
+        stage, reviewedAt: now, lastTouchAt: now, dueAt: now + SRS_INTERVALS[stage],
+        s: 120, ef: Math.max(prev.ef || 2.5, 2.8), reps: (prev.reps || 0) + 1,
+        pendingStep: 0, leech: false, lBase: prev.lapses || 0, lastRating: 'easy'
       });
     } else {
       stage = computeGoodStage(id, now);
       s[id] = Object.assign({}, prev, {
-        stage, reviewedAt: now, dueAt: now + SRS_INTERVALS[stage], reps: (prev.reps || 0) + 1, pendingStep: 0
+        stage, reviewedAt: now, lastTouchAt: now, dueAt: now + SRS_INTERVALS[stage],
+        s: Math.max(1, Math.round(SRS_INTERVALS[stage] / DAY)), reps: (prev.reps || 0) + 1,
+        pendingStep: 0, lastRating: 'good'
       });
     }
     m[id] = mappedState;
     ls.set(MASTERY_KEY, m);
     ls.set(SRS_KEY, s);
     markSeenWord(id);
-    const goalReached = bumpActivity(id);
+    const goalReached = bumpActivity(id, now);
+    pushRatingUndo({
+      id,
+      word: byId.get(id)?.word || '',
+      prevMastery,
+      prevSrs: prevSrsClone,
+      sprintBefore, addedActivityDay: hadActToday ? null : todayStr
+    });
     const lbl = SRS_LABELS[stage];
     return {
       state: mappedState,
       rating,
       record: s[id],
+      rec: s[id],
+      prevMastery,
       goalReached,
       intervalLabel: lbl + (lbl === '明天' ? '' : '后'),
       becameLeech: Boolean(!prev.leech && s[id].leech),
-      curedLeech: false,
-      isEarlyReview: false
+      curedLeech: Boolean(prev.leech && !s[id].leech),
+      isEarlyReview: false,
+      canUndo: ratingUndoStack.length > 0
     };
   }
 
@@ -708,7 +1048,7 @@
       try { return eng().srs.getLeechWords(words, s); } catch (_) {}
     }
     return words
-      .filter(w => { const r = s[w.id]; return r && (r.leech || (r.lapses || 0) >= 3); })
+      .filter(w => { const r = s[w.id]; return r && srsRecordOf(w.id).leech; })
       .sort((a, b) => ((s[b.id]?.lapses || 0) - (s[a.id]?.lapses || 0)));
   }
 
@@ -717,25 +1057,30 @@
     if (eng()?.srs?.buildForecast) {
       try { return eng().srs.buildForecast(words, s, m, days, now); } catch (_) {}
     }
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const baseMs = startOfToday.getTime();
+    const baseDate = new Date(now);
+    if (baseDate.getHours() < STUDY_DAY_ROLLOVER_HOUR) baseDate.setDate(baseDate.getDate() - 1);
+    const baseY = baseDate.getFullYear(), baseM = baseDate.getMonth(), baseD = baseDate.getDate();
+    const baseUtc = Date.UTC(baseY, baseM, baseD);
+    const todayStart = new Date(baseY, baseM, baseD, STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0).getTime();
+    const tomorrowStart = new Date(baseY, baseM, baseD + 1, STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0).getTime();
     const buckets = Array.from({ length: days }, (_, i) => {
-      const d = new Date(baseMs + i * DAY);
+      const d = new Date(baseY, baseM, baseD + i, STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
       const dateKey = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-      const label = i === 0 ? '今日' : i === 1 ? '明日' : (d.getMonth() + 1) + '/' + d.getDate();
+      const label = i === 0 ? '今天' : i === 1 ? '明天' : (pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()));
       return { offset: i, dateKey, label, isToday: i === 0, count: 0, overdueCount: 0 };
     });
     for (const w of words) {
       const rec = s[w.id], st = m[w.id];
       if (!rec && (st === 'again' || st === 'vague')) { buckets[0].count++; buckets[0].overdueCount++; continue; }
       if (!rec || !Number.isFinite(rec.dueAt)) continue;
-      if (rec.dueAt <= now || (rec.pendingStep || 0) > 0) {
+      if (rec.dueAt <= now || (rec.pendingStep || 0) > 0 || (rec.dueAt > now && rec.dueAt < tomorrowStart)) {
         buckets[0].count++;
-        if (rec.dueAt <= now) buckets[0].overdueCount++;
+        if (rec.dueAt > 0 && rec.dueAt < todayStart) buckets[0].overdueCount++;
       } else {
-        const diffIdx = Math.floor((rec.dueAt - baseMs) / DAY);
-        if (diffIdx >= 0 && diffIdx < days) buckets[diffIdx].count++;
+        const dd = new Date(rec.dueAt);
+        if (dd.getHours() < STUDY_DAY_ROLLOVER_HOUR) dd.setDate(dd.getDate() - 1);
+        const diffIdx = Math.round((Date.UTC(dd.getFullYear(), dd.getMonth(), dd.getDate()) - baseUtc) / DAY);
+        if (diffIdx >= 1 && diffIdx < days) buckets[diffIdx].count++;
       }
     }
     return buckets;
@@ -768,7 +1113,8 @@
     let count = 0, soonestAt = Infinity;
     for (const w of words) {
       const rec = s[w.id];
-      if (rec && rec.dueAt > now) {
+      // Exclude words already due now via pendingStep > 0
+      if (rec && !(rec.pendingStep > 0) && rec.dueAt > now) {
         count++;
         if (rec.dueAt < soonestAt) soonestAt = rec.dueAt;
       }
@@ -797,23 +1143,24 @@
     return { good, vague, again, fresh: Math.max(0, words.length - good - vague - again), total: words.length };
   }
 
-  function bumpActivity(wordId) {
-    const k = todayKey(0);
+  function bumpActivity(wordId, nowMs = Date.now()) {
+    const k = studyDayKey(nowMs, 0);
     if (wordId) {
       const seenMap = ls.get(ACT_WORDS_KEY, {}) || {};
-      const todayArr = Array.isArray(seenMap[k]) ? seenMap[k] : [];
+      const todayArr = Array.isArray(seenMap[k]) ? [...seenMap[k]] : [];
       if (todayArr.includes(wordId)) return false;
       todayArr.push(wordId);
-      // Retain only recent 7 days to keep storage tiny
+      // Retain only recent 7 study days to keep storage tiny
       const nextSeen = { [k]: todayArr };
-      for (let d = 1; d < 7; d++) { const dk = todayKey(d); if (Array.isArray(seenMap[dk])) nextSeen[dk] = seenMap[dk]; }
+      for (let d = 1; d < 7; d++) { const dk = studyDayKey(nowMs, d); if (Array.isArray(seenMap[dk])) nextSeen[dk] = seenMap[dk]; }
       ls.set(ACT_WORDS_KEY, nextSeen);
     }
-    const a = ls.get(ACT_KEY, {}) || {};
+    const a = { ...(ls.get(ACT_KEY, {}) || {}) };
     const before = a[k] || 0;
     a[k] = before + 1;
     ls.set(ACT_KEY, a);
-    return before < opts.dailyGoal && a[k] >= opts.dailyGoal;
+    const goal = Math.max(5, Number(opts.dailyGoal) || 30);
+    return before < goal && a[k] >= goal;
   }
 
   function todayCount() { return (ls.get(ACT_KEY, {}) || {})[todayKey(0)] || 0; }
@@ -850,15 +1197,25 @@
   const audio = new Audio();
   audio.preload = 'auto';
   let playToken = 0, pendingDone = null, isPlaying = false, lastAudioError = '';
+  let activeUtterance = null; // Retain SpeechSynthesisUtterance to avoid Chrome GC cancellation bug
   const playListeners = new Set();
   let zhManifestPromise = null;
   function ensureZhManifest() {
     if (window.CijianChineseAudioManifest) return Promise.resolve(true);
     if (!zhManifestPromise) {
-      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=35', 'data-cijian-zh-manifest')
-        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=35', 'data-cijian-zh-manifest-legacy'))
-        .then(() => { zhAudio.inst = null; zhAudio.hasManifest = false; return Boolean(window.CijianChineseAudioManifest); })
-        .catch(() => false);
+      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=37', 'data-cijian-zh-manifest')
+        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=37', 'data-cijian-zh-manifest-legacy'))
+        .then(() => {
+          zhAudio.inst = null;
+          zhAudio.hasManifest = false;
+          const ok = Boolean(window.CijianChineseAudioManifest);
+          if (!ok) zhManifestPromise = null; // Allow retry after transient failure
+          return ok;
+        })
+        .catch(() => {
+          zhManifestPromise = null; // Never lock out retries permanently
+          return false;
+        });
     }
     return zhManifestPromise;
   }
@@ -881,13 +1238,18 @@
   }
   function onPlayState(fn) { playListeners.add(fn); return () => playListeners.delete(fn); }
 
-  function stopAudio() {
+  function clearAudioHandlers() {
+    audio.onended = audio.onerror = audio.onpause = audio.onabort = audio.onstalled = audio.onloadedmetadata = null;
+  }
+
+  function stopAudio(silent = false) {
     playToken++;
-    audio.pause();
-    audio.onended = audio.onerror = null;
+    clearAudioHandlers();
+    try { audio.pause(); } catch (_) {}
+    activeUtterance = null;
     try { window.speechSynthesis?.cancel(); } catch (_) {}
     if (pendingDone) { const d = pendingDone; pendingDone = null; d(false); }
-    emitPlayState(false);
+    if (!silent) emitPlayState(false);
   }
   function pauseAudio(ms, token) {
     return new Promise(resolve => {
@@ -898,24 +1260,108 @@
       timer = setTimeout(() => done(token === playToken), ms);
     });
   }
-  function playUrl(url, token) {
+  function playUrl(url, token, rate = opts.rate || 1) {
     return new Promise(resolve => {
       if (!url || token !== playToken) return resolve(false);
-      const done = ok => { if (pendingDone === done) pendingDone = null; audio.onended = audio.onerror = null; resolve(ok); };
+      const safeRate = Math.max(0.5, Math.min(2, Number(rate) || 1));
+      let watchdog = null;
+      let stallTimer = null;
+      let finished = false;
+      const done = ok => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(watchdog);
+        clearTimeout(stallTimer);
+        clearAudioHandlers();
+        if (pendingDone === done) pendingDone = null;
+        resolve(ok);
+      };
       pendingDone = done;
+      watchdog = setTimeout(() => {
+        if (token === playToken) {
+          lastAudioError = 'TIMEOUT';
+          try { audio.pause(); } catch (_) {}
+        }
+        done(false);
+      }, 12000);
       audio.onended = () => { lastAudioError = ''; done(true); };
       audio.onerror = () => { lastAudioError = 'MEDIA_ERROR'; done(false); };
+      audio.onabort = () => { if (token === playToken) lastAudioError = 'ABORTED'; done(false); };
+      audio.onpause = () => {
+        if (token === playToken && !audio.ended) {
+          lastAudioError = 'PAUSED';
+          done(false);
+        }
+      };
+      audio.onstalled = () => {
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          if (token === playToken && !audio.ended) {
+            lastAudioError = 'STALLED';
+            try { audio.pause(); } catch (_) {}
+            done(false);
+          }
+        }, 5000);
+      };
+      audio.onloadedmetadata = () => {
+        if (token === playToken) {
+          try { audio.playbackRate = safeRate; } catch (_) {}
+        }
+      };
       audio.muted = false;
       audio.volume = 1;
+      audio.defaultPlaybackRate = safeRate;
       audio.src = url;
-      audio.playbackRate = opts.rate || 1;
-      audio.play().catch(err => {
-        lastAudioError = err?.name || 'PLAY_FAILED';
-        done(false);
-      });
+      audio.playbackRate = safeRate;
+      const playP = audio.play();
+      if (playP && typeof playP.catch === 'function') {
+        playP.catch(err => {
+          lastAudioError = err?.name || 'PLAY_FAILED';
+          done(false);
+        });
+      }
     });
   }
-  async function playEnglishSegment(w, token) {
+  function speakTtsFallback(text, lang, token, rate = opts.rate || 1) {
+    return new Promise(resolve => {
+      const clean = (text || '').trim();
+      if (!clean || token !== playToken || typeof window.speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+        return resolve(false);
+      }
+      let timer = null, delayTimer = null, finished = false;
+      const done = ok => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        clearTimeout(delayTimer);
+        if (activeUtterance) activeUtterance = null;
+        if (pendingDone === done) pendingDone = null;
+        resolve(ok);
+      };
+      pendingDone = done;
+      try {
+        window.speechSynthesis.cancel();
+        delayTimer = setTimeout(() => {
+          if (finished || token !== playToken) return done(false);
+          try {
+            const u = new SpeechSynthesisUtterance(clean);
+            u.lang = lang;
+            u.rate = Math.min(1.5, Math.max(0.75, Number(rate) || 1));
+            activeUtterance = u;
+            u.onend = () => done(true);
+            u.onerror = () => done(false);
+            const maxMs = Math.max(6000, Math.min(12000, Math.round(clean.length * 480 / u.rate)));
+            timer = setTimeout(() => {
+              try { window.speechSynthesis?.cancel(); } catch (_) {}
+              done(false);
+            }, maxMs);
+            window.speechSynthesis.speak(u);
+          } catch (_) { done(false); }
+        }, 40);
+      } catch (_) { done(false); }
+    });
+  }
+  async function playEnglishSegment(w, token, rate = opts.rate || 1) {
     const candidates = [...new Set([
       zhAudio()?.englishUrl(w),
       mediaUrl(w.audioUrl),
@@ -923,72 +1369,60 @@
     ].filter(Boolean))];
     for (const url of candidates) {
       if (token !== playToken) return false;
-      if (await playUrl(url, token)) return true;
-      if (lastAudioError === 'NotAllowedError') return false;
+      if (await playUrl(url, token, rate)) return true;
+      if (lastAudioError === 'NotAllowedError' || lastAudioError === 'PAUSED') return false;
     }
-    return false;
-  }
-  function speakZhFallback(text, token) {
-    return new Promise(resolve => {
-      const clean = (text || '').trim();
-      if (!clean || token !== playToken || typeof window.speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
-        return resolve(false);
-      }
-      let timer;
-      const done = ok => { clearTimeout(timer); if (pendingDone === done) pendingDone = null; resolve(ok); };
-      pendingDone = done;
-      try {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(clean);
-        u.lang = 'zh-CN';
-        u.rate = Math.min(1.5, Math.max(0.75, opts.rate || 1));
-        u.onend = () => done(true);
-        u.onerror = () => done(false);
-        const maxMs = Math.max(6000, Math.round(clean.length * 480 / u.rate));
-        timer = setTimeout(() => {
-          try { window.speechSynthesis?.cancel(); } catch (_) {}
-          done(true);
-        }, maxMs);
-        window.speechSynthesis.speak(u);
-      } catch (_) { done(false); }
-    });
-  }
-  async function playZhSegment(w, zhP, token) {
-    const zhUrl = await zhP;
-    if (token !== playToken) return false;
-    if (zhUrl && await playUrl(zhUrl, token)) return true;
-    if (token !== playToken || lastAudioError === 'NotAllowedError') return false;
-    // Smooth browser zh-CN TTS fallback for brand-new custom meanings not in bundled clips
-    const ttsOk = await speakZhFallback(spokenMeaning(w), token);
+    if (token !== playToken || lastAudioError === 'NotAllowedError' || lastAudioError === 'PAUSED') return false;
+    // Offline/missing-MP3 fallback via browser en-US speechSynthesis
+    const ttsOk = await speakTtsFallback(w?.word || '', 'en-US', token, rate);
     return token === playToken && ttsOk;
   }
-  async function playWord(w, withZh = opts.zh) {
-    stopAudio();
+  async function playZhSegment(w, zhP, token, rate = opts.rate || 1) {
+    const zhUrl = await zhP;
+    if (token !== playToken) return false;
+    if (zhUrl && await playUrl(zhUrl, token, rate)) return true;
+    if (token !== playToken || lastAudioError === 'NotAllowedError' || lastAudioError === 'PAUSED') return false;
+    // Smooth browser zh-CN TTS fallback for brand-new custom meanings not in bundled clips
+    const ttsOk = await speakTtsFallback(spokenMeaning(w), 'zh-CN', token, rate);
+    return token === playToken && ttsOk;
+  }
+  async function playWord(w, withZhOrOpts = opts.zh) {
+    const cfg = (withZhOrOpts && typeof withZhOrOpts === 'object') ? withZhOrOpts : { withZh: withZhOrOpts };
+    const withZh = cfg.withZh !== undefined ? Boolean(cfg.withZh) : Boolean(opts.zh);
+    const delayMs = Number.isFinite(cfg.delayMs) && cfg.delayMs > 0 ? Math.min(2000, Math.floor(cfg.delayMs)) : 0;
+    const playRate = Number.isFinite(cfg.rate) && cfg.rate > 0 ? Math.max(0.5, Math.min(2, cfg.rate)) : (opts.rate || 1);
+
+    // Silent stop avoids false emitPlayState(false)->(true) UI flicker when jumping between words
+    stopAudio(true);
     lastAudioError = '';
     const token = playToken;
     emitPlayState(true);
     let ok = false;
     try {
-      if (withZh) {
-        await ensureZhManifest();
+      if (delayMs > 0 && !(await pauseAudio(delayMs, token))) return false;
+      if (!window.CijianChineseAudioManifest) {
+        // Always warm manifest briefly (even when withZh===false) so Jenny LUFS-balanced EN audio works from word #1
+        if (withZh) {
+          await ensureZhManifest();
+        } else {
+          await Promise.race([ensureZhManifest(), new Promise(r => setTimeout(r, 1200))]);
+        }
         if (token !== playToken) return false;
-      } else if (!window.CijianChineseAudioManifest) {
-        ensureZhManifest();
       }
       const zhP = withZh ? zhAudio()?.prepare(w, spokenMeaning(w)).catch(() => null) : null;
       if (opts.zhFirst && zhP) {
-        const zhOk = await playZhSegment(w, zhP, token);
+        const zhOk = await playZhSegment(w, zhP, token, playRate);
         if (token !== playToken) return false;
         if (zhOk && !(await pauseAudio(200, token))) return false;
-        const enOk = await playEnglishSegment(w, token);
+        const enOk = await playEnglishSegment(w, token, playRate);
         ok = token === playToken && (zhOk || enOk);
       } else {
-        const enOk = await playEnglishSegment(w, token);
+        const enOk = await playEnglishSegment(w, token, playRate);
         if (token !== playToken) return false;
         let zhOk = false;
-        if (zhP && lastAudioError !== 'NotAllowedError') {
+        if (zhP && lastAudioError !== 'NotAllowedError' && lastAudioError !== 'PAUSED') {
           if (enOk && !(await pauseAudio(200, token))) return false;
-          zhOk = await playZhSegment(w, zhP, token);
+          zhOk = await playZhSegment(w, zhP, token, playRate);
         }
         ok = token === playToken && (enOk || zhOk);
       }
@@ -1008,9 +1442,42 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  const BACKUP_RECOGNIZED_KEYS = ['favorites', 'notes', 'clearedNotes', 'resetSenses', 'simpleMeanings', 'mastery', 'srs', 'seen', 'progress', 'activity', 'actWords', 'opts', 'pos', 'theme'];
+
+  function validateBackupEnvelope(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('无效的 JSON 备份文件（必须是对象格式）');
+    }
+    if (data.format !== undefined) {
+      if (data.format !== 'cijian-unified-backup') {
+        throw new Error('不支持的备份格式：' + String(data.format));
+      }
+      if (!Number.isInteger(data.version) || data.version < 1 || data.version > 3) {
+        throw new Error('不支持的备份版本：' + String(data.version));
+      }
+    } else {
+      const hasAnyKnown = BACKUP_RECOGNIZED_KEYS.some(k => Object.prototype.hasOwnProperty.call(data, k));
+      if (!hasAnyKnown) {
+        throw new Error('未识别到词间备份字段，请确认选择的是正确的备份 JSON 文件');
+      }
+    }
+    return true;
+  }
+
   function exportAllBackup() {
     const notes = {};
-    for (const w of words) { const n = noteOf(w).trim(); if (n) notes[w.id] = n; }
+    const notesAt = {};
+    const nMeta = noteMetaMap();
+    let unifiedNoteEntries = {};
+    try { unifiedNoteEntries = notesStore()?.exportData?.()?.entries || {}; } catch (_) {}
+    for (const w of words) {
+      const n = noteOf(w).trim();
+      if (n) {
+        notes[w.id] = n;
+        const ts = unifiedNoteEntries[w.id]?.updatedAt || nMeta[w.id];
+        if (ts) notesAt[w.id] = ts;
+      }
+    }
     let simpleMeanings = null;
     try { simpleMeanings = meaningStore()?.exportData() || null; } catch (_) {}
     if (!seenCache) initSeenCache();
@@ -1022,8 +1489,11 @@
       format: 'cijian-unified-backup', version: 3, exportedAt: new Date().toISOString(),
       favorites: [...favSet()],
       notes,
+      notesAt,
       clearedNotes: [...clearedNotesSet()],
+      clearedNotesAt: clearedNotesAtMap(),
       resetSenses: [...resetSensesSet()],
+      resetSensesAt: resetSensesAtMap(),
       simpleMeanings,
       mastery: masteryMap(),
       srs: srsMap(),
@@ -1032,106 +1502,181 @@
       theme,
       activity: ls.get(ACT_KEY, {}),
       actWords: ls.get(ACT_WORDS_KEY, {}),
-      opts
+      opts: sanitizeOpts(opts, byChapter.size ? byChapter : null)
     };
     downloadFile('cijian-backup-' + todayKey(0) + '.json', JSON.stringify(payload, null, 2), 'application/json');
   }
 
   async function parseBackupFile(file) {
-    const data = JSON.parse(await file.text());
-    if (!data || typeof data !== 'object') throw new Error('无效的 JSON 备份文件');
+    if (!file) throw new Error('未选择备份文件');
+    if (Number.isFinite(file.size) && file.size > MAX_BACKUP_BYTES) {
+      throw new Error('备份文件超过 20 MB 上限，已拒绝读取以防内存溢出');
+    }
+    const rawText = await file.text();
+    if (rawText.length > MAX_BACKUP_BYTES) {
+      throw new Error('备份内容超过 20 MB 上限');
+    }
+    let data;
+    try { data = JSON.parse(rawText); }
+    catch (_) { throw new Error('备份文件不是合法的 JSON 格式'); }
+    validateBackupEnvelope(data);
     let customCount = 0;
-    if (data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object') {
+    if (data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object' && !Array.isArray(data.simpleMeanings.entries)) {
       for (const [id, entry] of Object.entries(data.simpleMeanings.entries)) {
+        if (byId.size && !byId.has(id)) continue;
         if (!window.CijianPackagedMeanings?.matches?.(id, entry)) customCount++;
       }
     }
+    const validId = id => typeof id === 'string' && (!byId.size || byId.has(id));
     const summary = {
-      notes: data.notes && typeof data.notes === 'object' ? Object.values(data.notes).filter(t => typeof t === 'string' && t.trim()).length : 0,
+      notes: data.notes && typeof data.notes === 'object' && !Array.isArray(data.notes)
+        ? Object.entries(data.notes).filter(([id, t]) => validId(id) && typeof t === 'string' && t.trim()).length : 0,
       meanings: customCount,
-      favorites: Array.isArray(data.favorites) ? data.favorites.filter(x => typeof x === 'string').length : 0,
-      mastery: data.mastery && typeof data.mastery === 'object' ? Object.keys(data.mastery).length : 0,
+      favorites: Array.isArray(data.favorites) ? data.favorites.filter(validId).length : 0,
+      mastery: data.mastery && typeof data.mastery === 'object' && !Array.isArray(data.mastery)
+        ? Object.keys(data.mastery).filter(validId).length : 0,
       exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt.slice(0, 10) : ''
     };
     return { data, summary };
   }
 
   async function applyBackupData(data) {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('无效的 JSON 文件');
+    validateBackupEnvelope(data);
+    const backupTsMs = parseIsoMs(data.exportedAt);
+
     if (Array.isArray(data.favorites)) {
       ls.set(FAV_KEY, [...new Set([...favSet(), ...data.favorites.filter(x => typeof x === 'string' && byId.has(x))])]);
     }
+
+    // LWW clearedNotes: strictly filter by lexicon byId.has(id) and never wipe a newer local user note!
     if (Array.isArray(data.clearedNotes)) {
       const cleared = clearedNotesSet();
-      const clearIds = data.clearedNotes.filter(id => typeof id === 'string');
-      clearIds.forEach(id => cleared.add(id));
-      saveClearedNotes(cleared);
+      const clearedAt = clearedNotesAtMap();
+      const clearIds = data.clearedNotes.filter(id => typeof id === 'string' && byId.has(id));
+      const inClearedAt = (data.clearedNotesAt && typeof data.clearedNotesAt === 'object') ? data.clearedNotesAt : {};
       for (const id of clearIds) {
-        try { localStorage.setItem(LEGACY_NOTE(id), ''); } catch (_) {}
+        const incClearMs = parseIsoMs(inClearedAt[id]) || backupTsMs;
+        const localNoteMs = localNoteUpdatedAtMs(id);
+        const existingLocalNote = noteOf({ id }).trim();
+        const isSeededOnly = existingLocalNote && existingLocalNote === (personalEdits()[id]?.note || '').trim();
+        if (existingLocalNote && !isSeededOnly && (localNoteMs === 0 || localNoteMs >= incClearMs)) {
+          continue;
+        }
+        cleared.add(id);
+        if (incClearMs > 0) clearedAt[id] = new Date(incClearMs).toISOString();
         if (notesStore()?.save) {
           try { await notesStore().save(id, ''); } catch (_) {}
+          try { localStorage.removeItem(LEGACY_NOTE(id)); } catch (_) {}
+        } else {
+          try { localStorage.removeItem(LEGACY_NOTE(id)); } catch (_) {}
         }
       }
+      saveClearedNotes(cleared);
+      ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
     }
+
+    // LWW resetSenses: strictly filter by lexicon byId.has(id) and never wipe a newer local custom meaning!
     if (Array.isArray(data.resetSenses)) {
       const rs = resetSensesSet();
-      const resetIds = data.resetSenses.filter(id => typeof id === 'string');
-      resetIds.forEach(id => rs.add(id));
-      saveResetSenses(rs);
+      const rsAt = resetSensesAtMap();
+      const resetIds = data.resetSenses.filter(id => typeof id === 'string' && byId.has(id));
+      const inResetAt = (data.resetSensesAt && typeof data.resetSensesAt === 'object') ? data.resetSensesAt : {};
       for (const id of resetIds) {
+        const incResetMs = parseIsoMs(inResetAt[id]) || backupTsMs;
+        const localMeaningMs = localMeaningUpdatedAtMs(id);
+        if (localMeaningMs > 0 && localMeaningMs >= incResetMs) continue;
+        rs.add(id);
+        if (incResetMs > 0) rsAt[id] = new Date(incResetMs).toISOString();
         try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
         const w = byId.get(id);
         if (w && meaningStore()?.reset) {
           try { await meaningStore().reset(w); } catch (_) {}
         }
       }
+      saveResetSenses(rs);
+      ls.set(RESET_SENSES_AT_KEY, rsAt);
     }
-    if (data.notes && typeof data.notes === 'object') {
+
+    // LWW notes merge (enforces <=5000 char cap & compares updatedAt against local note)
+    if (data.notes && typeof data.notes === 'object' && !Array.isArray(data.notes)) {
       const cleared = clearedNotesSet();
+      const clearedAt = clearedNotesAtMap();
+      const meta = noteMetaMap();
+      const inNotesAt = (data.notesAt && typeof data.notesAt === 'object') ? data.notesAt : {};
       const batch = [];
       for (const [id, text] of Object.entries(data.notes)) {
         const w = byId.get(id);
         if (!w || typeof text !== 'string' || !text.trim()) continue;
-        const clean = text.replace(/\r\n?/g, '\n');
+        const clean = text.replace(/\r\n?/g, '\n').slice(0, 5000);
+        const incMs = parseIsoMs(inNotesAt[id]) || backupTsMs;
+        const localMs = localNoteUpdatedAtMs(id);
+        const localText = noteOf(w).trim();
+        if (localText && localMs > 0 && incMs > 0 && localMs > incMs) continue;
         cleared.delete(id);
-        try { localStorage.setItem(LEGACY_NOTE(id), clean); } catch (_) {}
+        delete clearedAt[id];
+        meta[id] = new Date(incMs || Date.now()).toISOString();
+        if (!notesStore()?.save) {
+          try { localStorage.setItem(LEGACY_NOTE(id), clean); } catch (_) {}
+        } else {
+          try { localStorage.removeItem(LEGACY_NOTE(id)); } catch (_) {}
+        }
         batch.push({ id, text: clean });
       }
       saveClearedNotes(cleared);
+      ls.set(CLEARED_NOTES_AT_KEY, clearedAt);
+      ls.set(NOTE_META_KEY, meta);
       if (batch.length) {
         if (notesStore()?.saveBatch) await notesStore().saveBatch(batch);
         else for (const it of batch) await notesStore()?.save?.(it.id, it.text);
       }
     }
-    if (data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object') {
+
+    // LWW custom meanings merge (compares entry.updatedAt against local meaning updatedAt)
+    if (data.simpleMeanings?.entries && typeof data.simpleMeanings.entries === 'object' && !Array.isArray(data.simpleMeanings.entries)) {
       const rs = resetSensesSet();
+      const rsAt = resetSensesAtMap();
       const batch = [];
       for (const [id, entry] of Object.entries(data.simpleMeanings.entries)) {
         const w = byId.get(id);
-        if (!w) continue;
+        if (!w || !entry || typeof entry !== 'object') continue;
         if (window.CijianPackagedMeanings?.matches?.(id, entry)) continue;
+        const incMs = parseIsoMs(entry.updatedAt) || backupTsMs;
+        const localMs = localMeaningUpdatedAtMs(id);
+        if (localMs > 0 && incMs > 0 && localMs > incMs) continue;
         if (Array.isArray(entry?.groups) && entry.groups.length) {
-          const clean = entry.groups.map(g => ({ pos: (g?.pos || '').trim(), text: (g?.text || '').trim() })).filter(g => g.text);
+          const clean = entry.groups.map(g => ({ pos: String(g?.pos || '').trim().slice(0, 40), text: String(g?.text || '').trim().slice(0, 1000) })).filter(g => g.text).slice(0, 8);
           if (!clean.length) continue;
-          rs.delete(id);
-          try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); } catch (_) {}
+          rs.delete(id); delete rsAt[id];
+          if (!meaningStore()?.saveGroups) {
+            try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify(clean.map(g => ({ pos: g.pos, meaning: g.text })))); } catch (_) {}
+          } else {
+            try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
+          }
           batch.push({ word: w, groups: clean, updatedAt: entry.updatedAt });
         } else if (typeof entry?.text === 'string' && entry.text.trim()) {
-          rs.delete(id);
-          try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify([{ pos: '', meaning: entry.text.trim() }])); } catch (_) {}
-          batch.push({ word: w, text: entry.text.trim(), updatedAt: entry.updatedAt });
+          const cleanTxt = entry.text.trim().slice(0, 1000);
+          rs.delete(id); delete rsAt[id];
+          if (!meaningStore()?.saveGroups) {
+            try { localStorage.setItem(LEGACY_SENSES(id), JSON.stringify([{ pos: '', meaning: cleanTxt }])); } catch (_) {}
+          } else {
+            try { localStorage.removeItem(LEGACY_SENSES(id)); } catch (_) {}
+          }
+          batch.push({ word: w, text: cleanTxt, updatedAt: entry.updatedAt });
         }
       }
       saveResetSenses(rs);
+      ls.set(RESET_SENSES_AT_KEY, rsAt);
       if (batch.length) {
         if (meaningStore()?.saveBatch) await meaningStore().saveBatch(batch);
         else for (const it of batch) await saveMeanings(it.word, it.groups || [{ pos: '', text: it.text }]);
       }
     }
+
     searchCache = new Map();
     const inM = (data.mastery && typeof data.mastery === 'object' && !Array.isArray(data.mastery)) ? data.mastery : null;
     const inS = (data.srs && typeof data.srs === 'object' && !Array.isArray(data.srs)) ? data.srs : null;
     if (inM || inS) {
+      let mergedApplied = false;
       if (eng()?.srs?.mergeBackupRecords) {
         try {
           const merged = eng().srs.mergeBackupRecords(srsMap(), masteryMap(), inS || {}, inM || {});
@@ -1141,10 +1686,12 @@
             for (const [id, rec] of Object.entries(merged.srs)) if (byId.has(id) && rec && typeof rec === 'object') cleanS[id] = rec;
             ls.set(MASTERY_KEY, cleanM);
             ls.set(SRS_KEY, cleanS);
+            mergedApplied = true;
           }
-        } catch (_) {}
-      } else {
-        const curM = masteryMap(), curS = srsMap();
+        } catch (_) { mergedApplied = false; }
+      }
+      if (!mergedApplied) {
+        const curM = { ...masteryMap() }, curS = { ...srsMap() };
         if (inS) {
           for (const [id, rec] of Object.entries(inS)) {
             if (!byId.has(id) || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
@@ -1152,12 +1699,15 @@
             const inAt = Number.isFinite(rec.reviewedAt) ? rec.reviewedAt : 0;
             const locAt = Number.isFinite(localRec?.reviewedAt) ? localRec.reviewedAt : 0;
             if (localRec && locAt > inAt) continue;
-            const stage = Number.isFinite(rec.stage) ? Math.max(0, Math.min(SRS_INTERVALS.length - 1, Math.floor(rec.stage))) : 0;
+            let stage = Number.isFinite(rec.stage) ? Math.max(0, Math.min(SRS_INTERVALS.length - 1, Math.floor(rec.stage))) : 0;
             const reviewedAt = inAt > 0 ? Math.floor(inAt) : Date.now();
-            const dueAt = Number.isFinite(rec.dueAt) && rec.dueAt > 0 ? Math.floor(rec.dueAt) : reviewedAt + SRS_INTERVALS[stage];
-            const lapses = Number.isFinite(rec.lapses) && rec.lapses >= 0 ? Math.floor(rec.lapses) : 0;
+            let dueAt = Number.isFinite(rec.dueAt) && rec.dueAt > 0 ? Math.floor(rec.dueAt) : reviewedAt + SRS_INTERVALS[stage];
+            const lapses = Math.max(Number.isFinite(localRec?.lapses) ? Math.floor(localRec.lapses) : 0, Number.isFinite(rec.lapses) && rec.lapses >= 0 ? Math.floor(rec.lapses) : 0);
+            const st = (inM && (inM[id] === 'again' || inM[id] === 'vague' || inM[id] === 'good')) ? inM[id] : curM[id];
+            if (st === 'again' && stage > 0) { stage = 0; dueAt = reviewedAt + SRS_INTERVALS[0]; }
+            else if (st === 'good' && stage === 0) { stage = 2; dueAt = reviewedAt + SRS_INTERVALS[2]; }
             curS[id] = Object.assign({}, rec, { stage, reviewedAt, dueAt, lapses });
-            if (inM && (inM[id] === 'again' || inM[id] === 'vague' || inM[id] === 'good')) curM[id] = inM[id];
+            if (st) curM[id] = st;
           }
         }
         if (inM) {
@@ -1170,6 +1720,7 @@
         ls.set(SRS_KEY, curS);
       }
     }
+
     if (!seenCache) initSeenCache();
     let seenChanged = false;
     if (data.seen && typeof data.seen === 'object' && !Array.isArray(data.seen)) {
@@ -1205,18 +1756,11 @@
       document.documentElement.dataset.theme = data.theme;
       document.querySelector('meta[name="theme-color"]')?.setAttribute('content', data.theme === 'dark' ? '#0e0e0d' : '#f7f6f2');
     }
-    if (data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) {
-      const a = ls.get(ACT_KEY, {}) || {};
-      for (const [day, cnt] of Object.entries(data.activity)) {
-        if (/^\d{4}-\d{2}-\d{2}$/.test(day) && typeof cnt === 'number' && Number.isFinite(cnt) && cnt >= 0) {
-          a[day] = Math.max(a[day] || 0, Math.floor(cnt));
-        }
-      }
-      ls.set(ACT_KEY, a);
-    }
+
+    // Merge actWords FIRST so same-day multi-device activity count reflects the true union of unique studied words!
+    const nextAw = {};
     if (data.actWords && typeof data.actWords === 'object' && !Array.isArray(data.actWords)) {
       const curAw = ls.get(ACT_WORDS_KEY, {}) || {};
-      const nextAw = {};
       for (let d = 0; d < 7; d++) {
         const dk = todayKey(d);
         const merged = new Set([
@@ -1227,44 +1771,25 @@
       }
       ls.set(ACT_WORDS_KEY, nextAw);
     }
+    if ((data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) || Object.keys(nextAw).length) {
+      const a = { ...(ls.get(ACT_KEY, {}) || {}) };
+      if (data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) {
+        for (const [day, cnt] of Object.entries(data.activity)) {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(day) && typeof cnt === 'number' && Number.isFinite(cnt) && cnt >= 0) {
+            a[day] = Math.max(a[day] || 0, Math.floor(cnt));
+          }
+        }
+      }
+      for (const [dk, arr] of Object.entries(nextAw)) {
+        a[dk] = Math.max(a[dk] || 0, arr.length);
+      }
+      ls.set(ACT_KEY, a);
+    }
     if (data.opts && typeof data.opts === 'object' && !Array.isArray(data.opts)) {
-      const o = data.opts;
-      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-      for (const k of ['zh', 'zhFirst', 'rail', 'thumbs', 'hideWord', 'hideMeaning', 'sidebar', 'sfx']) {
-        if (typeof o[k] === 'boolean') opts[k] = o[k];
-      }
-      if (typeof o.dailyGoal === 'number' && Number.isFinite(o.dailyGoal) && o.dailyGoal >= 1) {
-        opts.dailyGoal = Math.round(clamp(o.dailyGoal, 5, 500));
-      }
-      if (typeof o.rate === 'number' && Number.isFinite(o.rate) && o.rate > 0) {
-        opts.rate = +clamp(o.rate, 0.5, 2).toFixed(2);
-      }
-      if (typeof o.repeats === 'number' && Number.isFinite(o.repeats) && o.repeats >= 1) {
-        opts.repeats = Math.round(clamp(o.repeats, 1, 5));
-      }
-      if (typeof o.gap === 'number' && Number.isFinite(o.gap) && o.gap >= 0) {
-        opts.gap = +clamp(o.gap, 0, 10).toFixed(2);
-      }
-      if (typeof o.sfxVolume === 'number' && Number.isFinite(o.sfxVolume) && o.sfxVolume >= 0) {
-        opts.sfxVolume = +clamp(o.sfxVolume, 0, 1).toFixed(2);
-      }
-      if (o.autoSpeak === 'off' || o.autoSpeak === 'en' || o.autoSpeak === 'both') {
-        opts.autoSpeak = o.autoSpeak;
-      }
-      if (o.typingStyle === 'guided' || o.typingStyle === 'exam') {
-        opts.typingStyle = o.typingStyle;
-      }
-      if (o.clozeStyle === 'choice' || o.clozeStyle === 'fill') {
-        opts.clozeStyle = o.clozeStyle;
-      }
-      if ([0, 15, 20, 30].includes(o.sprintSize)) {
-        opts.sprintSize = o.sprintSize;
-      }
-      if (typeof o.sfxStyle === 'string' && SFX_STYLES.some(s => s.id === o.sfxStyle)) {
-        opts.sfxStyle = o.sfxStyle;
-      }
+      Object.assign(opts, sanitizeOpts(Object.assign({}, opts, data.opts), byChapter.size ? byChapter : null));
       saveOpts();
     }
+    try { eng()?.invalidateFeatures?.(); } catch (_) {}
   }
 
   function pickExportWords(scope = 'default') {
@@ -1276,57 +1801,83 @@
     if (scope === 'fav') return words.filter(w => favs.has(w.id));
     if (scope === 'note') return words.filter(w => noteOf(w).trim());
     if (scope === 'custom') { const cs = customMeaningIds(); return words.filter(w => cs.has(w.id)); }
-    return words.filter(w => noteOf(w).trim() || m[w.id] === 'again' || m[w.id] === 'vague' || s[w.id]?.leech || favs.has(w.id));
+    return words.filter(w => noteOf(w).trim() || m[w.id] === 'again' || m[w.id] === 'vague' || srsRecordOf(w.id).leech || favs.has(w.id));
   }
 
-  function exportScopedMarkdown(scope = 'default') {
-    const m = masteryMap(), s = srsMap(), favs = favSet();
+  function escMdInline(text) {
+    return String(text || '').replace(/([\\`*_\[\]])/g, '\\$1');
+  }
+
+  function exportScopedMarkdown(scope = 'default', exportOpts = {}) {
+    const m = masteryMap(), favs = favSet();
     const allowSet = new Set(pickExportWords(scope).map(w => w.id));
     if (!allowSet.size) return 0;
     const scopeTitles = { all: '全书词汇精要', due: '今日到期复习清单', hard: '生词本', leech: '顽固高频错词本', fav: '收藏词汇', note: '个人笔记汇编', custom: '自编释义词汇', default: '个人笔记与生词本' };
+    const dateStr = todayKey(0);
     let total = 0;
-    const lines = [`# 词间 · ${scopeTitles[scope] || scopeTitles.default}`, '', `导出日期：${todayKey(0)}`, ''];
+    const lines = [`# 词间 · ${scopeTitles[scope] || scopeTitles.default}`, '', `导出日期：${dateStr}`, ''];
     for (const c of chapters) {
       const picked = byChapter.get(c.id).filter(w => allowSet.has(w.id));
       if (!picked.length) continue;
       total += picked.length;
       lines.push(`## ${pad2(chapterNo.get(c.id))} ${c.name}（${picked.length} 词）`, '');
       for (const w of picked) {
+        const rec = srsRecordOf(w.id);
         const tags = [];
-        if (s[w.id]?.leech || (s[w.id]?.lapses || 0) >= 4) tags.push('顽固×' + (s[w.id]?.lapses || 4));
+        if (rec.leech) tags.push('顽固×' + Math.max(4, rec.lapses || 4));
         else if (m[w.id] === 'again') tags.push('不认识');
         else if (m[w.id] === 'vague') tags.push('模糊');
         if (favs.has(w.id)) tags.push('★');
         const alts = altSpellingsOf(w);
         const cols = collocationsOf(w);
         const ex = examplesOf(w)[0];
-        lines.push(`- **${w.word}**${alts.length ? ' *(美/异: ' + alts.join(', ') + ')*' : ''} ${w.ipa || ''} — ${plainMeaning(w)}${tags.length ? ' `[' + tags.join(' · ') + ']`' : ''}`);
-        if (cols.length) lines.push(`  - 搭配：${cols.slice(0, 3).map(col => `*${col.en}*` + (col.zh ? ' ' + col.zh : '')).join('；')}`);
-        if (ex) lines.push(`  - 例句：${ex.en}${ex.zh ? '（' + ex.zh + '）' : ''}`);
+        lines.push(`- **${escMdInline(w.word)}**${alts.length ? ' *(美/异: ' + alts.map(escMdInline).join(', ') + ')*' : ''} ${w.ipa || ''} — ${escMdInline(plainMeaning(w))}${tags.length ? ' `[' + tags.join(' · ') + ']`' : ''}`);
+        if (cols.length) lines.push(`  - 搭配：${cols.slice(0, 3).map(col => `*${escMdInline(col.en)}*` + (col.zh ? ' ' + escMdInline(col.zh) : '')).join('；')}`);
+        if (ex) lines.push(`  - 例句：${escMdInline(ex.en)}${ex.zh ? '（' + escMdInline(ex.zh) + '）' : ''}`);
         const n = noteOf(w).trim();
-        if (n) lines.push(`  - 笔记：${n.replace(/\n+/g, ' / ')}`);
+        if (n) {
+          const noteLines = n.split(/\r?\n+/).map(l => l.trim()).filter(Boolean);
+          if (noteLines.length === 1) {
+            lines.push(`  - 笔记：${escMdInline(noteLines[0])}`);
+          } else if (noteLines.length > 1) {
+            lines.push('  - 笔记：');
+            for (const nl of noteLines) lines.push(`    - ${escMdInline(nl)}`);
+          }
+        }
       }
       lines.push('');
     }
     if (!total) return 0;
     const suffix = scope && scope !== 'default' ? '-' + scope : '';
-    downloadFile('cijian-notes' + suffix + '-' + todayKey(0) + '.md', lines.join('\n'), 'text/markdown;charset=utf-8');
+    const content = lines.join('\n');
+    if (exportOpts?.returnContent) return { count: total, content };
+    downloadFile('cijian-notes' + suffix + '-' + dateStr + '.md', content, 'text/markdown;charset=utf-8');
     return total;
   }
   function exportNotesMarkdown() { return exportScopedMarkdown('default'); }
 
-  function exportScopedAnkiCsv(scope = 'default') {
+  function exportScopedAnkiCsv(scope = 'default', exportOpts = {}) {
     const picked = pickExportWords(scope);
     if (!picked.length) return 0;
-    const esc = s => '"' + String(s || '').replace(/"/g, '""') + '"';
+    const m = masteryMap(), favs = favSet();
+    const cleanField = s => String(s ?? '').replace(/\r\n|\r|\n/g, ' ; ').replace(/\s{2,}/g, ' ').trim();
+    const esc = s => '"' + cleanField(s).replace(/"/g, '""') + '"';
     const rows = [
       '#separator:comma',
       '#html:false',
-      '#columns:Word,AltSpelling,IPA,Meaning,Definition,Collocation,ExampleEn,ExampleZh,Note,Chapter'
+      '#columns:Word,AltSpelling,IPA,Meaning,Definition,Collocation,ExampleEn,ExampleZh,Note,Chapter,Tags',
+      '#tags column:11'
     ];
     for (const w of picked) {
       const cols = collocationsOf(w);
       const ex = examplesOf(w)[0];
+      const rec = srsRecordOf(w.id);
+      const chTag = 'ch' + pad2(chapterNo.get(w.chapter)) + '_' + String(chapterName.get(w.chapter) || w.chapter).replace(/\s+/g, '_');
+      const tags = ['cijian', chTag];
+      if (rec.leech) tags.push('leech');
+      if (m[w.id]) tags.push(m[w.id]);
+      if (favs.has(w.id)) tags.push('fav');
+      if (noteOf(w).trim()) tags.push('note');
       rows.push([
         w.word,
         altSpellingsOf(w).join(' / '),
@@ -1336,12 +1887,15 @@
         cols.slice(0, 3).map(col => col.en + (col.zh ? ' — ' + col.zh : '')).join(' ; '),
         ex?.en || '',
         ex?.zh || '',
-        noteOf(w).trim().replace(/\n+/g, ' ; '),
-        chapterName.get(w.chapter)
+        noteOf(w).trim(),
+        chapterName.get(w.chapter) || '',
+        tags.join(' ')
       ].map(esc).join(','));
     }
     const suffix = scope && scope !== 'default' ? '-' + scope : '';
-    downloadFile('cijian-anki' + suffix + '-' + todayKey(0) + '.csv', '\uFEFF' + rows.join('\n'), 'text/csv;charset=utf-8');
+    const content = '\uFEFF' + rows.join('\r\n');
+    if (exportOpts?.returnContent) return { count: picked.length, content };
+    downloadFile('cijian-anki' + suffix + '-' + todayKey(0) + '.csv', content, 'text/csv;charset=utf-8');
     return picked.length;
   }
   function exportAnkiCsv() { return exportScopedAnkiCsv('default'); }
@@ -1366,7 +1920,7 @@
   const sfxRawPending = new Map();
   const sfxBufCache = new Map();
   const sfxBufPending = new Map();
-  let lastKeySampleIdx = -1, lastKeyAt = 0;
+  let lastKeySampleIdx = -1, lastKeyAt = 0, sfxPendingToken = 0;
 
   function base64ToArrayBuffer(b64) {
     const bin = atob(b64);
@@ -1378,9 +1932,9 @@
   function loadSfxBundle() {
     if (window.CIJIAN_SFX_BUNDLE) return Promise.resolve(window.CIJIAN_SFX_BUNDLE);
     if (!sfxBundlePromise) {
-      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=35', 'data-cijian-sfx-bundle')
+      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=37', 'data-cijian-sfx-bundle')
         .then(() => window.CIJIAN_SFX_BUNDLE || null)
-        .catch(() => null);
+        .catch(() => { sfxBundlePromise = null; return null; });
     }
     return sfxBundlePromise;
   }
@@ -1394,12 +1948,15 @@
     if (!sfxManifestPromise) {
       if (isFileProtocol) {
         sfxManifestPromise = loadSfxBundle()
-          .then(b => { sfxManifest = b?.manifest || null; return sfxManifest; });
+          .then(b => { sfxManifest = b?.manifest || null; if (!sfxManifest) sfxManifestPromise = null; return sfxManifest; });
       } else {
         sfxManifestPromise = fetch('./sounds/manifest.json')
-          .then(r => r.ok ? r.json() : null)
+          .then(r => {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          })
           .catch(() => loadSfxBundle().then(b => b?.manifest || null))
-          .then(m => { sfxManifest = m; return m; });
+          .then(m => { sfxManifest = m; if (!m) sfxManifestPromise = null; return m; });
       }
     }
     return sfxManifestPromise;
@@ -1421,7 +1978,12 @@
             return b64 ? base64ToArrayBuffer(b64) : null;
           })
         : fetch('./' + relUrl)
-            .then(r => r.ok ? r.arrayBuffer() : null)
+            .then(r => {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              const ct = r.headers?.get?.('content-type') || '';
+              if (ct && /text\/html/i.test(ct)) throw new Error('Unexpected HTML fallback');
+              return r.arrayBuffer();
+            })
             .catch(() => loadSfxBundle().then(b => {
               const b64 = b?.files?.[relUrl];
               return b64 ? base64ToArrayBuffer(b64) : null;
@@ -1461,6 +2023,10 @@
     sfxMaster.gain.setTargetAtTime(0.88 * v, sfxCtx.currentTime, 0.015);
   }
   function ensureSfx() {
+    if (sfxCtx && sfxCtx.state === 'closed') {
+      sfxCtx = null; sfxOut = null; sfxMaster = null; sfxNoiseBuf = null;
+      sfxBufCache.clear(); sfxBufPending.clear();
+    }
     if (!sfxCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
@@ -1481,7 +2047,9 @@
     } else {
       syncMasterVol();
     }
-    if (sfxCtx.state === 'suspended') sfxCtx.resume().catch(() => {});
+    if (sfxCtx.state === 'suspended' || sfxCtx.state === 'interrupted') {
+      sfxCtx.resume().catch(() => {});
+    }
     return sfxCtx;
   }
 
@@ -1507,6 +2075,7 @@
     g.gain.linearRampToValueAtTime(gain, t + 0.0015);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     src.connect(flt); flt.connect(g); g.connect(sfxOut);
+    src.onended = () => { try { src.disconnect(); flt.disconnect(); g.disconnect(); } catch (_) {} };
     src.start(t); src.stop(t + dur + 0.004);
   }
   function sfxTone(ctx, t, dur, f0, f1, gain, type = 'sine', lpFreq = 0) {
@@ -1518,14 +2087,16 @@
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(gain, t + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    let lp = null;
     if (lpFreq > 0) {
-      const lp = ctx.createBiquadFilter();
+      lp = ctx.createBiquadFilter();
       lp.type = 'lowpass'; lp.frequency.setValueAtTime(lpFreq, t);
       osc.connect(lp); lp.connect(g);
     } else {
       osc.connect(g);
     }
     g.connect(sfxOut);
+    osc.onended = () => { try { osc.disconnect(); lp?.disconnect(); g.disconnect(); } catch (_) {} };
     osc.start(t); osc.stop(t + dur + 0.008);
   }
 
@@ -1619,6 +2190,16 @@
             }
             break;
           }
+          case 'space':
+            if (style === 'pentatonic') {
+              playPentaStep(ctx, t, 0.14);
+            } else if (packBuf && pack?.space) {
+              playSprite(ctx, packBuf, pack.space, t, style === 'cherry' ? 0.62 : 0.70, 0.98 + Math.random() * 0.03);
+            } else {
+              sfxNoise(ctx, t, 0.011, 2100, 1.4, 0.14);
+              sfxTone(ctx, t, 0.032, 130, 62, 0.17, 'triangle', 620);
+            }
+            break;
           case 'back':
             if (style === 'pentatonic') {
               sfxTone(ctx, t, 0.09, 329.63, 261.63, 0.10, 'sine');
@@ -1662,18 +2243,34 @@
             break;
         }
       };
-      if (ctx.state === 'suspended') {
-        ctx.resume().then(fire).catch(() => {});
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+        const queuedAt = performance.now();
+        sfxPendingToken++;
+        const myToken = sfxPendingToken;
+        ctx.resume().then(() => {
+          // Drop stale queued SFX if AudioContext took >80ms to unlock, keeping only latest
+          if (myToken !== sfxPendingToken) return;
+          if (performance.now() - queuedAt > 80) return;
+          fire();
+        }).catch(() => {});
       } else {
         fire();
       }
     } catch (_) {}
   }
 
-  // Warm & unlock Web Audio on first pointer/key interaction so even the very first click uses decoded real samples
-  const unlockSfxOnce = () => { try { ensureSfx(); } catch (_) {} };
-  window.addEventListener('pointerdown', unlockSfxOnce, { once: true, passive: true, capture: true });
-  window.addEventListener('keydown', unlockSfxOnce, { once: true, passive: true, capture: true });
+  // Keep unlock listeners active until Web Audio reaches 'running' (avoids burning {once:true} on non-activating keys)
+  const unlockSfxUntilRunning = () => {
+    try {
+      const ctx = ensureSfx();
+      if (ctx && ctx.state === 'running') {
+        window.removeEventListener('pointerdown', unlockSfxUntilRunning, true);
+        window.removeEventListener('keydown', unlockSfxUntilRunning, true);
+      }
+    } catch (_) {}
+  };
+  window.addEventListener('pointerdown', unlockSfxUntilRunning, { passive: true, capture: true });
+  window.addEventListener('keydown', unlockSfxUntilRunning, { passive: true, capture: true });
 
   async function previewSfx(style = opts.sfxStyle) {
     try {
@@ -1698,7 +2295,8 @@
 
   const storeApi = Object.freeze({
     POS_KEY, ACT_KEY, SRS_KEY, MASTERY_KEY, SFX_STYLES,
-    ls, opts, saveOpts, loadData, pad2, todayKey,
+    ls, opts, saveOpts, loadData, pad2, todayKey, studyDayKey,
+    storageStatus, onStorageError, onSync,
     get chapters() { return chapters; },
     get words() { return words; },
     byChapter, byId, chapterName, chapterNo, chapterEn,
@@ -1706,7 +2304,7 @@
     noteOf, saveNote, saveMeanings, resetMeanings,
     spokenMeaning, plainMeaning, plainExtras, definitionEn, mediaUrl, haystack,
     favSet, toggleFav, progress, markSeenWord, seenCount,
-    masteryMap, srsMap, srsRecordOf, rateWord, clearWordRating, nextIntervalLabel,
+    masteryMap, srsMap, srsRecordOf, rateWord, clearWordRating, undoLastRating, canUndoRating, nextIntervalLabel,
     dueWords, nextDueInfo, hardWords, leechWords, forecastDays, memoryPyramid, masteredCountIn, masteryStats,
     bumpActivity, todayCount, streakDays, countAllNotes, countCustomMeanings, customMeaningIds,
     zhAudio, ensureZhManifest, stopAudio, playWord, onPlayState, get isPlaying() { return isPlaying; }, get lastAudioError() { return lastAudioError; }, sfx, previewSfx,

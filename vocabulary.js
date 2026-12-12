@@ -12,27 +12,33 @@
   const scopeAllBtn = byId('scope-all');
   const scopeFavBtn = byId('scope-favorites');
   let searchScope = 'chapter';
+  let allLimit = 200;
+  const ALL_PAGE_STEP = 200;
+
   const notesStore = window.CijianNotesStore;
   const meaningsStore = window.CijianSimpleMeaningsStore;
+  const zhAudio = window.CijianChineseAudio ? window.CijianChineseAudio.create({ endpoint: '' }) : null;
   const FAVORITES_KEY = 'wordspace.favorites.v1';
+
   const wordImages = new Map();
   if (dataset?.images && typeof dataset.images === 'object') {
     for (const [id, rel] of Object.entries(dataset.images)) {
       if (id && typeof rel === 'string' && rel) wordImages.set(id, rel);
     }
   } else if (window.location.protocol !== 'file:') {
-    fetch('./v30/course.json?v=35')
-      .then(res => res.ok ? res.json() : null)
+    fetch('./v30/course.json?v=37')
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
         for (const w of data?.course?.words || []) {
           if (w?.id && w.imageUrl) {
             wordImages.set(w.id, './v30/' + w.imageUrl.replace(/^\//, ''));
           }
         }
-        if (detailDialog?.open && detailEntry) updateDetailArt(detailEntry);
+        if (detailDialog?.open && detailEntry && !cancelDetailEditor) updateDetailArt(detailEntry);
       })
       .catch(() => {});
   }
+
   function getFavoritesSet() {
     try {
       const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
@@ -41,11 +47,17 @@
       return new Set();
     }
   }
+
   const words = byId('words');
   const chapterButton = byId('play-chapter');
+  const bilingualButton = byId('toggle-bilingual');
+  const chapterRateButton = byId('chapter-rate');
   const printButton = byId('print-chapter');
   const status = byId('audio-status');
   const tableScroller = document.querySelector('.table-scroller');
+  const loadMoreWrap = byId('load-more-wrap');
+  const loadMoreBtn = byId('load-more');
+  const loadAllBtn = byId('load-all');
   const editDialog = byId('word-editor');
   const detailDialog = byId('word-detail');
   const detailAudio = byId('detail-audio');
@@ -55,10 +67,12 @@
   const hideDetailWord = byId('hide-detail-word');
   const hideDetailMeaning = byId('hide-detail-meaning');
   const autoplay = byId('detail-autoplay');
+  const detailBilingual = byId('detail-bilingual');
   const repeatInput = byId('detail-repeat');
   const rateInput = byId('detail-rate');
   const pencilTemplate = byId('cell-edit-button');
   const hoverless = window.matchMedia('(hover: none)');
+  const printDialog = byId('print-studio');
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -67,31 +81,34 @@
     return element;
   }
 
-  if (!dataset?.chapters.length || !dataset.words.length) {
+  if (!dataset?.chapters?.length || !dataset.words?.length) {
     const empty = node('td', 'empty', '词库未能载入，请刷新页面。');
     empty.colSpan = 5;
-    words.append(node('tr'));
-    words.firstChild.append(empty);
+    const row = node('tr');
+    row.append(empty);
+    words.append(row);
     return;
   }
 
   const storageKey = 'cijian-vocabulary-chapter';
   const playbackKey = 'cijian-vocabulary-detail-playback';
   const pageParameters = new URLSearchParams(window.location.search);
-  // A separate key for each visit keeps Back and Forward independent, even across two visits to the same URL.
   const viewKey = history.state?.vocabularyViewKey || 'cijian-vocabulary-view:' + Date.now() + '-' + Math.random();
   if (!history.state?.vocabularyViewKey) history.replaceState({ ...history.state, vocabularyViewKey: viewKey }, '');
   let savedView;
   try {
     savedView = JSON.parse(sessionStorage.getItem(viewKey));
   } catch {
-    // The chapter link also works without session storage.
+    // View restoration still works without session storage.
   }
-  const playback = { auto: false, repeat: 1, rate: 1 };
+
+  const playback = { auto: false, repeat: 1, rate: 1, bilingual: false };
+  const RATE_CYCLE = [0.8, 1.0, 1.2, 1.5];
   const noteKey = id => 'cijian-vocabulary-note:' + id;
   const sensesKey = id => 'cijian-vocabulary-senses:' + id;
   const audio = new Audio();
   audio.preload = 'none';
+
   const chapterWords = new Map(dataset.chapters.map(entry => [entry.id, []]));
   const chapterItems = new Map();
   const rowAudio = new Map();
@@ -101,17 +118,22 @@
     { field: 'meaning', label: '中文意思', button: byId('toggle-meaning-column'), selector: '.sense-cell', redraw: renderSenses },
     { field: 'note', label: '笔记', button: byId('toggle-note-column'), selector: '.note', redraw: renderNote }
   ];
+  const mobileMaskButtons = Array.from(document.querySelectorAll('.mmb-btn[data-proxy-toggle]'));
+
   let visible = [];
   let current = null;
+  let currentPhase = null; // 'en' | 'zh'
   let sequence = null;
   let detailReading = null;
   let playGeneration = 0;
+  let phaseTimer = null;
   let detailEntry = null;
   let detailEntries = [];
   let detailOriginId = null;
   let detailScroll = null;
   let cancelDetailEditor = null;
   let draftChanged = null;
+  let savingDraft = false;
   let activeChapter = dataset.chapters[0].id;
   let desktopDirectoryOpen = true;
   let mobileDirectoryOpen = pageParameters.get('view') === 'chapters';
@@ -150,6 +172,10 @@
 
   if (savedView?.chapter === activeChapter) {
     search.value = savedView.search || '';
+    if (['all', 'favorites'].includes(savedView.searchScope)) searchScope = savedView.searchScope;
+    if (Number.isInteger(savedView.allLimit)) {
+      allLimit = Math.max(ALL_PAGE_STEP, Math.min(savedView.allLimit, allEntries.length));
+    }
     for (const field of Object.keys(hiddenFields)) hiddenFields[field] = savedView.hiddenFields?.[field] === true;
     desktopDirectoryOpen = savedView.desktopDirectoryOpen ?? desktopDirectoryOpen;
     mobileDirectoryOpen = savedView.mobileDirectoryOpen ?? mobileDirectoryOpen;
@@ -158,16 +184,20 @@
   try {
     const saved = JSON.parse(localStorage.getItem(playbackKey));
     playback.auto = saved?.auto === true;
-    if (Number.isSafeInteger(saved?.repeat) && saved.repeat > 0) playback.repeat = saved.repeat;
+    playback.bilingual = saved?.bilingual === true;
+    if (Number.isSafeInteger(saved?.repeat) && saved.repeat > 0) playback.repeat = Math.min(5, saved.repeat);
     if (Number.isFinite(saved?.rate) && saved.rate >= Number(rateInput.min) && saved.rate <= Number(rateInput.max)) {
       playback.rate = saved.rate;
     }
   } catch {
-    // The default playback settings are available without storage.
+    // Default playback settings remain available without storage.
   }
+
   autoplay.checked = playback.auto;
+  if (detailBilingual) detailBilingual.checked = playback.bilingual;
   repeatInput.value = String(playback.repeat);
   rateInput.value = String(playback.rate);
+  syncBilingualUI();
   updatePlaybackRate();
 
   for (const [index, entry] of dataset.chapters.entries()) {
@@ -175,7 +205,6 @@
     button.type = 'button';
     const num = node('span', 'chapter-num', String(index + 1).padStart(2, '0'));
     const label = node('span', 'chapter-name', entry.name || ('Chapter ' + (index + 1)));
-    button.dataset.chapterCode = 'Chapter ' + String(index + 1).padStart(2, '0');
     button.append(num, label, node('span', 'chapter-word-count', String(chapterWords.get(entry.id).length)));
     button.addEventListener('click', () => selectChapter(entry.id));
     chapterItems.set(entry.id, button);
@@ -183,11 +212,28 @@
   }
   chapterItems.get(activeChapter).setAttribute('aria-current', 'true');
 
-  const normalize = value => value.normalize('NFKC').trim().replace(/[’‘]/g, "'")
+  const normalize = value => String(value || '').normalize('NFKC').trim().replace(/[’‘]/g, "'")
     .replace(/\s+/g, ' ').toLowerCase();
   const wordLabel = entry => hiddenFields.word
     ? '第 ' + entry.number + ' 词'
     : entry.word;
+
+  function syncBilingualUI() {
+    if (bilingualButton) {
+      bilingualButton.setAttribute('aria-pressed', String(playback.bilingual));
+      bilingualButton.setAttribute('aria-label', '中英双语朗读');
+      bilingualButton.title = playback.bilingual
+        ? '已开启中英双语朗读（点击切回仅英文）'
+        : '点击开启中英双语朗读（英语后自动播报中文释义）';
+    }
+    if (detailBilingual) detailBilingual.checked = playback.bilingual;
+  }
+
+  function setBilingual(enabled) {
+    playback.bilingual = Boolean(enabled);
+    syncBilingualUI();
+    storePlayback();
+  }
 
   function setRowAudio(entry, playing) {
     if (detailEntry?.id === entry.id) {
@@ -197,7 +243,8 @@
     }
     const button = rowAudio.get(entry.id);
     if (!button) return;
-    button.closest('tr').classList.toggle('playing', playing);
+    const tr = button.closest('tr');
+    if (tr) tr.classList.toggle('playing', playing);
     button.setAttribute('aria-pressed', String(playing));
     button.setAttribute('aria-label', (playing ? '停止 ' : '播放 ') + wordLabel(entry) + ' 的读音');
   }
@@ -205,20 +252,39 @@
   function chapterPlayIdleLabel() {
     if (normalize(search.value)) return '朗读结果';
     if (searchScope === 'favorites') return '朗读收藏';
-    if (searchScope === 'all') return '朗读当前列表';
+    if (searchScope === 'all') return '朗读列表';
     return '全章朗读';
   }
+
   function setChapterPlaying(playing) {
     chapterButton.setAttribute('aria-pressed', String(playing));
     chapterButton.querySelector('use').setAttribute('href', playing ? '#icon-stop' : '#icon-play');
     chapterButton.lastElementChild.textContent = playing ? '停止朗读' : chapterPlayIdleLabel();
   }
 
+  function clearPhaseTimer() {
+    if (phaseTimer != null) {
+      clearTimeout(phaseTimer);
+      phaseTimer = null;
+    }
+  }
+
+  function cancelSpeechSynthesis() {
+    try {
+      if (window.speechSynthesis?.speaking || window.speechSynthesis?.pending) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {}
+  }
+
   function stopAudio() {
     playGeneration += 1;
+    clearPhaseTimer();
+    cancelSpeechSynthesis();
     audio.pause();
     if (current) setRowAudio(current, false);
     current = null;
+    currentPhase = null;
     sequence = null;
     detailReading = null;
     setChapterPlaying(false);
@@ -226,23 +292,156 @@
 
   function audioFailure(generation) {
     if (generation !== playGeneration) return;
+    if (currentPhase === 'zh' && current) {
+      // Fall back silently to Web Speech or continue sequence instead of aborting playback
+      const fallbackText = spokenZhCandidates(current)[0];
+      if (fallbackText) {
+        speakZhFallback(fallbackText, generation, () => advanceAfterWord(generation));
+      } else {
+        advanceAfterWord(generation);
+      }
+      return;
+    }
     stopAudio();
     status.classList.remove('sr-only');
     status.textContent = '这条音频未能播放，请重试。';
     if (detailDialog.open) byId('detail-audio-status').textContent = status.textContent;
   }
 
-  function play(entry) {
-    const generation = ++playGeneration;
-    if (current) setRowAudio(current, false);
+  function spokenZhCandidates(entry) {
+    const list = [];
+    const senses = getSenses(entry);
+    const fullJoined = senses.map(s => (s.meaning || '').trim()).filter(Boolean).join('；');
+    if (fullJoined) list.push(fullJoined);
+    const first = (senses[0]?.meaning || '').trim();
+    if (first && !list.includes(first)) list.push(first);
+    const revGroups = window.cijianChapterReview?.[entry.id]?.groups;
+    if (Array.isArray(revGroups) && revGroups.length) {
+      const g0 = (revGroups[0]?.glosses || []).join('；').trim();
+      if (g0 && !list.includes(g0)) list.push(g0);
+    }
+    return list;
+  }
+
+  async function resolveChineseUrl(entry) {
+    if (!zhAudio || !zhAudio.hasChinese(entry)) return null;
+    const candidates = spokenZhCandidates(entry);
+    for (const text of candidates) {
+      try {
+        const url = await zhAudio.prepare(entry, text);
+        if (url) return url;
+      } catch {
+        // Try next candidate
+      }
+    }
+    return null;
+  }
+
+  function speakZhFallback(text, generation, onDone) {
+    if (generation !== playGeneration) return;
+    if (!text || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance !== 'function') {
+      phaseTimer = setTimeout(() => {
+        if (generation === playGeneration) onDone();
+      }, 140);
+      return;
+    }
+    try {
+      cancelSpeechSynthesis();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'zh-CN';
+      utter.rate = Math.min(1.8, Math.max(0.65, playback.rate));
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (generation === playGeneration) onDone();
+      };
+      utter.onend = done;
+      utter.onerror = done;
+      window.speechSynthesis.speak(utter);
+      // Safety guard in case browser suppresses speechSynthesis events
+      phaseTimer = setTimeout(done, Math.max(2500, text.length * 420));
+    } catch {
+      phaseTimer = setTimeout(() => {
+        if (generation === playGeneration) onDone();
+      }, 140);
+    }
+  }
+
+  function scrollRowIntoViewIfSequence(entry) {
+    if (!sequence) return;
+    const tr = rowAudio.get(entry.id)?.closest('tr');
+    if (!tr) return;
+    try {
+      tr.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } catch {}
+  }
+
+  function playEnglish(entry, generation) {
+    if (generation !== playGeneration) return;
+    if (current && current.id !== entry.id) setRowAudio(current, false);
     current = entry;
+    currentPhase = 'en';
     setRowAudio(entry, true);
+    scrollRowIntoViewIfSequence(entry);
     status.classList.add('sr-only');
     status.textContent = '正在播放' + wordLabel(entry);
     byId('detail-audio-status').textContent = '';
-    audio.src = entry.audio;
-    audio.playbackRate = detailReading ? playback.rate : 1;
+
+    if (playback.bilingual && sequence && zhAudio) {
+      zhAudio.warm(sequence.entries, sequence.index, e => spokenZhCandidates(e)[0] || '');
+    }
+
+    const src = (zhAudio && zhAudio.englishUrl({ id: entry.id, audioUrl: entry.audio })) || entry.audio;
+    audio.src = src;
+    audio.playbackRate = playback.rate;
     audio.play().catch(() => audioFailure(generation));
+  }
+
+  async function playChinesePhase(entry, generation) {
+    if (generation !== playGeneration) return;
+    currentPhase = 'zh';
+    const zhUrl = await resolveChineseUrl(entry);
+    if (generation !== playGeneration) return;
+    if (zhUrl) {
+      audio.src = zhUrl;
+      audio.playbackRate = Math.min(1.5, Math.max(0.75, playback.rate));
+      audio.play().catch(() => audioFailure(generation));
+      return;
+    }
+    const text = spokenZhCandidates(entry)[0];
+    if (text) {
+      speakZhFallback(text, generation, () => advanceAfterWord(generation));
+    } else {
+      advanceAfterWord(generation);
+    }
+  }
+
+  function advanceAfterWord(generation) {
+    if (generation !== playGeneration) return;
+    clearPhaseTimer();
+    if (detailReading && detailReading.started < playback.repeat && current) {
+      detailReading.started += 1;
+      const entry = current;
+      phaseTimer = setTimeout(() => playEnglish(entry, generation), 260);
+      return;
+    }
+    if (sequence) {
+      const next = sequence.entries[++sequence.index];
+      if (next) {
+        phaseTimer = setTimeout(() => playEnglish(next, generation), playback.bilingual ? 360 : 240);
+        return;
+      }
+    }
+    stopAudio();
+    status.textContent = '朗读结束';
+  }
+
+  function play(entry) {
+    const generation = ++playGeneration;
+    clearPhaseTimer();
+    cancelSpeechSynthesis();
+    playEnglish(entry, generation);
   }
 
   function toggleAudio(entry) {
@@ -265,24 +464,31 @@
   }
 
   function updatePlaybackRate() {
-    playback.rate = rateInput.valueAsNumber;
-    byId('detail-rate-value').textContent = playback.rate.toFixed(1) + '×';
-    if (detailReading) audio.playbackRate = playback.rate;
+    const val = Number(rateInput.value);
+    if (Number.isFinite(val) && val > 0) playback.rate = val;
+    const label = playback.rate.toFixed(1) + '×';
+    byId('detail-rate-value').textContent = label;
+    if (chapterRateButton) {
+      chapterRateButton.textContent = label;
+      chapterRateButton.setAttribute('aria-label', '当前朗读语速 ' + label + '，点击切换');
+    }
+    if (current) {
+      audio.playbackRate = currentPhase === 'zh'
+        ? Math.min(1.5, Math.max(0.75, playback.rate))
+        : playback.rate;
+    }
   }
 
   audio.addEventListener('ended', () => {
     if (!audio.ended || !current) return;
-    if (detailReading && detailReading.started < playback.repeat) {
-      detailReading.started += 1;
-      play(current);
+    const generation = playGeneration;
+    const entry = current;
+    if (currentPhase === 'en' && playback.bilingual) {
+      clearPhaseTimer();
+      phaseTimer = setTimeout(() => playChinesePhase(entry, generation), 180);
       return;
     }
-    const next = sequence?.entries[++sequence.index];
-    if (next) play(next);
-    else {
-      stopAudio();
-      status.textContent = '朗读结束';
-    }
+    advanceAfterWord(generation);
   });
 
   chapterButton.addEventListener('click', () => {
@@ -293,6 +499,17 @@
     sequence = { entries, index: 0 };
     setChapterPlaying(true);
     play(entries[0]);
+  });
+
+  bilingualButton?.addEventListener('click', () => setBilingual(!playback.bilingual));
+  detailBilingual?.addEventListener('change', () => setBilingual(detailBilingual.checked));
+
+  chapterRateButton?.addEventListener('click', () => {
+    const idx = RATE_CYCLE.findIndex(r => Math.abs(r - playback.rate) < 0.05);
+    const nextRate = RATE_CYCLE[(idx + 1) % RATE_CYCLE.length];
+    rateInput.value = String(nextRate);
+    updatePlaybackRate();
+    storePlayback();
   });
 
   function getSenses(entry) {
@@ -314,13 +531,13 @@
         return saved;
       }
     } catch {
-      // Use the book's definitions if saved edits cannot be read.
+      // Use book definitions if saved edits cannot be read.
     }
     return window.CIJIAN_PERSONAL_EDITS?.[entry.id]?.senses ?? dataset.edits?.[entry.id]?.senses ?? entry.senses ?? [];
   }
 
   function mayDiscardDraft() {
-    return !draftChanged?.() || window.confirm('放弃尚未保存的修改？');
+    return !savingDraft && (!draftChanged?.() || window.confirm('放弃尚未保存的修改？'));
   }
 
   function warnOnLeaving(event) {
@@ -358,13 +575,22 @@
       }
     });
     cancel.addEventListener('click', () => closeEditor(false));
-    form.addEventListener('submit', event => {
+    form.addEventListener('submit', async event => {
       event.preventDefault();
+      if (savingDraft) return;
+      savingDraft = true;
+      form.inert = true;
       try {
-        saveValue();
-      } catch {
-        error.textContent = '保存失败，请检查浏览器存储后重试。';
+        await saveValue();
+      } catch (reason) {
+        error.textContent = reason instanceof DOMException
+          ? '保存失败，请检查浏览器存储后重试。'
+          : reason?.message || '保存失败，请重试。';
         return;
+      } finally {
+        savingDraft = false;
+        form.inert = false;
+        if (error.textContent) save.focus();
       }
       closeEditor(true);
     });
@@ -419,16 +645,21 @@
     return cell;
   }
 
+  // P0 FIX: Query .detail-section descendants safely (was detailBody.children -> undefined crash!)
   function showCellEditor(title, entry, cell, redraw, makeForm) {
     if (detailDialog.contains(cell)) {
       if (cancelDetailEditor) return;
-      const otherSection = Array.from(detailBody.children).find(section => !section.contains(cell));
+      const otherSections = Array.from(detailBody.querySelectorAll('.detail-section'))
+        .filter(section => !section.contains(cell));
+      const artEl = byId('detail-art');
+      const artWasVisible = Boolean(artEl && !artEl.hidden);
       const readingPosition = detailBody.scrollTop;
       const close = saved => {
         clearDraft();
         cancelDetailEditor = null;
         detailBody.classList.remove('editing-detail');
-        otherSection.hidden = false;
+        for (const section of otherSections) section.hidden = false;
+        if (artEl && artWasVisible) artEl.hidden = false;
         redraw(cell, entry);
         cell.scrollTop = 0;
         detailBody.scrollTop = readingPosition;
@@ -440,7 +671,8 @@
       form.setAttribute('aria-label', title);
       cancelDetailEditor = () => close(false);
       cell.replaceChildren(form);
-      otherSection.hidden = true;
+      for (const section of otherSections) section.hidden = true;
+      if (artEl) artEl.hidden = true;
       detailBody.classList.add('editing-detail');
       detailBody.scrollTop = 0;
       syncDetailControls();
@@ -479,14 +711,22 @@
 
   function renderNote(cell, entry) {
     const note = readNote(entry.id);
-    if (hiddenFields.note && cell.classList.contains('note')) {
-      const content = node('span', 'note-text', note || '还没有笔记');
+    const inTable = cell.classList.contains('note');
+    if (inTable) cell.classList.toggle('is-empty-note', !note);
+    if (hiddenFields.note && inTable) {
+      if (!note) {
+        const placeholder = node('span', 'note-empty-placeholder', '—');
+        placeholder.setAttribute('aria-label', '暂无笔记');
+        cell.replaceChildren(placeholder);
+        return;
+      }
+      const content = node('span', 'note-text', note);
       cell.replaceChildren(coveredAnswer('note-cover', content, '第 ' + entry.number + ' 词的笔记'));
       return;
     }
     const edit = pencil(entry, note ? '编辑笔记' : '添加笔记', () => openNoteEditor(cell, entry), cell);
-    const content = note ? node('span', 'note-text', note) :
-      detailDialog.contains(cell) ? node('span', 'detail-empty', '还没有笔记') : null;
+    const content = note ? node('span', 'note-text', note)
+      : detailDialog.contains(cell) ? node('span', 'detail-empty', '还没有笔记') : null;
     cell.replaceChildren(content ? textWithPencil(content, edit) : edit);
   }
 
@@ -497,10 +737,12 @@
     input.value = readNote(entry.id);
     input.setAttribute('aria-label', '笔记');
     showCellEditor('编辑笔记', entry, cell, renderNote, close =>
-      editorForm('note-editor', [input], () => {
+      editorForm('note-editor', [input], async () => {
         const clean = input.value.trim() ? input.value : '';
-        localStorage.setItem(noteKey(entry.id), clean);
-        notesStore?.save(entry.id, clean).catch(() => {});
+        if (notesStore) await notesStore.save(entry.id, clean);
+        // Preserve a cleared note over a bundled default without duplicating saved notes.
+        if (!notesStore || !clean) localStorage.setItem(noteKey(entry.id), clean);
+        else localStorage.removeItem(noteKey(entry.id));
       }, close));
   }
 
@@ -592,10 +834,9 @@
     });
     renderFields();
     showCellEditor('编辑中文释义', entry, cell, renderSenses, close =>
-      editorForm('sense-editor', [fields], () => {
+      editorForm('sense-editor', [fields], async () => {
         const saved = draft.map(sense => ({ pos: sense.pos.trim(), meaning: sense.meaning.trim() }))
           .filter(sense => sense.meaning);
-        localStorage.setItem(sensesKey(entry.id), JSON.stringify(saved));
         if (meaningsStore) {
           if (saved.length) {
             const grouped = [];
@@ -604,22 +845,34 @@
               if (existing) existing.text += '；' + s.meaning;
               else grouped.push({ pos: s.pos, text: s.meaning });
             }
-            meaningsStore.saveGroups(entry, grouped).catch(() => {});
+            await meaningsStore.saveGroups(entry, grouped);
           } else {
-            meaningsStore.reset(entry).catch(() => {});
+            await meaningsStore.reset(entry);
           }
         }
+        if (meaningsStore) localStorage.removeItem(sensesKey(entry.id));
+        else localStorage.setItem(sensesKey(entry.id), JSON.stringify(saved));
       }, close, [add]));
   }
 
   function renderWord(cell, entry) {
     if (hiddenFields.word) {
+      const stack = node('span', 'headword-stack');
       const value = node('span', '', entry.word);
       value.lang = 'en-US';
-      cell.replaceChildren(coveredAnswer('word-text', value, '第 ' + entry.number + ' 词的英文'));
+      stack.append(value);
+      if (entry.ipa) {
+        const ipa = node('span', 'word-ipa', entry.ipa);
+        ipa.lang = 'en-US';
+        stack.append(ipa);
+      }
+      cell.replaceChildren(
+        coveredAnswer('word-text', stack, '第 ' + entry.number + ' 词的英文', [entry.word, entry.ipa].filter(Boolean).join(' '))
+      );
       return;
     }
 
+    const stack = node('div', 'headword-stack');
     const button = node('button', 'word-text', entry.word);
     button.type = 'button';
     button.lang = 'en-US';
@@ -627,7 +880,13 @@
     button.setAttribute('aria-controls', 'word-detail');
     if (entry.ipa) button.title = entry.ipa;
     button.addEventListener('click', () => openDetail(entry));
-    cell.replaceChildren(button);
+    stack.append(button);
+    if (entry.ipa) {
+      const ipa = node('span', 'word-ipa', entry.ipa);
+      ipa.lang = 'en-US';
+      stack.append(ipa);
+    }
+    cell.replaceChildren(stack);
   }
 
   function syncDetailControls() {
@@ -652,11 +911,14 @@
 
   function renderDetailHeading(entry) {
     const title = byId('detail-word');
+    byId('detail-image').alt = hideDetailWord.checked ? '单词插画' : entry.word + ' 插画';
     title.lang = hideDetailWord.checked ? 'zh-CN' : 'en-US';
     if (hideDetailWord.checked) {
       const value = node('span', '', entry.word);
       value.lang = 'en-US';
-      title.replaceChildren(coveredAnswer('detail-word-cover', value, '英文和音标', [entry.word, entry.ipa].filter(Boolean).join('，')));
+      title.replaceChildren(
+        coveredAnswer('detail-word-cover', value, '英文和音标', [entry.word, entry.ipa].filter(Boolean).join('，'))
+      );
     } else {
       title.textContent = entry.word;
     }
@@ -669,7 +931,6 @@
     const src = wordImages.get(entry.id);
     if (src) {
       img.src = src;
-      img.alt = entry.word + ' 插画';
       art.hidden = false;
     } else {
       art.hidden = true;
@@ -681,7 +942,9 @@
     detailEntry = entry;
     renderDetailHeading(entry);
     const meta = chapterMeta.get(entry.chapter);
-    byId('detail-chapter').textContent = meta ? ('Chapter ' + meta.code + ' · ' + meta.name) : byId('current-chapter').textContent;
+    byId('detail-chapter').textContent = meta
+      ? (meta.code + ' · ' + meta.name)
+      : byId('current-chapter').textContent;
     byId('detail-result-scope').hidden = !normalize(search.value);
     byId('detail-ipa').textContent = entry.ipa || '';
     byId('detail-ipa').hidden = !entry.ipa;
@@ -755,6 +1018,7 @@
     const meaning = node('td', 'sense-cell');
     renderSenses(meaning, entry);
     row.append(meaning);
+
     const note = node('td', 'note');
     renderNote(note, entry);
     row.append(note);
@@ -768,19 +1032,25 @@
       || normalize(readNote(entry.id)).includes(keyword);
   }
 
-  function setSearchScope(nextScope) {
-    if (nextScope === searchScope) return;
-    searchScope = nextScope;
+  function syncSearchScope() {
     scopeChapterBtn?.setAttribute('aria-pressed', String(searchScope === 'chapter'));
     scopeAllBtn?.setAttribute('aria-pressed', String(searchScope === 'all'));
     scopeFavBtn?.setAttribute('aria-pressed', String(searchScope === 'favorites'));
-    search.placeholder = searchScope === 'all'
-      ? '搜索全书 3,623 词、释义或笔记'
-      : searchScope === 'favorites'
-        ? '在我的收藏中搜索'
-        : '搜索本章单词、释义或笔记';
+    search.placeholder = narrowScreen.matches ? '查词或笔记' : '搜索单词、释义或笔记';
+  }
+
+  function resetResults() {
+    stopAudio();
+    allLimit = ALL_PAGE_STEP;
+    syncSearchScope();
     render();
-    tableScroller.scrollTop = 0;
+    tableScroller.scrollTo(0, 0);
+  }
+
+  function setSearchScope(nextScope) {
+    if (nextScope === searchScope) return;
+    searchScope = nextScope;
+    resetResults();
   }
 
   function render() {
@@ -794,20 +1064,35 @@
         ? allEntries.filter(entry => favSet.has(entry.id))
         : chapterWords.get(activeChapter);
     const matched = keyword ? source.filter(entry => matchesSearch(entry, keyword)) : source;
-    const capped = inAll && !keyword ? matched.slice(0, 200) : matched;
-    visible = capped;
-    const activeBtn = chapterItems.get(activeChapter);
+    const truncated = inAll && matched.length > allLimit;
+    visible = truncated ? matched.slice(0, allLimit) : matched;
+
+    const chapter = chapterMeta.get(activeChapter);
     byId('current-chapter').textContent = inAll
       ? '全书词库'
       : inFav
         ? '我的收藏'
-        : (activeBtn.dataset.chapterCode ? activeBtn.dataset.chapterCode + ' · ' : '')
-          + activeBtn.querySelector('.chapter-name').textContent;
-    byId('chapter-status').textContent = inAll && !keyword
-      ? '显示前 200 / ' + matched.length.toLocaleString('zh-CN') + ' 词 · 输入关键词检索全书'
+        : chapter.code + ' · ' + chapter.name;
+    byId('chapter-status').textContent = truncated
+      ? '已显示 ' + visible.length.toLocaleString('zh-CN') + ' / ' + matched.length.toLocaleString('zh-CN') + ' 词'
       : (keyword ? '找到 ' : '') + matched.length.toLocaleString('zh-CN') + ' 词';
+
     chapterButton.disabled = !visible.length;
+    if (printButton) printButton.disabled = !visible.length;
     if (!sequence) setChapterPlaying(false);
+
+    if (loadMoreWrap && loadMoreBtn && loadAllBtn) {
+      if (truncated) {
+        const remaining = matched.length - visible.length;
+        const step = Math.min(ALL_PAGE_STEP, remaining);
+        loadMoreBtn.textContent = '再加载 ' + step + ' 词（剩余 ' + remaining.toLocaleString('zh-CN') + ' 词）';
+        loadAllBtn.textContent = '展开全部 ' + matched.length.toLocaleString('zh-CN') + ' 词';
+        loadMoreWrap.hidden = false;
+      } else {
+        loadMoreWrap.hidden = true;
+      }
+    }
+
     rowAudio.clear();
     const fragment = document.createDocumentFragment();
     if (visible.length) {
@@ -825,7 +1110,7 @@
     } else {
       const row = node('tr');
       const empty = node('td', 'empty', inFav
-        ? (keyword ? '收藏中没有匹配的单词' : '还没有收藏的单词，可在「逐词学习」中点星标收藏')
+        ? (keyword ? '收藏中没有匹配的单词' : '还没有收藏的单词，可在「词卡学习」中点星标收藏')
         : inAll ? '全书没有匹配的单词' : '本章没有匹配的单词');
       empty.colSpan = 5;
       row.append(empty);
@@ -861,7 +1146,7 @@
 
   function saveView() {
     const view = {
-      chapter: activeChapter, search: search.value, hiddenFields, desktopDirectoryOpen, mobileDirectoryOpen,
+      chapter: activeChapter, search: search.value, searchScope, allLimit, hiddenFields, desktopDirectoryOpen, mobileDirectoryOpen,
       top: tableScroller.scrollTop, left: tableScroller.scrollLeft
     };
     if (detailDialog.open && detailEntry) {
@@ -873,35 +1158,20 @@
     try {
       sessionStorage.setItem(viewKey, JSON.stringify(view));
     } catch {
-      // Storage can be unavailable when opening the standalone file.
+      // Storage may be unavailable in restricted contexts.
     }
   }
 
   function selectChapter(chapterId) {
-    if (searchScope !== 'chapter') {
-      searchScope = 'chapter';
-      scopeChapterBtn?.setAttribute('aria-pressed', 'true');
-      scopeAllBtn?.setAttribute('aria-pressed', 'false');
-      scopeFavBtn?.setAttribute('aria-pressed', 'false');
-    }
-    if (chapterId === activeChapter) {
-      render();
-      if (narrowScreen.matches) setDirectoryOpen(false);
-      return;
-    }
+    searchScope = 'chapter';
     chapterItems.get(activeChapter).removeAttribute('aria-current');
     activeChapter = chapterId;
     chapterItems.get(activeChapter).setAttribute('aria-current', 'true');
     try {
       localStorage.setItem(storageKey, activeChapter);
-    } catch {
-      // Chapter selection still works when storage is unavailable.
-    }
-    stopAudio();
+    } catch {}
     search.value = '';
-    tableScroller.scrollLeft = 0;
-    tableScroller.scrollTop = 0;
-    render();
+    resetResults();
     if (narrowScreen.matches) setDirectoryOpen(false);
     window.scrollTo(0, 0);
     const url = new URL(location.href);
@@ -912,26 +1182,272 @@
     history.replaceState(history.state, '', url);
   }
 
+  function syncColumnUI(field) {
+    const toggle = columnToggles.find(t => t.field === field);
+    if (!toggle) return;
+    const hidden = hiddenFields[field];
+    const action = hidden ? '显示全部' : '隐藏';
+    toggle.button.setAttribute('aria-pressed', String(hidden));
+    toggle.button.setAttribute('aria-label', action + toggle.label);
+    toggle.button.title = action + toggle.label;
+    toggle.button.querySelector('use').setAttribute('href', hidden ? '#icon-eye-off' : '#icon-eye');
+    for (const btn of mobileMaskButtons) {
+      if (btn.dataset.proxyToggle === field) btn.setAttribute('aria-pressed', String(hidden));
+    }
+  }
+
+  function redrawColumn(field) {
+    const toggle = columnToggles.find(t => t.field === field);
+    if (!toggle) return;
+    for (const entry of visible) {
+      const row = rowAudio.get(entry.id)?.closest('tr');
+      if (!row) continue;
+      const cell = row.querySelector(toggle.selector);
+      if (cell) toggle.redraw(cell, entry);
+      if (field === 'word') setRowAudio(entry, current?.id === entry.id);
+    }
+    if (field === 'word' && current) status.textContent = '正在播放' + wordLabel(current);
+  }
+
+  function toggleColumnMask(field) {
+    hiddenFields[field] = !hiddenFields[field];
+    syncColumnUI(field);
+    redrawColumn(field);
+  }
+
+  /* ================= A4 PRINT STUDIO & ANTI-SPOILER ENGINE ================= */
+  const PRINT_PRESETS = {
+    'dictation-en': {
+      label: 'A4 双栏 · 默英文自测卷',
+      cols: 2, maskWord: true, maskMeaning: false, ipa: false, checks: true, hideNotes: true, meta: true
+    },
+    'dictation-zh': {
+      label: 'A4 双栏 · 默中文自测卷',
+      cols: 2, maskWord: false, maskMeaning: true, ipa: true, checks: true, hideNotes: true, meta: true
+    },
+    'compact-2col': {
+      label: 'A4 双栏 · 便携速记表',
+      cols: 2, maskWord: false, maskMeaning: false, ipa: true, checks: false, hideNotes: true, meta: false
+    },
+    'full-notes': {
+      label: 'A4 单栏 · 归档复盘表',
+      cols: 1, maskWord: null, maskMeaning: null, ipa: true, checks: false, hideNotes: false, meta: false
+    }
+  };
+
+  let activePresetKey = 'dictation-en';
+  let studioPrinting = false;
+  let savedHiddenBeforePrint = null;
+
+  const psPresetBtns = printDialog ? Array.from(printDialog.querySelectorAll('.ps-preset[data-preset]')) : [];
+  const psOptIpa = byId('ps-opt-ipa');
+  const psOptChecks = byId('ps-opt-checks');
+  const psOptHideNotes = byId('ps-opt-hide-notes');
+  const psOptMeta = byId('ps-opt-meta');
+  const psEstimate = byId('ps-estimate');
+  const psScopeSummary = byId('ps-scope-summary');
+
+  function formatTodayDate() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function updatePrintStudioEstimate() {
+    if (!psEstimate) return;
+    const preset = PRINT_PRESETS[activePresetKey] || PRINT_PRESETS['dictation-en'];
+    const count = visible.length;
+    const perPage = preset.cols === 2 ? (psOptIpa?.checked ? 54 : 62) : 24;
+    const pages = Math.max(1, Math.ceil(count / perPage));
+    psEstimate.textContent = '预计约 ' + pages + ' 页 A4 · ' + (preset.cols === 2 ? '双栏省纸' : '单栏完整') + ' · 省墨黑白优化';
+  }
+
+  function selectPrintPreset(key) {
+    const preset = PRINT_PRESETS[key];
+    if (!preset) return;
+    activePresetKey = key;
+    for (const btn of psPresetBtns) {
+      btn.setAttribute('aria-checked', String(btn.dataset.preset === key));
+    }
+    const maskWord = preset.maskWord ?? hiddenFields.word;
+    if (psOptIpa) {
+      psOptIpa.checked = preset.ipa && !maskWord;
+      psOptIpa.disabled = maskWord;
+      psOptIpa.closest('.ps-opt')?.classList.toggle('is-disabled', maskWord);
+    }
+    if (psOptChecks) psOptChecks.checked = preset.checks;
+    if (psOptHideNotes) {
+      const lockNotes = preset.cols === 2 || maskWord;
+      psOptHideNotes.checked = preset.hideNotes || lockNotes || hiddenFields.note || hiddenFields.meaning;
+      psOptHideNotes.disabled = lockNotes;
+      psOptHideNotes.closest('.ps-opt')?.classList.toggle('is-disabled', lockNotes);
+    }
+    if (psOptMeta) psOptMeta.checked = preset.meta;
+    updatePrintStudioEstimate();
+  }
+
+  function fillPrintHeader(modeLabel) {
+    const titleEl = byId('print-sheet-title');
+    const modeEl = byId('print-sheet-mode');
+    const dateEl = byId('print-sheet-date');
+    const countEl = byId('print-sheet-count');
+    if (titleEl) titleEl.textContent = byId('current-chapter')?.textContent || '雅思词汇真经';
+    if (modeEl) modeEl.textContent = modeLabel;
+    if (dateEl) dateEl.textContent = formatTodayDate();
+    if (countEl) {
+      const kw = normalize(search.value);
+      countEl.textContent = (kw && !hiddenFields.word && !hiddenFields.meaning && !hiddenFields.note
+        ? '筛选 "' + search.value.trim() + '" · ' : '') + '共 ' + visible.length.toLocaleString('zh-CN') + ' 词';
+    }
+  }
+
+  function openPrintStudio() {
+    stopAudio();
+    if (!printDialog) {
+      window.print();
+      return;
+    }
+    // Default smartly to user's current screen mask state if they already hid a column
+    const initialPreset = hiddenFields.word ? 'dictation-en'
+      : hiddenFields.meaning ? 'dictation-zh'
+        : activePresetKey;
+    if (psScopeSummary) {
+      psScopeSummary.textContent = (byId('current-chapter')?.textContent || '') + ' · 当前列表共 '
+        + visible.length.toLocaleString('zh-CN') + ' 词';
+    }
+    selectPrintPreset(initialPreset);
+    printDialog.showModal();
+  }
+
+  function executeStudioPrint() {
+    const preset = PRINT_PRESETS[activePresetKey] || PRINT_PRESETS['dictation-en'];
+    studioPrinting = true;
+    savedHiddenBeforePrint = { ...hiddenFields };
+
+    const targetWord = preset.maskWord === null ? hiddenFields.word : preset.maskWord;
+    const targetMeaning = preset.maskMeaning === null ? hiddenFields.meaning : preset.maskMeaning;
+    const hideNotes = Boolean(psOptHideNotes?.checked || preset.cols === 2 || targetWord);
+
+    if (hiddenFields.word !== targetWord) {
+      hiddenFields.word = targetWord;
+      redrawColumn('word');
+    }
+    if (hiddenFields.meaning !== targetMeaning) {
+      hiddenFields.meaning = targetMeaning;
+      redrawColumn('meaning');
+    }
+    if (hiddenFields.note !== hideNotes) {
+      hiddenFields.note = hideNotes;
+      redrawColumn('note');
+    }
+
+    document.body.dataset.printCols = String(preset.cols);
+    document.body.dataset.printIpa = String(Boolean(psOptIpa?.checked));
+    document.body.dataset.printChecks = String(Boolean(psOptChecks?.checked));
+    document.body.dataset.printNotes = String(!hideNotes && preset.cols !== 2);
+    document.body.dataset.printMeta = String(Boolean(psOptMeta?.checked));
+    fillPrintHeader(preset.label);
+
+    printDialog.close();
+    requestAnimationFrame(() => window.print());
+  }
+
+  function restoreAfterPrint() {
+    if (savedHiddenBeforePrint) {
+      for (const field of ['word', 'meaning', 'note']) {
+        if (hiddenFields[field] !== savedHiddenBeforePrint[field]) {
+          hiddenFields[field] = savedHiddenBeforePrint[field];
+          syncColumnUI(field);
+          redrawColumn(field);
+        }
+      }
+      savedHiddenBeforePrint = null;
+    }
+    studioPrinting = false;
+    delete document.body.dataset.printCols;
+    delete document.body.dataset.printIpa;
+    delete document.body.dataset.printChecks;
+    delete document.body.dataset.printNotes;
+    delete document.body.dataset.printMeta;
+  }
+
+  // Fallback for direct Ctrl+P: automatically populate header + enforce anti-spoiler note guard
+  window.addEventListener('beforeprint', () => {
+    if (studioPrinting) return;
+    const isDictation = hiddenFields.word || hiddenFields.meaning;
+    const modeLabel = hiddenFields.word
+      ? '默英文自测卷（已自动隐藏笔记防剧透）'
+      : hiddenFields.meaning
+        ? '默中文自测卷'
+        : '词汇表打印稿';
+    document.body.dataset.printCols = '1';
+    document.body.dataset.printIpa = 'true';
+    document.body.dataset.printChecks = String(isDictation);
+    document.body.dataset.printNotes = String(!isDictation && !hiddenFields.note);
+    document.body.dataset.printMeta = String(isDictation);
+    fillPrintHeader(modeLabel);
+  });
+  window.addEventListener('afterprint', restoreAfterPrint);
+
+  if (printDialog) {
+    for (const btn of psPresetBtns) {
+      btn.addEventListener('click', () => selectPrintPreset(btn.dataset.preset));
+      btn.addEventListener('keydown', event => {
+        const idx = psPresetBtns.indexOf(btn);
+        let next = -1;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (idx + 1) % psPresetBtns.length;
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (idx - 1 + psPresetBtns.length) % psPresetBtns.length;
+        if (next >= 0) {
+          event.preventDefault();
+          selectPrintPreset(psPresetBtns[next].dataset.preset);
+          psPresetBtns[next].focus();
+        }
+      });
+    }
+    psOptIpa?.addEventListener('change', updatePrintStudioEstimate);
+    byId('ps-close')?.addEventListener('click', () => printDialog.close());
+    byId('ps-cancel')?.addEventListener('click', () => printDialog.close());
+    byId('ps-confirm')?.addEventListener('click', executeStudioPrint);
+    printDialog.addEventListener('click', event => {
+      if (event.target === printDialog) {
+        const box = printDialog.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) {
+          printDialog.close();
+        }
+      }
+    });
+  }
+
+  /* ================= EVENT BINDINGS ================= */
   directoryToggle.addEventListener('click', () => setDirectoryOpen(directory.hidden));
   byId('close-directory').addEventListener('click', () => setDirectoryOpen(false));
   directory.addEventListener('keydown', event => {
     if (event.key === 'Escape') setDirectoryOpen(false);
   });
   narrowScreen.addEventListener('change', syncDirectory);
+  narrowScreen.addEventListener('change', syncSearchScope);
   syncDirectory();
-  search.addEventListener('input', () => {
-    render();
-    tableScroller.scrollTop = 0;
-  });
+
+  search.addEventListener('input', resetResults);
   scopeChapterBtn?.addEventListener('click', () => setSearchScope('chapter'));
   scopeAllBtn?.addEventListener('click', () => {
     setSearchScope('all');
     search.focus();
   });
   scopeFavBtn?.addEventListener('click', () => setSearchScope('favorites'));
-  printButton?.addEventListener('click', () => window.print());
+  loadMoreBtn?.addEventListener('click', () => {
+    allLimit += ALL_PAGE_STEP;
+    render();
+  });
+  loadAllBtn?.addEventListener('click', () => {
+    allLimit = allEntries.length;
+    render();
+  });
+
+  printButton?.addEventListener('click', openPrintStudio);
+
   document.addEventListener('keydown', event => {
-    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !detailDialog.open && !editDialog.open) {
+    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey
+      && !detailDialog.open && !editDialog.open && !printDialog?.open) {
       const tag = event.target?.tagName;
       if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
         event.preventDefault();
@@ -940,6 +1456,7 @@
       }
     }
   });
+
   document.addEventListener('click', event => {
     if (event.pointerType !== 'touch' && !hoverless.matches) return;
     const row = event.composedPath().find(target => target instanceof HTMLTableRowElement && target.parentElement === words) ?? null;
@@ -948,6 +1465,7 @@
     revealed?.classList.remove('pencils-revealed');
     row?.classList.add('pencils-revealed');
   });
+
   editDialog.addEventListener('cancel', event => {
     if (!mayDiscardDraft()) event.preventDefault();
     else clearDraft();
@@ -955,6 +1473,7 @@
   editDialog.addEventListener('close', () => {
     if (!editDialog.open) editDialog.replaceChildren();
   });
+
   byId('detail-close').addEventListener('click', closeDetail);
   byId('detail-previous').addEventListener('click', () => moveDetail(-1));
   byId('detail-next').addEventListener('click', () => moveDetail(1));
@@ -981,12 +1500,13 @@
   });
   repeatInput.addEventListener('change', () => {
     const count = repeatInput.valueAsNumber;
-    if (Number.isSafeInteger(count) && count > 0) playback.repeat = count;
+    if (Number.isSafeInteger(count) && count > 0) playback.repeat = Math.min(5, count);
     repeatInput.value = String(playback.repeat);
     storePlayback();
   });
   rateInput.addEventListener('input', updatePlaybackRate);
   rateInput.addEventListener('change', storePlayback);
+
   let detailBackdropPressed = false;
   function outsideDetail(event) {
     const box = detailDialog.getBoundingClientRect();
@@ -1001,6 +1521,7 @@
     if (!detailActions.contains(event.target)) setDetailMenu(null);
     detailBackdropPressed = false;
   });
+
   function dismissDetailLayer(event) {
     const openMenu = detailActionButtons.find(button => button.getAttribute('aria-expanded') === 'true');
     if (openMenu) {
@@ -1040,39 +1561,26 @@
     detailOriginId = null;
     detailScroll = null;
   });
-  for (const { field, label, button, selector, redraw } of columnToggles) {
-    function showColumnState() {
-      const hidden = hiddenFields[field];
-      const action = hidden ? '显示全部' : '隐藏';
-      button.setAttribute('aria-pressed', String(hidden));
-      button.setAttribute('aria-label', action + label);
-      button.title = action + label;
-      button.querySelector('use').setAttribute('href', hidden ? '#icon-eye-off' : '#icon-eye');
-    }
-    showColumnState();
-    button.addEventListener('click', () => {
-      hiddenFields[field] = !hiddenFields[field];
-      showColumnState();
-      for (const entry of visible) {
-        const row = rowAudio.get(entry.id).closest('tr');
-        redraw(row.querySelector(selector), entry);
-        if (field === 'word') setRowAudio(entry, current?.id === entry.id);
-      }
-      if (field === 'word' && current) status.textContent = '正在播放' + wordLabel(current);
-    });
+
+  for (const { field, button } of columnToggles) {
+    syncColumnUI(field);
+    button.addEventListener('click', () => toggleColumnMask(field));
   }
-  setChapterPlaying(false);
+  for (const btn of mobileMaskButtons) {
+    btn.addEventListener('click', () => toggleColumnMask(btn.dataset.proxyToggle));
+  }
+
+  syncSearchScope();
   render();
   if (savedView?.chapter === activeChapter) {
     tableScroller.scrollTo(savedView.left || 0, savedView.top || 0);
     const entry = savedView.detail && visible.find(item => item.id === savedView.detail.id);
     if (entry) openDetail(entry, savedView.detail);
   }
-  window.addEventListener('pagehide', () => {
+
+  window.addEventListener('pagehide', event => {
     saveView();
     stopAudio();
+    if (!event.persisted) zhAudio?.destroy?.();
   });
-  if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  }
 })();

@@ -8,6 +8,8 @@
   let hooks = {};
   let mobileMQ = null;
   let shellEl = null;
+  let sidebarEl = null;
+  let workspaceEl = null;
   let backdropEl = null;
   let tabbarEl = null;
   let dueBadgeEl = null;
@@ -82,9 +84,71 @@
     }, 35);
   }
 
-  // ================= 1. MOBILE OFF-CANVAS SIDEBAR DRAWER (<= 768px) =================
+  function setInert(el, on) {
+    if (!el) return;
+    el.inert = Boolean(on);
+    if (on) el.setAttribute('aria-hidden', 'true');
+    else el.removeAttribute('aria-hidden');
+  }
+
+  // ================= 1. SIDEBAR & WORD-RAIL INERT / DIALOG ACCESSIBILITY =================
   function isMobile() {
     return Boolean(mobileMQ?.matches);
+  }
+
+  function syncSidebarInert() {
+    shellEl = hooks.shellEl || shellEl || document.querySelector('.shell');
+    sidebarEl = sidebarEl || shellEl?.querySelector('.sidebar');
+    workspaceEl = workspaceEl || document.getElementById('view') || shellEl?.querySelector('.workspace');
+    if (!shellEl || !sidebarEl) return;
+
+    const mobile = isMobile();
+    const drawerOpen = mobile && shellEl.classList.contains('mobile-side-open');
+    const desktopCollapsed = !mobile && shellEl.classList.contains('side-collapsed');
+
+    // Closed desktop sidebar OR closed mobile drawer MUST be inert -> 0 ghost Tab stops!
+    const sidebarHidden = desktopCollapsed || (mobile && !drawerOpen);
+    setInert(sidebarEl, sidebarHidden);
+
+    if (drawerOpen) {
+      sidebarEl.setAttribute('role', 'dialog');
+      sidebarEl.setAttribute('aria-modal', 'true');
+      sidebarEl.setAttribute('aria-label', '章节目录与导航');
+    } else {
+      sidebarEl.removeAttribute('role');
+      sidebarEl.removeAttribute('aria-modal');
+      sidebarEl.setAttribute('aria-label', '主侧栏');
+    }
+
+    const railOpen = Boolean(document.querySelector('.study-split.rail-drawer-open'));
+    const mobileRailOpen = mobile && railOpen;
+
+    // Lock background workspace & mobile tabbar whenever off-canvas sidebar drawer is open
+    if (drawerOpen) {
+      setInert(workspaceEl, true);
+      setInert(tabbarEl, true);
+    } else if (mobileRailOpen) {
+      // Keep workspace interactive so .word-rail inside it stays interactive, inert its sibling panes + tabbar
+      setInert(workspaceEl, false);
+      setInert(document.querySelector('.workspace > .topbar'), true);
+      setInert(document.querySelector('.study-stage'), true);
+      setInert(tabbarEl, true);
+      const rail = document.querySelector('.word-rail');
+      if (rail) {
+        rail.setAttribute('role', 'dialog');
+        rail.setAttribute('aria-modal', 'true');
+      }
+    } else {
+      setInert(workspaceEl, false);
+      setInert(document.querySelector('.workspace > .topbar'), false);
+      setInert(document.querySelector('.study-stage'), false);
+      setInert(tabbarEl, false);
+      const rail = document.querySelector('.word-rail');
+      if (rail) {
+        rail.removeAttribute('role');
+        rail.removeAttribute('aria-modal');
+      }
+    }
   }
 
   function syncMobileToggleAria(open) {
@@ -102,6 +166,7 @@
     backdropEl?.classList.add('is-open');
     backdropEl?.removeAttribute('aria-hidden');
     syncMobileToggleAria(true);
+    syncSidebarInert();
     store()?.sfx?.('toggleOn');
     const firstFocus = shellEl.querySelector('.sidebar [aria-current="true"], .sidebar .side-search, .sidebar a');
     requestAnimationFrame(() => firstFocus?.focus?.({ preventScroll: true }));
@@ -114,6 +179,7 @@
     backdropEl?.classList.remove('is-open');
     backdropEl?.setAttribute('aria-hidden', 'true');
     syncMobileToggleAria(false);
+    syncSidebarInert();
     if (restoreToggle) {
       const btn = document.querySelector('.topbar .side-toggle');
       requestAnimationFrame(() => btn?.focus?.({ preventScroll: true }));
@@ -127,7 +193,7 @@
     else openMobileSidebar();
   }
 
-  // ================= 2. TOUCH SWIPE GESTURE ENGINE =================
+  // ================= 2. EDGE-SAFE TOUCH SWIPE GESTURE ENGINE =================
   function hasHorizontalScrollBetween(target, rootEl) {
     let cur = target instanceof Element ? target : null;
     while (cur && cur !== rootEl && cur !== document.body) {
@@ -143,8 +209,9 @@
   function bindSwipe(el, handlers = {}) {
     if (!el) return () => {};
     let startX = 0, startY = 0, startT = 0, tracking = false;
+    const EDGE_GUARD = 24; // Avoid fighting iOS/Android system back-navigation edge swipes
 
-    const IGNORE_SELECTOR = 'input, textarea, select, [contenteditable="true"], .pos-jump-form, .play-settings, .th-drawer, .sp-list, .rail-list, .ck-forecast-svg';
+    const IGNORE_SELECTOR = 'input, textarea, select, [contenteditable="true"], .pos-jump-form, .play-settings, .th-drawer, .th-settings-panel, .sp-list, .rail-list, .ck-forecast-svg, .peek-hold-btn';
 
     const onTouchStart = e => {
       if (e.touches.length !== 1) { tracking = false; return; }
@@ -152,6 +219,10 @@
       if (target?.closest?.(IGNORE_SELECTOR)) { tracking = false; return; }
       if (hasHorizontalScrollBetween(target, el)) { tracking = false; return; }
       const t = e.touches[0];
+      if (!handlers.allowEdge && (t.clientX < EDGE_GUARD || t.clientX > window.innerWidth - EDGE_GUARD)) {
+        tracking = false;
+        return;
+      }
       startX = t.clientX;
       startY = t.clientY;
       startT = performance.now();
@@ -198,6 +269,8 @@
   function mountMobileNavigation() {
     shellEl = hooks.shellEl || document.querySelector('.shell');
     if (!shellEl) return;
+    sidebarEl = shellEl.querySelector('.sidebar');
+    workspaceEl = document.getElementById('view') || shellEl.querySelector('.workspace');
 
     if (!backdropEl) {
       backdropEl = h('div', {
@@ -235,7 +308,15 @@
       document.body.append(tabbarEl);
     }
 
-    // Mirror sidebar #nav-due badge text into mobile bottom tab badge automatically
+    // Observe .shell class changes (side-collapsed / mobile-side-open) & #view rail-drawer-open for inert sync
+    const shellObs = new MutationObserver(() => syncSidebarInert());
+    shellObs.observe(shellEl, { attributes: true, attributeFilter: ['class'] });
+    if (workspaceEl) {
+      const viewObs = new MutationObserver(() => syncSidebarInert());
+      viewObs.observe(workspaceEl, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    }
+
+    // Mirror sidebar #nav-due badge text into mobile bottom tab badge
     const sideDue = document.getElementById('nav-due');
     if (sideDue && dueBadgeEl) {
       const syncDueText = () => {
@@ -270,6 +351,7 @@
 
   function syncRoute(routeInfo) {
     closeMobileSidebar(false);
+    syncSidebarInert();
     if (!tabbarEl) return;
 
     let activeKey = routeInfo?.navKey || '';
@@ -299,9 +381,11 @@
     }
   }
 
-  // ================= 4. VISUALVIEWPORT VIRTUAL KEYBOARD ADAPTATION =================
+  // ================= 4. VISUALVIEWPORT VIRTUAL KEYBOARD ADAPTATION (Zero Scroll-Fighting!) =================
   function setupVisualViewport() {
     const root = document.documentElement;
+    let prevKbOpen = false;
+
     const isTextInput = el => {
       if (!el || !(el instanceof HTMLElement)) return false;
       if (el.tagName === 'TEXTAREA' || el.isContentEditable) return true;
@@ -318,17 +402,18 @@
       const shrunk = vv ? (Math.max(window.innerHeight, fullH) - vv.height > 105) : false;
       const kbOpen = window.innerWidth <= 960 && shrunk && isTextInput(document.activeElement);
       root.classList.toggle('kb-open', kbOpen);
-      if (kbOpen) {
+      // ONLY center input on the rising edge when the soft keyboard opens — never hijack manual user scrolling!
+      if (kbOpen && !prevKbOpen) {
         const target = document.activeElement?.classList?.contains('typing-input')
           ? document.querySelector('.typing-slots, .exam-input')
           : document.activeElement;
         target?.scrollIntoView?.({ block: 'center', behavior: 'instant' });
       }
+      prevKbOpen = kbOpen;
     };
 
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', updateViewport, { passive: true });
-      window.visualViewport.addEventListener('scroll', updateViewport, { passive: true });
     }
     window.addEventListener('resize', updateViewport, { passive: true });
     document.addEventListener('focusin', () => setTimeout(updateViewport, 60), { passive: true });
@@ -380,9 +465,9 @@
             return;
           }
           if (document.activeElement && document.activeElement !== document.body && document.activeElement.id !== 'view') {
-            return; // Respect explicit focus restoration (e.g. detailDlg returnFocus)
+            return;
           }
-          if (opener && opener.isConnected && opener.offsetParent !== null) {
+          if (opener && opener.isConnected && opener.offsetParent !== null && !opener.closest('[inert]')) {
             opener.focus({ preventScroll: true });
           } else {
             document.getElementById('view')?.focus?.({ preventScroll: true });
@@ -396,6 +481,7 @@
     mobileMQ = window.matchMedia(MOBILE_QUERY);
     mobileMQ.addEventListener('change', () => {
       if (!mobileMQ.matches) closeMobileSidebar(false);
+      syncSidebarInert();
     });
 
     // Intercept .side-toggle clicks ONLY on mobile <= 768px so desktop S.opts.sidebar is never overwritten
@@ -415,21 +501,29 @@
     }, true);
 
     // Swipe left on open mobile sidebar to dismiss
-    const sidebarEl = document.querySelector('.sidebar');
-    if (sidebarEl) {
-      bindSwipe(sidebarEl, { onNext: () => closeMobileSidebar(true) });
+    const side = document.querySelector('.sidebar');
+    if (side) {
+      bindSwipe(side, { allowEdge: true, onNext: () => closeMobileSidebar(true) });
     }
 
-    // Global keyboard enhancements: Esc closes mobile drawer; 'P' peeks masked card / detail / theater content
+    // Global keyboard enhancements: Esc closes mobile drawer/rail; 'P' peeks masked Lookup table (and falls back cleanly if app.js didn't handle)
     document.addEventListener('keydown', e => {
-      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing || e.key === 'Process' || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
 
-      if (e.key === 'Escape' && shellEl?.classList.contains('mobile-side-open')) {
+      if (e.key === 'Escape') {
         const anyDlgOpen = Boolean(document.querySelector('dialog[open]'));
         if (!anyDlgOpen) {
-          e.preventDefault();
-          closeMobileSidebar(true);
-          return;
+          if (shellEl?.classList.contains('mobile-side-open')) {
+            e.preventDefault();
+            closeMobileSidebar(true);
+            return;
+          }
+          const railClose = document.querySelector('.study-split.rail-drawer-open .rail-drawer-close');
+          if (railClose) {
+            e.preventDefault();
+            railClose.click();
+            return;
+          }
         }
       }
 
@@ -437,6 +531,17 @@
         const blockingDlg = ['editor', 'spotlight', 'lightbox', 'shortcuts'].some(id => document.getElementById(id)?.open);
         if (blockingDlg) return;
 
+        // Lookup table whole-page peek (#/lookup)
+        const maskedList = document.querySelector('#view .list.mask-w, #view .list.mask-m');
+        if (maskedList && !document.getElementById('detail')?.open && !document.getElementById('theater')?.open) {
+          e.preventDefault();
+          const on = maskedList.classList.toggle('is-peek-all');
+          store()?.sfx?.(on ? 'toggleOn' : 'toggleOff');
+          announce(on ? '已临时显示词表遮挡列' : '已恢复词表遮挡');
+          return;
+        }
+
+        // Fallback peek for Detail / Theater / Study Card only when app.js hold-to-peek hasn't handled it
         const detailOpen = document.getElementById('detail')?.open;
         if (detailOpen) {
           const dBody = document.querySelector('#detail .d-body.blur-w, #detail .d-body.blur-m');
@@ -487,12 +592,14 @@
     setupMobileSidebarAndKeyboardHooks();
     setupVisualViewport();
     setupDialogFocusManagement();
+    syncSidebarInert();
     syncRoute();
   }
 
   window.CijianTouchA11y = Object.freeze({
     init,
     syncRoute,
+    syncSidebarInert,
     bindSwipe,
     announce,
     openMobileSidebar,

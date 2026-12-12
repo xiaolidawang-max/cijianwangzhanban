@@ -6,6 +6,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -325,14 +326,72 @@ function testSrsV2(ctx) {
   const actualGood = srs.evaluateRating(words[10].id, 'good', sMap, mMap, { nowMs: t0 });
   assert.equal(preview.good, actualGood.intervalLabel, 'previewNextIntervals must match deterministic fuzzed intervalLabel');
 
-  // 5. SRS-03 Fix: Mature stage 5 (30d) word rated 'vague' does NOT wipe history to 12h
+  // 5. SRS-03 Fix: Mature stage 5 (30d) word rated 'vague' rolls back gently WITHOUT sticking in today's due queue or allowing 2m bypass!
   const w3 = words[2];
   sMap[w3.id] = srs.normalizeRecord({ stage: 5, reviewedAt: t0 - 30 * DAY, dueAt: t0, ef: 2.5, reps: 5, lapses: 0 }, 'good');
   mMap[w3.id] = 'good';
   const rVague = srs.evaluateRating(w3.id, 'vague', sMap, mMap, { nowMs: t0 });
+  sMap[w3.id] = rVague.record;
+  mMap[w3.id] = rVague.masteryState;
   assert.equal(rVague.record.relearnFrom, 5, 'relearnFrom must preserve mature stage 5');
   assert.ok(rVague.record.stage >= 3, `Mature 30d word rated vague should roll back gently (got stage ${rVague.record.stage})`);
-  assert.equal(rVague.record.pendingStep, 1, 'Vague word still requires 1 intra-session verification today');
+  assert.equal(rVague.record.pendingStep, 0, 'Mature vague rollback must NOT stick permanently in today due queue');
+  assert.equal(srs.isDue(rVague.record, rVague.masteryState, t0), false, 'Mature vague rolled back to future day must NOT be immediately due');
+  assert.ok(srs.getRetrievability(rVague.record, t0) <= 0.55, 'Retrievability for vague word must be capped <= 0.55');
+  const fcVague = srs.buildForecast([w3], sMap, mMap, 30, t0);
+  assert.equal(fcVague[0].count, 0, 'Mature vague word must NOT be dumped into Today forecast bucket');
+  assert.equal(fcVague.slice(1).reduce((a, b) => a + b.count, 0), 1, 'Mature vague word must land in its future forecast bucket');
+  const rVagueGood2m = srs.evaluateRating(w3.id, 'good', sMap, mMap, { nowMs: t0 + 120000 });
+  assert.equal(rVagueGood2m.isEarlyReview, true, 'Good 2m after mature vague must hit early-review guard');
+  assert.equal(rVagueGood2m.record.stage, rVague.record.stage, 'Good 2m after mature vague must NOT inflate stage back up');
+
+  // Immature/new word rated vague DOES require 1 intra-session verification and clears cleanly without jumping to 3d
+  const wImmVague = words[20];
+  const rImmVague = srs.evaluateRating(wImmVague.id, 'vague', {}, {}, { nowMs: t0 });
+  assert.equal(rImmVague.record.stage, 1);
+  assert.equal(rImmVague.record.pendingStep, 1);
+  assert.equal(srs.isDue(rImmVague.record, rImmVague.masteryState, t0), true);
+  assert.ok(srs.getRetrievability(rImmVague.record, t0) <= 0.55);
+  const rImmGood2m = srs.evaluateRating(wImmVague.id, 'good', { [wImmVague.id]: rImmVague.record }, { [wImmVague.id]: 'vague' }, { nowMs: t0 + 120000 });
+  assert.equal(rImmGood2m.record.pendingStep, 0);
+  assert.equal(rImmGood2m.record.stage, 1, 'Same-day immature vague verification must clear pendingStep without jumping to 3d');
+
+  // 5b. relearnFrom 3-second instant restoration exploit blocked; cross-day >= 8h restore works
+  const wExploit = words[21];
+  const exS = { [wExploit.id]: srs.normalizeRecord({ stage: 5, reviewedAt: t0 - 30 * DAY, dueAt: t0, ef: 2.5, reps: 5 }, 'good') };
+  const exM = { [wExploit.id]: 'good' };
+  let exR = srs.evaluateRating(wExploit.id, 'again', exS, exM, { nowMs: t0 }); exS[wExploit.id] = exR.record; exM[wExploit.id] = exR.masteryState;
+  exR = srs.evaluateRating(wExploit.id, 'good', exS, exM, { nowMs: t0 + 1000 }); exS[wExploit.id] = exR.record; exM[wExploit.id] = exR.masteryState;
+  exR = srs.evaluateRating(wExploit.id, 'vague', exS, exM, { nowMs: t0 + 2000 }); exS[wExploit.id] = exR.record; exM[wExploit.id] = exR.masteryState;
+  exR = srs.evaluateRating(wExploit.id, 'good', exS, exM, { nowMs: t0 + 3000 });
+  assert.equal(exR.record.stage, 1, '3-second again->good->vague->good must NOT restore stage 4');
+  // Cross-day clean recall (>= 8h later on next study day) restores mature stability cleanly
+  const exCross = srs.evaluateRating(wExploit.id, 'good', exS, exM, { nowMs: t0 + 2 * DAY });
+  assert.equal(exCross.record.stage, 4, 'Cross-day >=8h clean recall must restore relearnFrom-1');
+  assert.equal(exCross.record.relearnFrom, 0);
+
+  // 5c. EF=1.30 Stage-2 8-review trap fixed (progresses to Stage 3 by recall #2)
+  const wTrap = words[22];
+  const trapS = { [wTrap.id]: srs.normalizeRecord({ stage: 2, reviewedAt: t0 - 3 * DAY, dueAt: t0, ef: 1.30, reps: 1, lapses: 5, lBase: 5, leech: false }, 'good') };
+  const trapM = { [wTrap.id]: 'good' };
+  const tStep1 = srs.evaluateRating(wTrap.id, 'good', trapS, trapM, { nowMs: t0 });
+  trapS[wTrap.id] = tStep1.record; trapM[wTrap.id] = tStep1.masteryState;
+  const tStep2 = srs.evaluateRating(wTrap.id, 'good', trapS, trapM, { nowMs: tStep1.record.dueAt + 60000 });
+  assert.ok(tStep2.record.stage >= 3, `EF=1.30 word must progress to stage >= 3 by recall #2 (got stage ${tStep2.record.stage})`);
+
+  // 5d. Early-review reviewedAt ratchet fixed (explicit s & original reviewedAt preserved)
+  const wRatchet = words[23];
+  const ratS = { [wRatchet.id]: srs.normalizeRecord({ stage: 5, reviewedAt: t0, dueAt: t0 + 30 * DAY, s: 30, ef: 2.5, reps: 5 }, 'good') };
+  const ratM = { [wRatchet.id]: 'good' };
+  const rRat1 = srs.evaluateRating(wRatchet.id, 'good', ratS, ratM, { nowMs: t0 + 5 * DAY });
+  assert.equal(rRat1.isEarlyReview, true);
+  assert.equal(rRat1.record.reviewedAt, t0, 'Early review must preserve original reviewedAt anchor (no ratchet)');
+  assert.equal(rRat1.record.s, 30, 'Early review must preserve explicit stabilityDays s');
+  // Clock skew backwards (nowMs < prev.reviewedAt) handled gracefully without corrupting s or reviewedAt
+  const rSkew = srs.evaluateRating(wRatchet.id, 'good', ratS, ratM, { nowMs: t0 - 3600000 });
+  assert.equal(rSkew.isEarlyReview, true);
+  assert.equal(rSkew.record.reviewedAt, t0);
+  assert.equal(rSkew.record.s, 30);
 
   // 6. 'easy' fast-track (Shortcut 4) -> 120d stage 7
   const w4 = words[3];
@@ -341,17 +400,21 @@ function testSrsV2(ctx) {
   assert.equal(rEasy.masteryState, 'good');
   assert.ok(rEasy.record.ef >= 2.8);
 
-  // 7. Leech detection at 4 lapses & cross-day 3-streak cure
+  // 7. Leech detection at EXACT threshold 4 (NOT 3), cross-day 3-streak cure, AND ZERO zombie resurrection!
   const wLeech = words[4];
   let curTs = t0;
   for (let k = 1; k <= 4; k++) {
     const res = srs.evaluateRating(wLeech.id, 'again', sMap, mMap, { nowMs: curTs, confusedWithId: words[5].id });
     sMap[wLeech.id] = res.record;
     mMap[wLeech.id] = res.masteryState;
+    if (k === 3) {
+      assert.equal(res.record.leech, false, '3 lapses must NOT trigger leech (threshold is 4)');
+      assert.equal(srs.getLeechWords(words, sMap).some(w => w.id === wLeech.id), false, 'getLeechWords must NOT include 3-lapse word');
+    }
     if (k === 4) assert.equal(res.becameLeech, true, '4th lapse must trigger becameLeech');
     curTs += 15 * 60000;
   }
-  assert.ok(srs.getLeechWords(words, sMap).some(w => w.id === wLeech.id), 'getLeechWords must surface leech');
+  assert.ok(srs.getLeechWords(words, sMap).some(w => w.id === wLeech.id), 'getLeechWords must surface 4-lapse leech');
   assert.deepEqual(sMap[wLeech.id].confusedWith, [words[5].id]);
 
   // Same-day repeated 'good' clicks must NOT fake-cure leech
@@ -361,17 +424,31 @@ function testSrsV2(ctx) {
   let rSameDay = srs.evaluateRating(wLeech.id, 'good', sMap, mMap, { nowMs: curTs + 3600000 });
   assert.equal(rSameDay.record.leech, true, 'Same-day good click must not advance cross-day leech cure');
 
-  // Cross-day recalls 2 and 3 cure the leech
+  // Cross-day recalls 2 and 3 cure the leech permanently (AND decay confusedWith after 2 clean recalls!)
   let day2 = curTs + 2 * DAY;
   let rCure2 = srs.evaluateRating(wLeech.id, 'good', sMap, mMap, { nowMs: day2 });
   sMap[wLeech.id] = rCure2.record; mMap[wLeech.id] = rCure2.masteryState;
   assert.equal(rCure2.record.leech, true);
+  assert.deepEqual(rCure2.record.confusedWith, [], '2 clean recalls must decay oldest confusedWith entry');
 
   let day6 = day2 + 5 * DAY;
   let rCure3 = srs.evaluateRating(wLeech.id, 'good', sMap, mMap, { nowMs: day6 });
   sMap[wLeech.id] = rCure3.record; mMap[wLeech.id] = rCure3.masteryState;
   assert.equal(rCure3.curedLeech, true, '3 distinct cross-day clean recalls must cure leech');
   assert.equal(rCure3.record.leech, false);
+  assert.equal(rCure3.record.lBase, 4, 'lBase must snapshot lapse count at cure');
+  // CRITICAL ZOMBIE-LEECH REGRESSION ASSERTIONS:
+  assert.equal(srs.normalizeRecord(sMap[wLeech.id], mMap[wLeech.id]).leech, false, 'normalizeRecord MUST NOT resurrect cured leech');
+  assert.equal(srs.getLeechWords(words, sMap).some(w => w.id === wLeech.id), false, 'getLeechWords MUST NOT list cured leech');
+  // 4 NEW lapses (total 8) legitimately re-triggers leech
+  let reTs = day6 + DAY;
+  for (let k = 1; k <= 4; k++) {
+    const rr = srs.evaluateRating(wLeech.id, 'again', sMap, mMap, { nowMs: reTs });
+    sMap[wLeech.id] = rr.record; mMap[wLeech.id] = rr.masteryState;
+    if (k < 4) assert.equal(rr.record.leech, false);
+    else assert.equal(rr.becameLeech, true, '4 NEW lapses after cure must re-trigger becameLeech');
+    reTs += 15 * 60000;
+  }
 
   // 8. rankDueWords interleaving & priority
   const rankSrs = {};
@@ -422,6 +499,21 @@ function testSrsV2(ctx) {
   assert.equal(merged.mastery[w2.id], 'again');
   assert.equal(merged.srs[w2.id].stage, 0, 'Split-brain mastery=again with stage=5 must repair stage to 0 and save relearnFrom');
   assert.equal(merged.srs[w2.id].relearnFrom, 5);
+  assert.equal(merged.srs[w2.id].dueAt, (t0 - 1000) + 10 * 60000, 'Split-brain again repair must recalculate dueAt to +10m');
+
+  // 10b. mergeBackupRecords must NOT re-infect cured leech & must recalculate split-brain good dueAt
+  const mergedCure = srs.mergeBackupRecords(
+    { [w1.id]: { stage: 5, reviewedAt: t0, dueAt: t0 + 30 * DAY, lapses: 4, lBase: 4, leech: false } },
+    { [w1.id]: 'good' },
+    {
+      [w1.id]: { stage: 2, reviewedAt: t0 - 10 * DAY, dueAt: t0 - 7 * DAY, lapses: 4, leech: true },
+      [w2.id]: { stage: 0, reviewedAt: t0, dueAt: t0 + 10 * 60000, pendingStep: 2 }
+    },
+    { [w1.id]: 'good', [w2.id]: 'good' }
+  );
+  assert.equal(mergedCure.srs[w1.id].leech, false, 'Newer cured leech must NOT be re-infected by older backup');
+  assert.equal(mergedCure.srs[w2.id].stage, 2);
+  assert.ok((mergedCure.srs[w2.id].dueAt - t0) >= 2 * DAY, 'Split-brain good repair must recalculate dueAt to ~3 days');
 }
 
 function testSessionEngine(ctx) {
@@ -560,12 +652,13 @@ function testSpellingAndAntiSpoiler(ctx) {
     ['aesthetic', 'esthetic'],
     ['defence', 'defense'],
     ['licence', 'license'],
-    // Directional UK -> US
+    // Directional UK -> US (plus corpus curb='路缘石（美式）' -> UK kerb)
     ['storey', 'story'],
     ['tyre', 'tire'],
     ['cheque', 'check'],
     ['draught', 'draft'],
-    ['kerb', 'curb']
+    ['kerb', 'curb'],
+    ['curb', 'kerb']
   ];
 
   for (const [head, user] of validUkUsPairs) {
@@ -583,7 +676,6 @@ function testSpellingAndAntiSpoiler(ctx) {
     ['story', 'storey'],
     ['tire', 'tyre'],
     ['check', 'cheque'],
-    ['curb', 'kerb'],
     ['draft', 'draught'],
     ['pour', 'por'],
     ['downpour', 'downpor'],
@@ -855,25 +947,672 @@ function testFullCorpusClozeAndDistractors(ctx) {
   return { exampleBacked, firstExampleBacked, collocationModeBacked };
 }
 
-function main() {
+function testDstRolloverAndForecast() {
+  const enginePath = path.join(ROOT, 'app', 'learning-engine.js');
+  const script = `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    globalThis.window = globalThis;
+    vm.runInThisContext(fs.readFileSync(${JSON.stringify(enginePath)}, 'utf8'));
+    const E = globalThis.CijianEngine;
+    const DAY = 86400000;
+    const fakeWords = [
+      { id: 'w1', word: 'one', chapter: 'c1' },
+      { id: 'w2', word: 'two', chapter: 'c1' },
+      { id: 'w3', word: 'three', chapter: 'c1' }
+    ];
+    // 1. US Spring-Forward DST: 2026-03-08 02:00 -> 03:00 (23-hour day in America/New_York)
+    const mar7_2200 = new Date(2026, 2, 7, 22, 0, 0, 0).getTime();
+    const mar8_0330 = new Date(2026, 2, 8, 3, 30, 0, 0).getTime();
+    const mar8_0430 = new Date(2026, 2, 8, 4, 30, 0, 0).getTime();
+    assert.equal(E.srs.studyDayKey(mar7_2200), '2026-03-07');
+    assert.equal(E.srs.studyDayKey(mar8_0330), '2026-03-07', '03:30 AM before 04:00 rollover belongs to previous study day');
+    assert.equal(E.srs.studyDayKey(mar8_0430), '2026-03-08', '04:30 AM on DST spring-forward MUST be 2026-03-08');
+    const r1 = E.srs.evaluateRating('w1', 'vague', {}, {}, { nowMs: mar7_2200 });
+    const r2 = E.srs.evaluateRating('w2', 'good', {}, {}, { nowMs: mar7_2200 });
+    const r3 = E.srs.evaluateRating('w3', 'good', { w3: { stage: 2, reviewedAt: mar7_2200 - 3 * DAY, dueAt: mar7_2200, ef: 2.5, reps: 1 } }, { w3: 'good' }, { nowMs: mar7_2200 });
+    const sMap = { w1: { ...r1.record, pendingStep: 0 }, w2: r2.record, w3: r3.record };
+    const mMap = { w1: 'good', w2: 'good', w3: 'good' };
+    const fc = E.srs.buildForecast(fakeWords, sMap, mMap, 10, mar7_2200);
+    assert.equal(fc[0].count, 0, 'Tomorrow DST review must NOT dump into Today');
+    assert.equal(fc[1].count, 1, '1d review across spring-forward DST must land on offset 1 (2026-03-08)');
+    assert.equal(fc[1].dateKey, '2026-03-08');
+    assert.equal(fc[3].count, 1, '3d review across spring-forward DST must land on offset 3 (2026-03-10)');
+    assert.equal(fc[3].dateKey, '2026-03-10');
+    assert.equal(fc[r3.intervalDays].count, 1, '7d review across spring-forward DST must land on exact offset');
+
+    // 2. US Fall-Back DST: 2026-11-01 02:00 -> 01:00 (25-hour day in America/New_York)
+    const oct31_2200 = new Date(2026, 9, 31, 22, 0, 0, 0).getTime();
+    const nov1_0430 = new Date(2026, 10, 1, 4, 30, 0, 0).getTime();
+    assert.equal(E.srs.studyDayKey(nov1_0430), '2026-11-01');
+    const rf = E.srs.evaluateRating('w2', 'good', {}, {}, { nowMs: oct31_2200 });
+    const fcFall = E.srs.buildForecast([fakeWords[1]], { w2: rf.record }, { w2: 'good' }, 7, oct31_2200);
+    assert.equal(fcFall[3].count, 1, '3d review across fall-back DST must land on offset 3 (2026-11-03)');
+    assert.equal(fcFall[3].dateKey, '2026-11-03');
+  `;
+  execFileSync(process.execPath, ['-e', script], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', TZ: 'America/New_York' },
+    stdio: 'pipe'
+  });
+}
+
+function testSessionEdgeCasesAndPersistence(ctx) {
+  const { Engine, words } = ctx;
+  const mini = words.slice(0, 3);
+
+  // 1. Empty pool
+  const emptyS = Engine.session.create({ pool: [], batchSize: 15, mode: 'card' });
+  assert.equal(emptyS.current(), null);
+  assert.equal(emptyS.isBatchComplete(), true);
+  assert.equal(emptyS.summary().totalUnique, 0);
+
+  // 2. 1-word pool retry cap & exhaustedUnique vs clearedUnique separation
+  const oneS = Engine.session.create({ pool: [mini[0]], batchSize: 15, mode: 'card', maxRetriesPerWord: 3 });
+  oneS.recordResult({ wordId: mini[0].id, outcome: 'again' });
+  oneS.recordResult({ wordId: mini[0].id, outcome: 'again' });
+  assert.equal(oneS.isBatchComplete(), true, '1-word pool caps retries at 1 to avoid endless 0-gap echo');
+  assert.equal(oneS.summary().clearedUnique, 0, 'Never-mastered word must NOT count in clearedUnique');
+  assert.equal(oneS.summary().doneUnique, 0);
+  assert.equal(oneS.summary().exhaustedUnique, 1, 'Retry-exhausted word must be tracked in exhaustedUnique');
+
+  // 3. Tail-of-batch zero-gap echo guard (multi-word batch)
+  const tailS = Engine.session.create({ pool: mini, batchSize: 15, mode: 'card' });
+  tailS.recordResult({ wordId: mini[0].id, outcome: 'good' });
+  tailS.recordResult({ wordId: mini[1].id, outcome: 'good' });
+  // Failing last word mini[2] must insert a spacing buffer card before mini[2] retry!
+  tailS.recordResult({ wordId: mini[2].id, outcome: 'again' });
+  assert.notEqual(tailS.current().word.id, mini[2].id, 'Tail failure in multi-word batch must interleave spacing buffer (no 0-gap echo)');
+  assert.equal(tailS.current().isSpacingBuffer, true);
+  assert.equal(tailS.peek(1).word.id, mini[2].id);
+  assert.equal(tailS.peek(1).isRetry, true);
+
+  // 4. Back-navigation step(-1) re-rate + highWaterCursor jump
+  const backS = Engine.session.create({ pool: mini, batchSize: 15, mode: 'card' });
+  backS.recordResult({ wordId: mini[0].id, outcome: 'good' });
+  backS.recordResult({ wordId: mini[1].id, outcome: 'good' });
+  backS.step(-2); // back to mini[0]
+  backS.recordResult({ wordId: mini[0].id, outcome: 'again' });
+  assert.equal(backS.getProgress().clearedUnique, 1, 'Re-rating cleared word as again must remove it from clearedSet');
+  assert.equal(backS.summary().promotedCount, 1, 'Back-nav re-rating must NOT double-count promotedCount');
+  assert.equal(backS.current().index, 2, 'Auto-advance after back-nav re-rate must jump to highWaterCursor (mini[2])');
+
+  // 5. serialize() + restore(snap, pool) round-trip + invalid snapshot guard
+  const snap = backS.serialize();
+  const restored = Engine.session.restore(JSON.parse(JSON.stringify(snap)), mini);
+  assert.ok(restored, 'restore() must reconstruct session from JSON snapshot');
+  assert.equal(restored.current().word.id, backS.current().word.id);
+  assert.equal(restored.getProgress().clearedUnique, backS.getProgress().clearedUnique);
+  assert.equal(restored.getProgress().pendingRetries, backS.getProgress().pendingRetries);
+  assert.equal(restored.summary().missedItems.length, 1);
+  assert.equal(Engine.session.restore(null, mini), null);
+  assert.equal(Engine.session.restore({ v: 99, queue: [] }, mini), null);
+}
+
+function testSpellingClassifierAndNormalization(ctx) {
+  const { Engine, words } = ctx;
+  const { spelling } = Engine;
+
+  // 1. Newly added IELTS UK/US & compound pairs
+  const newPairs = [
+    ['inquire', 'enquire'], ['despatch', 'dispatch'], ['barbecue', 'barbeque'],
+    ['disc', 'disk'], ['whisky', 'whiskey'], ['axe', 'ax'],
+    ['cooperate', 'co-operate'], ['coordinate', 'co-ordinate'],
+    ['well-being', 'wellbeing'], ['make-up', 'makeup'], ['lay-off', 'layoff'], ['health care', 'healthcare'],
+    ['unfavorable', 'unfavourable'], ['behavioral', 'behavioural']
+  ];
+  for (const [h, u] of newPairs) {
+    const r = spelling.grade(h, u);
+    assert.equal(r.ok, true, `Expected valid IELTS pair "${h}" <-> "${u}" to pass`);
+    assert.equal(r.isUsUkVariant, true);
+  }
+
+  // 2. Prefixed NON_IZE_BASES must NEVER falsely accept -ize!
+  assert.equal(spelling.grade('unsurprising', 'unsurprizing').ok, false, 'unsurprising must reject unsurprizing');
+  assert.equal(spelling.grade('uncompromising', 'uncompromizing').ok, false, 'uncompromising must reject uncompromizing');
+  assert.equal(spelling.grade('unsupervised', 'unsupervized').ok, false, 'unsupervised must reject unsupervized');
+
+  // 3. NFKC full-width ASCII, zero-width chars, hyphen-space normalization, polymorphic (input, wordObj) & lengthHint
+  assert.equal(spelling.grade('atmosphere', 'ａｔｍｏｓｐｈｅｒｅ').ok, true, 'Full-width ASCII must normalize cleanly');
+  assert.equal(spelling.grade('atmosphere', '\u200Batmosphere').ok, true, 'Zero-width space must strip cleanly');
+  assert.equal(spelling.grade('eco-friendly', 'eco - friendly').ok, true, 'Spaces around hyphen must normalize cleanly');
+  assert.equal(spelling.grade('student', "student's", { allowInflections: true }).ok, true, "'s possessive in allowInflections");
+  const wVapour = words.find(w => w.word === 'vapour');
+  assert.equal(spelling.getLengthHint('vapour'), '5–6');
+  assert.equal(spelling.getLengthHint('atmosphere'), '10');
+  const polyRes = spelling.grade('vapor', wVapour);
+  assert.equal(polyRes.ok, true, 'Polymorphic grade(input, wordObj) must work');
+  assert.equal(polyRes.isUsUkVariant, true);
+  assert.equal(polyRes.lengthHint, '5–6');
+
+  // 4. extraAccepted diff alignment (flee + extraAccepted:['fled'] typed 'fledd' diffs against 'fled')
+  const fledDiff = spelling.grade('flee', 'fledd', { extraAccepted: ['fled'] });
+  assert.equal(fledDiff.ok, false);
+  const nonOkFled = fledDiff.diffOps.filter(o => o.op !== 'ok');
+  assert.equal(nonOkFled.length, 1, 'Diff must align against closest extraAccepted form "fled"');
+  assert.equal(nonOkFled[0].op, 'extra');
+  assert.equal(nonOkFled[0].actual, 'd');
+
+  // 5. Accurate classifySpellingError (no digraph/position/garbage misdiagnoses!)
+  assert.notEqual(spelling.grade('brother', 'broter').errorCategory, 'silent-letter', 'th digraph is NOT silent letter');
+  assert.notEqual(spelling.grade('church', 'churc').errorCategory, 'silent-letter', 'ch digraph is NOT silent letter');
+  assert.notEqual(spelling.grade('bomb', 'omb').errorCategory, 'silent-letter', 'initial b in bomb is NOT silent');
+  assert.equal(spelling.grade('bomb', 'bom').errorCategory, 'silent-letter', 'final b in bomb IS silent');
+  assert.equal(spelling.grade('debt', 'det').errorCategory, 'silent-letter', 'b before t in debt IS silent');
+  assert.equal(spelling.grade('mortgage', 'morgage').errorCategory, 'silent-letter', 't in mortgage IS silent');
+  assert.equal(spelling.grade('accommodation', 'xxxxxx').errorCategory, 'other', 'Gross mismatch must be "other", not double-consonant');
+  assert.equal(spelling.grade('accommodation', 'zz').errorCategory, 'other', 'Gross mismatch must be "other", not double-consonant');
+
+  // 6. Cloze regex boundaries: s' possessive, multi-word first-token inflection, short-stem non-over-masking
+  const possToks = spelling.tokenizeCloze("The students' books were lost.", 'student', { maskRootStems: false });
+  assert.deepEqual(possToks.filter(t => t.mask).map(t => t.text), ["students'"], "Possessive s' must stay inside blank");
+  const phrToks = spelling.tokenizeCloze('The bus broke down on the highway.', 'break down', { maskRootStems: false });
+  assert.deepEqual(phrToks.filter(t => t.mask).map(t => t.text), ['broke down'], 'Multi-word first-token irregular inflection must mask');
+  const filToks = spelling.tokenizeCloze('Both fathers-in-law attended.', 'father-in-law', { maskRootStems: false });
+  assert.deepEqual(filToks.filter(t => t.mask).map(t => t.text), ['fathers-in-law'], 'Hyphenated head-initial plural must mask');
+  for (const [hw, sent, expectedMask] of [
+    ['flow', 'The flower grew near the river flow.', ['flow']],
+    ['corn', 'In the corner stood a sack of corn.', ['corn']],
+    ['ban', 'They carried a banner against the ban.', ['ban']],
+    ['cent', 'In the center it cost one cent.', ['cent']]
+  ]) {
+    const ts = spelling.tokenizeCloze(sent, hw, { maskRootStems: false });
+    assert.deepEqual(ts.filter(t => t.mask).map(t => t.text.toLowerCase()), expectedMask, `Short-stem over-masking on ${hw}`);
+  }
+}
+
+function testClozeAndDistractorQualitySweep(ctx) {
+  const { Engine, words, mockStore, relationsOverride } = ctx;
+
+  // 1. ZERO exact-IPA homophone collisions in audio2zh & audio2en across ALL 33 homophone groups!
+  const normIpa = ipa => String(ipa || '').split('·')[0].replace(/[\/\[\]()ˈˌː.\-\s]/g, '').replace(/ɑr/g, 'ɑ').replace(/ɔr/g, 'ɔ').replace(/ɜr|ɝ|ɚ/g, 'ɜ').toLowerCase();
+  const ipaGroups = new Map();
+  for (const w of words) {
+    const sk = normIpa(w.ipa);
+    if (!sk) continue;
+    if (!ipaGroups.has(sk)) ipaGroups.set(sk, []);
+    ipaGroups.get(sk).push(w);
+  }
+  let homophoneGroupCount = 0;
+  for (const [sk, arr] of ipaGroups.entries()) {
+    if (arr.length < 2) continue;
+    homophoneGroupCount++;
+    for (const w of arr) {
+      for (const qType of ['audio2zh', 'audio2en']) {
+        const dists = Engine.distractors.pick(w, 3, { quizType: qType, deterministic: true });
+        for (const d of dists) {
+          assert.notEqual(normIpa(d.ipa), sk, `Unsolvable ${qType} homophone collision: ${w.word} vs ${d.word} (${w.ipa})`);
+        }
+      }
+    }
+  }
+  assert.ok(homophoneGroupCount >= 30, `Expected >=30 homophone groups checked, got ${homophoneGroupCount}`);
+
+  // 2. ZERO >=2-char Chinese gloss token overlaps (target-vs-distractor AND distractor-vs-distractor) across all 3,623 words!
+  const zhCore = w => {
+    const txt = mockStore.meaningGroups(w).map(g => g.text).join('；').replace(/（[^）]*）|\([^)]*\)|【[^】]*】/g, '');
+    return new Set(txt.split(/[；;，,、/\s]+/).map(s => { const t = s.trim(); return t.length >= 3 ? t.replace(/[的地着]$/, '') : t; }).filter(s => s.length >= 2));
+  };
+  let clozePosMatches = 0, clozePosTotal = 0;
+  for (const w of words) {
+    const dEn = Engine.distractors.pick(w, 3, { quizType: 'en2zh', deterministic: true });
+    const tSet = zhCore(w);
+    const dSets = dEn.map(zhCore);
+    for (let i = 0; i < dEn.length; i++) {
+      for (const tk of tSet) {
+        assert.equal(dSets[i].has(tk), false, `en2zh gloss overlap "${tk}": ${w.word} vs ${dEn[i].word}`);
+      }
+      for (let j = i + 1; j < dEn.length; j++) {
+        for (const tk of dSets[i]) {
+          assert.equal(dSets[j].has(tk), false, `en2zh distractor-vs-distractor overlap "${tk}" on ${w.word}: ${dEn[i].word} vs ${dEn[j].word}`);
+        }
+      }
+    }
+    const q = Engine.cloze.buildQuestion(w, { preferExample: true, distractorCount: 3, deterministic: true });
+    const tPos = mockStore.meaningGroups(w)[0]?.pos || '';
+    if (tPos) {
+      for (const c of q.choices) {
+        if (c.id === w.id) continue;
+        clozePosTotal++;
+        const rev = mockStore.chapterReview?.[c.id];
+        const allPos = new Set([mockStore.meaningGroups(c)[0]?.pos, ...(rev?.groups || []).map(g => g.pos)].filter(Boolean));
+        if (allPos.has(tPos)) clozePosMatches++;
+      }
+    }
+  }
+  const clozePosPct = (clozePosMatches / clozePosTotal) * 100;
+  assert.ok(clozePosPct >= 98.0, `Expected Cloze POS match rate >= 98%, got ${clozePosPct.toFixed(2)}%`);
+
+  // 3. Reverse synonym exclusion, bidirectional confusedWith boost, invalidateFeatures, polymorphic Cloze & exampleIndex rotation
+  const wA = words[10], wB = words[11], wC = words[12];
+  relationsOverride.set(wB.id, { family: [], synonyms: [wA], antonyms: [], confusables: [] });
+  Engine.invalidateFeatures();
+  const revPicks = Engine.distractors.pick(wA, 3, { pool: [wA, wB, wC, words[13], words[14], words[15]], deterministic: true });
+  assert.equal(revPicks.some(p => p.id === wB.id), false, 'Reverse-linked synonym must be excluded');
+  relationsOverride.delete(wB.id);
+  Engine.invalidateFeatures();
+
+  const bidirPicks = Engine.distractors.pick(wA, 3, {
+    pool: [wA, wB, wC, words[13], words[14], words[15]],
+    srsMap: { [wC.id]: { confusedWith: [wA.id] } },
+    deterministic: true
+  });
+  assert.equal(bidirPicks.some(p => p.id === wC.id), true, 'Bidirectional confusedWith must boost reverse-confused word');
+
+  const multiExWord = words.find(w => Array.isArray(w.examples) && w.examples.length >= 2);
+  assert.ok(multiExWord, 'Expected a multi-example word for exampleIndex rotation test');
+  const qRot0 = Engine.cloze.buildQuestion(multiExWord, words, { exampleIndex: 0, deterministic: true });
+  const qRot1 = Engine.cloze.buildQuestion(multiExWord, words, { exampleIndex: 1, deterministic: true });
+  assert.notEqual(qRot0.promptEn, qRot1.promptEn, 'opts.exampleIndex rotation must cycle through word examples');
+
+  // 4. ZERO genuine unmasked root/compound stem leaks across ALL 3,623 definitionEn entries!
+  const ALLOWED_FALSE_FRIENDS = new Set([
+    'microbe:microscope', 'quantum:quantity', 'throw:through',
+    'expertise:experience', 'proponent:proposal', 'increment:increases', 'publish:public'
+  ]);
+  const genuineDefLeaks = [];
+  for (const w of words) {
+    const def = mockStore.definitionEn(w);
+    const toks = Engine.spelling.tokenizeCloze(def, w.word, { maskRootStems: true, wordObj: w });
+    const unmasked = toks.filter(t => !t.mask).map(t => t.text).join(' ');
+    const wl = w.word.toLowerCase();
+    if (wl.includes(' ') || wl.includes('-') || wl.length < 5) continue;
+    const stemLen = Math.min(wl.length, Math.max(4, Math.floor(wl.length * 0.65)));
+    const pref = wl.slice(0, stemLen);
+    for (const dw of (unmasked.match(/[A-Za-z]{4,}/g) || [])) {
+      const dwl = dw.toLowerCase();
+      let cp = 0; while (cp < wl.length && cp < dwl.length && wl[cp] === dwl[cp]) cp++;
+      const minL = Math.min(wl.length, dwl.length);
+      if ((dwl.startsWith(pref) || (dwl.length >= 5 && wl.startsWith(dwl.slice(0, Math.max(4, dwl.length - 2))))) && (cp >= 5 || (cp >= 4 && cp / minL >= 0.8))) {
+        if (!ALLOWED_FALSE_FRIENDS.has(wl + ':' + dwl)) {
+          genuineDefLeaks.push(`${w.word}->${dw}`);
+        }
+        break;
+      }
+    }
+  }
+  assert.deepEqual(genuineDefLeaks, [], `Found unmasked definitionEn stem leaks: ${genuineDefLeaks.join(', ')}`);
+
+  return { homophoneGroupCount, clozePosPct };
+}
+
+async function testStoreResilienceUndoBackupExportsAndAudio() {
+  const storePath = path.join(ROOT, 'app', 'store.js');
+  const storeCode = fs.readFileSync(storePath, 'utf8');
+  const engineCode = fs.readFileSync(path.join(ROOT, 'app', 'learning-engine.js'), 'utf8');
+  const crCode = fs.readFileSync(path.join(ROOT, 'v30', 'assets', 'chapter-review.js'), 'utf8');
+  const lexiconRaw = JSON.parse(fs.readFileSync(path.join(ROOT, 'app', 'lexicon-data.json'), 'utf8'));
+
+  assert.equal(/^\s*(?:import|export)\b/m.test(storeCode), false, 'store.js must remain pure IIFE');
+
+  function createStoreSandbox({ throwOnSet = false, throwOnGet = false, quotaOnSet = false, initialLS = {}, audioBehavior = 'end', protocol = 'file:', fetchImpl = null, onScriptLoad = null, includeOfflineGlobal = true } = {}) {
+    const map = new Map(Object.entries(initialLS));
+    const listeners = new Map();
+    const audioInstances = [];
+    const localStorage = {
+      getItem(k) { if (throwOnGet) throw new Error('SecurityError'); return map.has(k) ? map.get(k) : null; },
+      setItem(k, v) {
+        if (quotaOnSet) { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; }
+        if (throwOnSet) throw new Error('SecurityError');
+        map.set(k, String(v));
+      },
+      removeItem(k) { map.delete(k); },
+      _map: map
+    };
+    function MockAudio() {
+      this.src = '';
+      this.playbackRate = 1;
+      this.defaultPlaybackRate = 1;
+      this.ended = false;
+      this.pause = () => {};
+      this.play = () => {
+        if (audioBehavior === 'pause') {
+          setTimeout(() => { this.ended = false; this.onpause?.(); }, 5);
+        } else {
+          setTimeout(() => { this.onloadedmetadata?.(); this.ended = true; this.onended?.(); }, 5);
+        }
+        return Promise.resolve();
+      };
+      audioInstances.push(this);
+    }
+    const decodedAudioBuffers = [];
+    function MockAudioContext() {
+      this.state = 'running';
+      this.currentTime = 0;
+      this.sampleRate = 44100;
+      this.destination = {};
+      this.resume = () => Promise.resolve();
+      const mkNode = () => ({
+        connect: () => {},
+        disconnect: () => {},
+        gain: { value: 1, setValueAtTime: () => {}, linearRampToValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+        threshold: { value: -6 }, knee: { value: 12 }, ratio: { value: 3 }, attack: { value: 0.002 }, release: { value: 0.08 }
+      });
+      this.createGain = mkNode;
+      this.createDynamicsCompressor = mkNode;
+      this.createBufferSource = () => ({
+        buffer: null,
+        playbackRate: { value: 1 },
+        connect: () => {},
+        disconnect: () => {},
+        start: () => {},
+        stop: () => {},
+        onended: null
+      });
+      this.createBuffer = () => ({ getChannelData: () => new Float32Array(128) });
+      this.decodeAudioData = async ab => {
+        const txt = Buffer.from(ab).toString('utf8');
+        decodedAudioBuffers.push(txt);
+        return { duration: 1, rawTag: txt };
+      };
+    }
+    const sandbox = {
+      console, Date, Math, Set, Map, RegExp, Object, Array, Number, String, Boolean, JSON, Promise, Symbol, Float32Array, Float64Array, Uint8Array, Error, parseInt, parseFloat, isNaN, isFinite,
+      atob: b64 => Buffer.from(b64, 'base64').toString('binary'),
+      setTimeout, clearTimeout,
+      performance: { now: () => Date.now() },
+      location: { protocol },
+      localStorage,
+      Audio: MockAudio,
+      AudioContext: MockAudioContext,
+      Blob: function(parts, opts) { this.parts = parts; this.opts = opts; },
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+      document: {
+        documentElement: { dataset: {} },
+        head: {
+          append: el => {
+            if (onScriptLoad && el && el.src) {
+              setTimeout(() => {
+                const ok = onScriptLoad(el.src, sandbox);
+                if (ok === false) el.onerror?.();
+                else el.onload?.();
+              }, 0);
+            }
+          }
+        },
+        body: { append: () => {} },
+        querySelector: () => null,
+        createElement: () => ({ dataset: {}, setAttribute: () => {}, click: () => {}, remove: () => {} })
+      },
+      addEventListener: (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+      removeEventListener: () => {},
+      CijianChineseAudioManifest: { version: 'test' }
+    };
+    if (fetchImpl) sandbox.fetch = fetchImpl;
+    if (includeOfflineGlobal) sandbox.CIJIAN_OFFLINE_DATA = lexiconRaw;
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(crCode, sandbox);
+    vm.runInNewContext(storeCode, sandbox);
+    vm.runInNewContext(engineCode, sandbox);
+    return { sandbox, localStorage, listeners, audioInstances, decodedAudioBuffers };
+  }
+
+  // 1. Blocked localStorage (incognito) degrades cleanly to in-memory session storage
+  const envBlocked = createStoreSandbox({ throwOnGet: true, throwOnSet: true });
+  await envBlocked.sandbox.CijianStore.loadData();
+  const Sb = envBlocked.sandbox.CijianStore;
+  const blockedErrors = [];
+  const unsubErr = Sb.onStorageError(e => blockedErrors.push(e));
+  assert.equal(Sb.storageStatus().persistent, false);
+  const br = Sb.rateWord(Sb.words[0].id, 'again', { confusedWordId: Sb.words[1].id });
+  assert.equal(br.state, 'again');
+  assert.equal(Sb.masteryMap()[Sb.words[0].id], 'again', 'Blocked storage must retain ratings in memory');
+  assert.equal(Sb.toggleFav(Sb.words[0].id), true);
+  assert.equal(Sb.favSet().has(Sb.words[0].id), true, 'Blocked storage must retain favorites in memory');
+  assert.equal(Sb.todayCount(), 1);
+  assert.ok(blockedErrors.length > 0);
+  unsubErr();
+
+  // 2. QuotaExceededError reporting & corrupt JSON quarantine
+  const envQuota = createStoreSandbox({ initialLS: { 'cijian.app.srs.v1': '{broken_json' } });
+  await envQuota.sandbox.CijianStore.loadData();
+  const Sq = envQuota.sandbox.CijianStore;
+  const qErrs = [];
+  Sq.onStorageError(e => qErrs.push(e));
+  Sq.srsMap(); // triggers quarantine
+  assert.equal(Sq.storageStatus().quarantined.length, 1, 'Corrupt JSON key must be quarantined');
+  const qKey = Sq.storageStatus().quarantined[0];
+  assert.equal(envQuota.localStorage.getItem(qKey), '{broken_json', 'Raw corrupt payload must be preserved verbatim');
+  assert.equal(qErrs[0].type, 'corrupt');
+
+  // Simulate quota exceeded on write
+  const origSet = envQuota.localStorage.setItem;
+  envQuota.localStorage.setItem = () => { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; };
+  Sq.rateWord(Sq.words[0].id, 'good');
+  assert.equal(Sq.storageStatus().quotaExceeded, true);
+  assert.ok(qErrs.some(e => e.type === 'quota'));
+  envQuota.localStorage.setItem = origSet;
+
+  // 3. Cache performance (0 extra localStorage.getItem calls after initial warm), opts boot clamping & multi-tab sync
+  const envMain = createStoreSandbox({
+    initialLS: { 'cijian.app.opts.v1': JSON.stringify({ dailyGoal: 0, rate: 0, sprintSize: -5, sfxStyle: 'invalid' }) }
+  });
+  await envMain.sandbox.CijianStore.loadData();
+  const S = envMain.sandbox.CijianStore;
+  assert.equal(S.opts.dailyGoal, 30, 'Corrupt dailyGoal=0 must clamp to safe default');
+  assert.equal(S.opts.rate, 1, 'Corrupt rate=0 must clamp to safe default');
+  assert.equal(S.opts.sprintSize, 20, 'Corrupt sprintSize=-5 must clamp to safe default');
+
+  // Warm cache, then verify 0 localStorage.getItem calls during full syncSidebar sweep!
+  const prog = S.progress();
+  S.dueWords(); S.hardWords(); S.leechWords(); S.favSet(); S.todayCount(); S.streakDays();
+  for (const c of S.chapters) S.seenCount(prog, c.id);
+  let getItemCount = 0;
+  const origGetItem = envMain.localStorage.getItem;
+  envMain.localStorage.getItem = k => { getItemCount++; return origGetItem(k); };
+  S.dueWords(); S.hardWords(); S.leechWords(); S.favSet(); S.todayCount(); S.streakDays();
+  for (const c of S.chapters) S.seenCount(prog, c.id);
+  envMain.localStorage.getItem = origGetItem;
+  assert.equal(getItemCount, 0, `Expected 0 localStorage reads on cached syncSidebar sweep, got ${getItemCount}`);
+
+  // Multi-tab storage sync preserves Tab A's dailyGoal when Tab B saves hideWord
+  const syncEvents = [];
+  const unsubSync = S.onSync(ev => syncEvents.push(ev));
+  envMain.localStorage.setItem('cijian.app.opts.v1', JSON.stringify({ ...S.opts, dailyGoal: 80 }));
+  for (const fn of (envMain.listeners.get('storage') || [])) fn({ key: 'cijian.app.opts.v1' });
+  S.opts.hideWord = true;
+  S.saveOpts();
+  assert.equal(JSON.parse(envMain.localStorage.getItem('cijian.app.opts.v1')).dailyGoal, 80, 'Multi-tab opts sync must NOT clobber Tab A changes');
+  assert.equal(syncEvents.length, 1);
+  unsubSync();
+
+  // 4. 10-step ratingUndoStack, polymorphic rateWord, repeated again lapses, nextDueInfo vs pendingStep
+  const w0 = S.words[0], w1 = S.words[1];
+  const r1 = S.rateWord(w0.id, 'again', { mode: 'typing', confusedWordId: w1.id });
+  assert.equal(r1.canUndo, true);
+  assert.equal(r1.rec.lapses, 1);
+  assert.deepEqual([...r1.rec.confusedWith], [w1.id]);
+  assert.equal(S.nextDueInfo().count, 0, 'nextDueInfo must exclude pendingStep>0 words already due now');
+  const r2 = S.rateWord(w0.id, 'again', { mode: 'typing' });
+  assert.equal(r2.rec.lapses, 2, 'Repeated again on already-again word must increment lapses');
+  const undone = S.undoLastRating();
+  assert.equal(undone.id, w0.id);
+  assert.equal(undone.restoredMastery, 'again');
+  assert.equal(S.srsRecordOf(w0.id).lapses, 1);
+  const undone0 = S.undoLastRating();
+  assert.equal(undone0.restoredMastery, '');
+  assert.equal(S.masteryMap()[w0.id], undefined);
+  assert.equal(S.todayCount(), 0, 'Undoing first rating of the day must decrement todayCount');
+  assert.equal(S.canUndoRating(), false);
+  // 12 ratings cap undo stack at 10
+  for (let i = 0; i < 12; i++) S.rateWord(S.words[i].id, 'good');
+  let undoCount = 0;
+  while (S.undoLastRating()) undoCount++;
+  assert.equal(undoCount, 10, 'ratingUndoStack must cap at 10 steps');
+
+  // 5. Hardened backup schema validation, LWW merge, same-day activity alignment & theaterChapters restore
+  await assert.rejects(() => S.parseBackupFile({ size: 25 * 1024 * 1024, text: async () => '{}' }), /20 MB/);
+  await assert.rejects(() => S.parseBackupFile({ size: 10, text: async () => '[1,2,3]' }));
+  await assert.rejects(() => S.parseBackupFile({ size: 20, text: async () => '{"random":123}' }));
+  await assert.rejects(() => S.parseBackupFile({ size: 50, text: async () => '{"format":"bad","version":1}' }));
+
+  await S.saveNote(w0, 'Brand new Day-5 study note');
+  const tk = S.todayKey(0);
+  S.bumpActivity(S.words[0].id);
+  S.bumpActivity(S.words[1].id);
+  S.bumpActivity(S.words[2].id);
+  await S.applyBackupData({
+    format: 'cijian-unified-backup', version: 3, exportedAt: '2026-01-01T00:00:00Z',
+    clearedNotes: [w0.id, 'nonexistent-junk-id'],
+    activity: { [tk]: 3 },
+    actWords: { [tk]: [S.words[3].id, S.words[4].id, S.words[5].id] },
+    opts: { theaterChapters: ['geography', 'plants', 'bogus-ch'] }
+  });
+  assert.equal(S.noteOf(w0), 'Brand new Day-5 study note', 'Older clearedNotes must NOT wipe newer local user note');
+  assert.equal(envMain.localStorage.getItem('cijian-vocabulary-note:nonexistent-junk-id'), null, 'Non-lexicon IDs must be rejected');
+  assert.equal(S.todayCount(), 6, 'Same-day multi-device merge must align activity >= merged actWords union (3+3=6)');
+  assert.deepEqual([...S.opts.theaterChapters], ['geography', 'plants'], 'theaterChapters must restore & filter valid chapters');
+
+  // 6. Upgraded Anki CSV & Markdown export formatting + unified 4-lapse leech threshold
+  await S.saveNote(w0, 'Line1 *bold*\nLine2 `code`');
+  await S.saveMeanings(w0, [{ pos: 'n.', text: '大气\n氛围' }]);
+  for (let i = 0; i < 3; i++) S.rateWord(w0.id, 'again');
+  assert.equal(S.exportScopedAnkiCsv('leech', { returnContent: true }), 0, '3-lapse word must NOT export in leech scope');
+  S.rateWord(w0.id, 'again'); // 4th lapse -> leech!
+  const csvOut = S.exportScopedAnkiCsv('leech', { returnContent: true });
+  assert.equal(csvOut.count, 1);
+  assert.ok(csvOut.content.includes('\r\n'), 'Anki CSV must use RFC 4180 CRLF');
+  assert.ok(csvOut.content.includes('#tags column:11'), 'Anki CSV must include #tags column:11');
+  const dataLines = csvOut.content.replace(/^\uFEFF/, '').split('\r\n').slice(4);
+  assert.equal(dataLines.length, 1, 'Embedded newlines in meanings & notes must be sanitized to single-line rows');
+  assert.ok(dataLines[0].includes('leech'), 'Tags column must tag leech words');
+
+  const mdOut = S.exportScopedMarkdown('leech', { returnContent: true });
+  assert.equal(mdOut.count, 1);
+  assert.ok(mdOut.content.includes('顽固×4'), 'Markdown export must show unified 顽固×4 leech tag');
+  assert.ok(mdOut.content.includes('\\*bold\\*') && mdOut.content.includes('\\`code\\`'), 'Markdown inline chars must be escaped');
+  assert.ok(mdOut.content.includes('    - Line1'), 'Multi-line note must render as indented sub-bullets');
+
+  // 7. Audio engine: polymorphic playWord({ withZh, delayMs, rate }), defaultPlaybackRate, onpause abort & no false flicker
+  const playEvents = [];
+  const unsubPlay = S.onPlayState(on => playEvents.push(on));
+  const okPlay = await S.playWord(w0, { withZh: false, delayMs: 10, rate: 1.25 });
+  assert.equal(okPlay, true);
+  assert.equal(envMain.audioInstances[0].defaultPlaybackRate, 1.25, 'Safari defaultPlaybackRate must be set');
+  assert.deepEqual(playEvents, [true, false]);
+  unsubPlay();
+
+  const envPause = createStoreSandbox({ audioBehavior: 'pause' });
+  await envPause.sandbox.CijianStore.loadData();
+  const okPause = await envPause.sandbox.CijianStore.playWord(envPause.sandbox.CijianStore.words[0], { withZh: false });
+  assert.equal(okPause, false, 'External OS pause must abort playUrl cleanly without hanging');
+  assert.equal(envPause.sandbox.CijianStore.lastAudioError, 'PAUSED');
+
+  // 8. Unzipped Offline ZIP served over http://localhost: HTTP 404 on lexicon-data.json & WAV/manifest must fall back cleanly to offline-data.js & sfx-bundle.js
+  const fetchedUrls = [];
+  const loadedScripts = [];
+  const envHttpZip = createStoreSandbox({
+    protocol: 'http:',
+    includeOfflineGlobal: false,
+    fetchImpl: async url => {
+      fetchedUrls.push(url);
+      return { ok: false, status: 404, headers: { get: () => 'text/plain' } };
+    },
+    onScriptLoad: (src, sb) => {
+      loadedScripts.push(src);
+      if (src.includes('offline-data.js')) {
+        sb.CIJIAN_OFFLINE_DATA = lexiconRaw;
+        return true;
+      }
+      if (src.includes('sfx-bundle.js')) {
+        sb.CIJIAN_SFX_BUNDLE = {
+          manifest: {
+            ui: { file: 'sounds/ui.wav', sprites: { ok: [0, 0.1] } },
+            packs: { topre: { file: 'sounds/topre.wav', keys: [[0, 0.05]] } }
+          },
+          files: {
+            'sounds/ui.wav': Buffer.from('RIFF_MOCK_UI').toString('base64'),
+            'sounds/topre.wav': Buffer.from('RIFF_MOCK_TOPRE').toString('base64')
+          }
+        };
+        return true;
+      }
+      return false;
+    }
+  });
+  await envHttpZip.sandbox.CijianStore.loadData();
+  assert.equal(envHttpZip.sandbox.CijianStore.words.length, lexiconRaw.course.words.length, 'HTTP 404 on lexicon-data.json must fall back to offline-data.js');
+  assert.ok(loadedScripts.some(s => s.includes('offline-data.js')), 'offline-data.js must be loaded on lexicon 404');
+  assert.equal(fetchedUrls.some(u => u.includes('v30/course.json')), false, 'Must try offline-data.js BEFORE legacy v30/course.json to avoid 3 noisy 404s');
+  await envHttpZip.sandbox.CijianStore.previewSfx('topre');
+  assert.ok(loadedScripts.some(s => s.includes('sfx-bundle.js')), 'HTTP 404 on sounds/manifest.json & WAV must fall through to sfx-bundle.js');
+  assert.ok(fetchedUrls.some(u => u.includes('sounds/manifest.json')), 'HTTP mode attempts sounds/manifest.json first');
+  assert.equal(fetchedUrls.some(u => u.includes('sounds/ui.wav')), false, 'Once sfx-bundle.js loads on manifest 404, WAV sprites must decode inline with 0 extra 404 fetches');
+  assert.ok(envHttpZip.decodedAudioBuffers.includes('RIFF_MOCK_UI') && envHttpZip.decodedAudioBuffers.includes('RIFF_MOCK_TOPRE'), 'Both UI & Topre WAV sprites must decode from sfx-bundle.js fallback');
+
+  // Also verify the exact offline-ZIP scenario where sounds/manifest.json is 200 OK but sounds/*.wav are 404
+  const wavOnlyFetches = [];
+  const wavOnlyScripts = [];
+  const envHttpWav404 = createStoreSandbox({
+    protocol: 'http:',
+    includeOfflineGlobal: true,
+    fetchImpl: async url => {
+      wavOnlyFetches.push(url);
+      if (url.includes('sounds/manifest.json')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ui: { file: 'sounds/ui.wav', sprites: { ok: [0, 0.1] } },
+            packs: { topre: { file: 'sounds/topre.wav', keys: [[0, 0.05]] } }
+          })
+        };
+      }
+      return { ok: false, status: 404, headers: { get: () => 'text/plain' } };
+    },
+    onScriptLoad: (src, sb) => {
+      wavOnlyScripts.push(src);
+      if (src.includes('sfx-bundle.js')) {
+        sb.CIJIAN_SFX_BUNDLE = {
+          manifest: {
+            ui: { file: 'sounds/ui.wav', sprites: { ok: [0, 0.1] } },
+            packs: { topre: { file: 'sounds/topre.wav', keys: [[0, 0.05]] } }
+          },
+          files: {
+            'sounds/ui.wav': Buffer.from('RIFF_MOCK_UI').toString('base64'),
+            'sounds/topre.wav': Buffer.from('RIFF_MOCK_TOPRE').toString('base64')
+          }
+        };
+        return true;
+      }
+      return false;
+    }
+  });
+  await envHttpWav404.sandbox.CijianStore.previewSfx('topre');
+  assert.ok(wavOnlyFetches.some(u => u.includes('sounds/ui.wav')), 'Attempts WAV fetch when manifest returns 200');
+  assert.ok(wavOnlyScripts.some(s => s.includes('sfx-bundle.js')), 'HTTP 404 on sounds/ui.wav MUST reject into loadSfxBundle() fallback');
+  assert.ok(envHttpWav404.decodedAudioBuffers.includes('RIFF_MOCK_UI') && envHttpWav404.decodedAudioBuffers.includes('RIFF_MOCK_TOPRE'), 'Both WAV sprites must decode from sfx-bundle.js after HTTP 404');
+}
+
+async function main() {
   const tStart = performance.now();
   const ctx = loadCorpusAndEngine();
   const altPerf = testBidirectionalAltSpellingsPerf(ctx);
   testStandaloneSchemaFallbacks(ctx);
   testSrsV2(ctx);
+  testDstRolloverAndForecast();
   testSessionEngine(ctx);
+  testSessionEdgeCasesAndPersistence(ctx);
   testSpellingAndAntiSpoiler(ctx);
+  testSpellingClassifierAndNormalization(ctx);
   testBoundaryWordsZeroOverMasking(ctx);
   const stats = testFullCorpusClozeAndDistractors(ctx);
+  const qual = testClozeAndDistractorQualitySweep(ctx);
+  await testStoreResilienceUndoBackupExportsAndAudio();
   const elapsedMs = (performance.now() - tStart).toFixed(1);
 
-  console.log(`[PASS] CijianEngine v2.0.0 verified on real lexicon-data.json (${ctx.words.length} words) in ${elapsedMs} ms`);
+  console.log(`[PASS] CijianEngine v2.0.0 + CijianStore verified on real lexicon-data.json (${ctx.words.length} words) in ${elapsedMs} ms`);
   console.log(`       - Bi-directional S.altSpellingsOf <-> getAcceptedVariants: 0 recursion errors, 3,623 words in ${altPerf.elapsedMs.toFixed(2)} ms (< 100 ms, ${altPerf.totalAlts} variants)`);
   console.log(`       - Standalone v2 Schema Fallbacks ([[en, zh]] tuples, w.alt, w.rel.{f,s,a,c} ID & index-0): OK`);
-  console.log(`       - SRS v2 (9 stages, 4 ratings, pendingStep fix, early-review guard, 04:00 rollover, leech detect/cure, forecast, pyramid, backup merge): OK`);
-  console.log(`       - Quantitative Session + peek(-1/+1) around isRetry cards: OK`);
-  console.log(`       - Boundary Words Zero Over-Masking (parallel/parallelogram, deter/determined, severe/several, dividend/division, spy->spied): OK`);
+  console.log(`       - SRS v2.1 (FSRS-Lite s/d, zombie-leech fix, mature vague fix, relearnFrom guard, EF=1.30 curve, early-review anchor, backup merge): OK`);
+  console.log(`       - DST Wall-Clock Rollover & Forecast (America/New_York spring-forward & fall-back): OK`);
+  console.log(`       - Quantitative Session + Edge Cases (empty/1-word, tail buffer, back-nav highWaterCursor, exhaustedUnique, serialize/restore): OK`);
+  console.log(`       - Spelling Normalization, UK/US + Compounds, Classifier Accuracy & Cloze Regex Boundaries: OK`);
+  console.log(`       - Quality Sweep: 0 homophone collisions (${qual.homophoneGroupCount} groups), 0 gloss overlaps, ${qual.clozePosPct.toFixed(1)}% Cloze POS match, 0 definitionEn stem leaks`);
   console.log(`       - Full-Corpus Cloze & Smart Distractors: 100.00% (${stats.exampleBacked}/${ctx.words.length} example, ${stats.firstExampleBacked}/${ctx.words.length} examples[0] hit, ${stats.collocationModeBacked}/${ctx.words.length} collocation, 0 failures)`);
+  console.log(`       - CijianStore VM Suite (blocked/quota/corrupt storage, 0-parse cache, multi-tab sync, 10-step undo, LWW backup, Anki CSV/MD export, audio watchdog/pause): OK`);
 }
 
-main();
+main().catch(err => { console.error(err); process.exit(1); });

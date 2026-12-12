@@ -1,5 +1,5 @@
-// Extracted from vocabulary-data.js (.edits) so the unified app preserves all
-// user-edited notes and non-SEED senses without loading the 900KB legacy bundle.
+// Canonical personal notes and non-SEED sense overrides (single source of truth).
+// Synced automatically into vocabulary-data.js (.edits) by scripts/build-offline.py.
 window.CIJIAN_PERSONAL_EDITS = {
   "ielts-00001": {"note":"create a relaxed atmosphere 营造一个轻松的氛围"},
   "ielts-00003": {"note":"atmosphere / hydrosphere / lithosphere / biosphere / hemisphere"},
