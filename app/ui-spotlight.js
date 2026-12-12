@@ -318,8 +318,8 @@
         if (pick) navigateTo('#/study?w=' + encodeURIComponent(pick.id));
       } },
       { id: 'route-lookup', name: '打开全书词表检索', sub: `按范围、掌握度浏览与批量自测 ${fmt(S.words.length)} 词`, keys: 'lookup table list 词表 检索 列表 全书', ic: 'list', run: () => navigateTo('#/lookup?scope=all') },
-      { id: 'route-mine', name: '打开个人词汇掌握度驾驶舱', sub: '记忆金字塔、未来 14 天复习预测、顽固错词榜与设置', keys: 'mine dashboard stats cockpit 我的 数据 统计 驾驶舱 设置', ic: 'user', run: () => navigateTo('#/mine') },
-      { id: 'toggle-theme', name: isDark ? '切换到日间纸韵模式' : '切换到夜间墨韵模式', sub: '当前外观：' + (isDark ? '夜间墨韵（Obsidian）' : '日间纸韵（Gallery Stone）'), keys: 'theme dark light 夜间 日间 暗黑 主题 模式 外观', ic: isDark ? 'sun' : 'moon', run: () => {
+      { id: 'route-mine', name: '查看我的学习数据', sub: '学习日历、复习计划、章节进度与学习偏好', keys: 'mine dashboard stats cockpit 我的 数据 统计 驾驶舱 设置', ic: 'user', run: () => navigateTo('#/mine') },
+      { id: 'toggle-theme', name: isDark ? '切换到浅色模式' : '切换到深色模式', sub: '当前外观：' + (isDark ? '深色模式' : '浅色模式'), keys: 'theme dark light 夜间 日间 暗黑 主题 模式 外观', ic: isDark ? 'sun' : 'moon', run: () => {
         if (typeof hooks.toggleTheme === 'function') hooks.toggleTheme();
         else document.getElementById('theme')?.click();
       } },
@@ -377,7 +377,7 @@
       cmds.unshift({
         id: 'undo-rating',
         name: '撤销上一次熟悉度标记',
-        sub: `回退最近一条 SRS 评分记录（${MOD}+Z）`,
+        sub: `撤销最近一次评分（${MOD}+Z）`,
         keys: 'undo revert 撤销 回退 误触 z',
         ic: 'left',
         run: () => {

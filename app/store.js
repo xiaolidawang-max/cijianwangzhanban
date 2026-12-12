@@ -177,7 +177,7 @@
 
   const DEFAULT_OPTS = Object.freeze({
     zh: true, autoSpeak: 'en', gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
-    sidebar: true, rail: true, thumbs: false, dailyGoal: 30,
+    sidebar: true, rail: false, thumbs: false, dailyGoal: 30,
     hideWord: false, hideMeaning: false, sfx: true, sfxStyle: 'topre', sfxVolume: 0.75,
     typingStyle: 'guided', clozeStyle: 'choice', sprintSize: 20,
     theaterChapters: []
@@ -260,7 +260,7 @@
 
   async function loadOfflineBundle() {
     if (!window.CIJIAN_OFFLINE_DATA) {
-      await loadScriptOnce('./offline-data.js?v=37', 'data-cijian-offline-data');
+      await loadScriptOnce('./offline-data.js?v=38', 'data-cijian-offline-data');
     }
     const unpacked = unpackBundle(window.CIJIAN_OFFLINE_DATA);
     if (!unpacked) throw new Error('离线词库数据包格式异常');
@@ -280,7 +280,7 @@
       }
     } else {
       try {
-        const lexRes = await fetch('./lexicon-data.json?v=37');
+        const lexRes = await fetch('./lexicon-data.json?v=38');
         if (lexRes && lexRes.ok) {
           const unpacked = unpackBundle(await lexRes.json());
           if (unpacked) {
@@ -302,9 +302,9 @@
         let courseRes, phrasesRes, verRes;
         try {
           [courseRes, phrasesRes, verRes] = await Promise.all([
-            fetch('../v30/course.json?v=37'),
-            fetch('./phrases.json?v=37').catch(() => null),
-            fetch('./image-versions.json?v=37').catch(() => null)
+            fetch('../v30/course.json?v=38'),
+            fetch('./phrases.json?v=38').catch(() => null),
+            fetch('./image-versions.json?v=38').catch(() => null)
           ]);
         } catch (_) {}
         if (courseRes && courseRes.ok) {
@@ -1203,8 +1203,8 @@
   function ensureZhManifest() {
     if (window.CijianChineseAudioManifest) return Promise.resolve(true);
     if (!zhManifestPromise) {
-      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=37', 'data-cijian-zh-manifest')
-        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=37', 'data-cijian-zh-manifest-legacy'))
+      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=38', 'data-cijian-zh-manifest')
+        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=38', 'data-cijian-zh-manifest-legacy'))
         .then(() => {
           zhAudio.inst = null;
           zhAudio.hasManifest = false;
@@ -1754,7 +1754,7 @@
     if (data.theme === 'dark' || data.theme === 'light') {
       try { localStorage.setItem(THEME_KEY, data.theme); } catch (_) {}
       document.documentElement.dataset.theme = data.theme;
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', data.theme === 'dark' ? '#0e0e0d' : '#f7f6f2');
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', data.theme === 'dark' ? '#101714' : '#f6f5f0');
     }
 
     // Merge actWords FIRST so same-day multi-device activity count reflects the true union of unique studied words!
@@ -1932,7 +1932,7 @@
   function loadSfxBundle() {
     if (window.CIJIAN_SFX_BUNDLE) return Promise.resolve(window.CIJIAN_SFX_BUNDLE);
     if (!sfxBundlePromise) {
-      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=37', 'data-cijian-sfx-bundle')
+      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=38', 'data-cijian-sfx-bundle')
         .then(() => window.CIJIAN_SFX_BUNDLE || null)
         .catch(() => { sfxBundlePromise = null; return null; });
     }

@@ -1003,15 +1003,19 @@
 
   // ================= 2. QUANTITATIVE MICRO-SPRINT SESSION ENGINE =================
   function createSession(config = {}) {
-    const fullPool = Array.isArray(config.pool) ? config.pool.filter(Boolean) : [];
+    let fullPool = Array.isArray(config.pool) ? config.pool.filter(Boolean) : [];
     const batchSize = Number.isFinite(config.batchSize) && config.batchSize >= 0 ? Math.floor(config.batchSize) : 20;
     const mode = typeof config.mode === 'string' && config.mode ? config.mode : 'card';
     const deck = typeof config.deck === 'string' ? config.deck : '';
     const maxRetries = Number.isFinite(config.maxRetriesPerWord) ? clamp(Math.floor(config.maxRetriesPerWord), 1, 5) : 3;
     const enableRetries = config.enableRetries !== undefined ? Boolean(config.enableRetries) : (batchSize > 0 || deck === 'due' || deck === 'hard' || deck === 'leech');
 
+    // Keep only graded batches. Their snapshots share the one chapter pool.
+    const savedBatches = new Map(config._savedBatches || []);
+    let firstBatchSize = config._firstBatchSize || batchSize;
     let poolCursor = 0;
     let batchNumber = 0;
+    let lastRatedId = null;
     let batchStartedAt = Date.now();
     let queue = [];
     let cursor = 0;
@@ -1028,10 +1032,11 @@
     function loadBatchSlice() {
       const slice = batchSize === 0
         ? fullPool.slice(poolCursor)
-        : fullPool.slice(poolCursor, poolCursor + batchSize);
+        : fullPool.slice(poolCursor, poolCursor + (batchNumber ? batchSize : firstBatchSize));
       if (!slice.length && batchNumber > 0) return false;
       poolCursor += slice.length;
       batchNumber++;
+      lastRatedId = null;
       batchStartedAt = Date.now();
       batchUniqueWords = slice;
       queue = slice.map(word => ({ word, isRetry: false, retryCount: 0, isSpacingBuffer: false }));
@@ -1047,10 +1052,10 @@
       return true;
     }
 
-    if (config._restoredState) {
-      const st = config._restoredState;
+    function useBatch(st) {
       poolCursor = st.poolCursor;
       batchNumber = st.batchNumber;
+      lastRatedId = st.lastRatedId;
       batchStartedAt = st.batchStartedAt;
       batchUniqueWords = st.batchUniqueWords;
       queue = st.queue;
@@ -1063,15 +1068,34 @@
       lastOutcomeMap = st.lastOutcomeMap;
       missedMap = st.missedMap;
       outcomeCounts = st.outcomeCounts;
-    } else {
-      loadBatchSlice();
+      // A v1 snapshot may have reached the tail after skipping unrated cards.
+      if (cursor >= queue.length) cursor = nextPending(0);
+    }
+
+    if (config._restoredState) useBatch(config._restoredState);
+    else loadBatchSlice();
+
+    function settled(id) {
+      return clearedSet.has(id) || exhaustedSet.has(id);
+    }
+
+    function outstanding(item) {
+      return item && !item.isSpacingBuffer && !settled(item.word.id)
+        && item.retryCount === (retryCountMap.get(item.word.id) || 0);
+    }
+
+    // Navigation changes the viewing position, never the set of graded cards.
+    function nextPending(start) {
+      for (let offset = 0; offset < queue.length; offset++) {
+        const i = (start + offset) % queue.length;
+        if (outstanding(queue[i])) return i;
+      }
+      return queue.length;
     }
 
     function countPendingRetries() {
       let n = 0;
-      for (let i = cursor; i < queue.length; i++) {
-        if (queue[i]?.isRetry && !queue[i]?.isSpacingBuffer) n++;
-      }
+      for (const id of retryCountMap.keys()) if (!settled(id)) n++;
       return n;
     }
 
@@ -1112,7 +1136,7 @@
     }
 
     function isBatchComplete() {
-      return queue.length === 0 || cursor >= queue.length;
+      return cursor >= queue.length && clearedSet.size + exhaustedSet.size === batchUniqueWords.length;
     }
 
     function step(delta) {
@@ -1125,7 +1149,7 @@
 
     function advance() {
       if (!queue.length) return null;
-      cursor = Math.min(queue.length, cursor + 1);
+      cursor = cursor + 1 < queue.length ? cursor + 1 : nextPending(0);
       if (cursor > highWaterCursor) highWaterCursor = cursor;
       return current();
     }
@@ -1135,6 +1159,49 @@
       cursor = clamp(Math.floor(idx || 0), 0, queue.length - 1);
       if (cursor > highWaterCursor) highWaterCursor = cursor;
       return current();
+    }
+
+    function openBatch(number) {
+      if (number === batchNumber) return;
+      if (firstTryMap.size) savedBatches.set(batchNumber, serializeBatch());
+      const saved = savedBatches.get(number);
+      const state = saved && decodeBatch(saved, fullPool);
+      savedBatches.delete(number);
+      if (state) {
+        useBatch(state);
+        if (!outstanding(queue[cursor])) cursor = nextPending(cursor);
+      } else {
+        poolCursor = number === 1 ? 0 : firstBatchSize + (number - 2) * batchSize;
+        batchNumber = number - 1;
+        loadBatchSlice();
+      }
+    }
+
+    function jumpToWord(id, chapterWords) {
+      let pos = fullPool.findIndex(w => w.id === id);
+      if (pos < 0 && batchSize && Array.isArray(chapterWords)) {
+        // A session started mid-chapter has a suffix pool. Extend only on a backward
+        // jump, keeping the original group boundaries and the current retry queue.
+        const prefix = chapterWords.length - fullPool.length;
+        pos = chapterWords.findIndex(w => w.id === id);
+        if (pos < 0 || pos >= prefix || !fullPool.every((w, i) => chapterWords[prefix + i]?.id === w.id)) return null;
+        fullPool = chapterWords.slice();
+        const added = Math.ceil(prefix / batchSize);
+        firstBatchSize = prefix % batchSize || batchSize;
+        const prior = [...savedBatches];
+        savedBatches.clear();
+        for (const [n, saved] of prior) {
+          savedBatches.set(n + added, { ...saved, batchNumber: n + added, poolCursor: saved.poolCursor + prefix });
+        }
+        poolCursor += prefix;
+        batchNumber += added;
+      }
+      if (pos < 0) return null;
+      const number = !batchSize || pos < firstBatchSize ? 1 : 2 + Math.floor((pos - firstBatchSize) / batchSize);
+      openBatch(number);
+      const pending = queue.findIndex(item => item.word.id === id && outstanding(item));
+      const target = pending >= 0 ? pending : queue.findIndex(item => item.word.id === id && !item.isRetry);
+      return target >= 0 ? jumpTo(target) : null;
     }
 
     function recordResult(payload = {}) {
@@ -1147,11 +1214,12 @@
 
       const outcome = ['again', 'vague', 'good', 'easy'].includes(payload.outcome) ? payload.outcome : 'good';
       const isClean = outcome === 'good' || outcome === 'easy';
-      const isBackNavRerate = cursor < highWaterCursor;
+      lastRatedId = wordId;
+      const isBackNavRerate = lastOutcomeMap.has(wordId) && !outstanding(curItem);
       const isBufferItem = Boolean(curItem?.isSpacingBuffer && curItem.word.id === wordId);
 
       if (!isBufferItem) {
-        if (isBackNavRerate && lastOutcomeMap.has(wordId)) {
+        if (isBackNavRerate) {
           const prevOut = lastOutcomeMap.get(wordId);
           if (outcomeCounts[prevOut] > 0) outcomeCounts[prevOut]--;
         }
@@ -1179,17 +1247,19 @@
         }
       }
 
-      if (isClean) {
-        if (!isBufferItem) {
-          clearedSet.add(wordId);
-          exhaustedSet.delete(wordId);
-        }
-        // Remove any redundant future retries of this word once cleanly recalled
+      // A revisited spacing card must not cancel its word's actual retry.
+      if (!isBufferItem || !isClean) {
         for (let i = queue.length - 1; i > cursor; i--) {
           if (queue[i].word.id === wordId && queue[i].isRetry && !queue[i].isSpacingBuffer) {
             queue.splice(i, 1);
             if (i < highWaterCursor) highWaterCursor = Math.max(cursor, highWaterCursor - 1);
           }
+        }
+      }
+      if (isClean) {
+        if (!isBufferItem) {
+          clearedSet.add(wordId);
+          exhaustedSet.delete(wordId);
         }
       } else if (enableRetries) {
         // Re-rating a previously cleared word as again/vague removes it from clearedSet
@@ -1198,20 +1268,14 @@
         const usedRetries = retryCountMap.get(wordId) || 0;
         const effectiveMaxRetries = batchUniqueWords.length <= 1 ? 1 : maxRetries;
         if (usedRetries < effectiveMaxRetries) {
-          // Deduplicate any existing future retry slot for this word before re-spacing
-          for (let i = queue.length - 1; i > cursor; i--) {
-            if (queue[i].word.id === wordId && queue[i].isRetry && !queue[i].isSpacingBuffer) {
-              queue.splice(i, 1);
-              if (i < highWaterCursor) highWaterCursor = Math.max(cursor, highWaterCursor - 1);
-            }
-          }
           const nextRetry = usedRetries + 1;
           retryCountMap.set(wordId, nextRetry);
           const gap = outcome === 'again' ? 3 : 6;
           const anchor = isBackNavRerate ? Math.min(queue.length - 1, Math.max(cursor, highWaterCursor - 1)) : cursor;
           let insertAt = Math.min(queue.length, anchor + 1 + gap);
           // Zero-gap echo guard: if failing the tail card of a >=2-word batch, interleave 1 spacing card before retry
-          if (insertAt === cursor + 1 && queue.length === cursor + 1 && batchUniqueWords.length >= 2 && !isBufferItem) {
+          if (insertAt === cursor + 1 && queue.length === cursor + 1 && batchUniqueWords.length >= 2 && !isBufferItem
+            && clearedSet.size + exhaustedSet.size === batchUniqueWords.length - 1) {
             const spacer = batchUniqueWords.find(w => w.id !== wordId && missedMap.has(w.id))
               || batchUniqueWords.find(w => w.id !== wordId);
             if (spacer) {
@@ -1230,12 +1294,12 @@
       }
 
       if (payload.autoAdvance !== false) {
-        if (isBackNavRerate && highWaterCursor > cursor && highWaterCursor <= queue.length) {
-          cursor = highWaterCursor;
-        } else {
-          cursor = Math.min(queue.length, cursor + 1);
-          if (cursor > highWaterCursor) highWaterCursor = cursor;
-        }
+        const next = isBackNavRerate && outstanding(queue[highWaterCursor]) ? highWaterCursor : cursor + 1;
+        const buffer = !isClean && queue[next]?.isSpacingBuffer && outstanding(queue[next + 1]);
+        // When a jump leaves ungraded cards behind, use them before an immediate retry.
+        const wrap = !isClean && queue[next]?.word.id === wordId && next === queue.length - 1;
+        cursor = buffer ? next : nextPending(wrap ? 0 : next);
+        if (cursor > highWaterCursor) highWaterCursor = cursor;
       }
       return current();
     }
@@ -1257,8 +1321,27 @@
       };
     }
 
+    function remainingBatches() {
+      let count = 0, next = 0, previous = 0;
+      if (batchSize) {
+        for (let start = 0, n = 1; start < fullPool.length; n++) {
+          const size = Math.min(n === 1 ? firstBatchSize : batchSize, fullPool.length - start);
+          start += size;
+          if (n === batchNumber) continue;
+          const saved = savedBatches.get(n);
+          const left = saved ? size - saved.cleared.length - saved.exhausted.length : size;
+          if (left <= 0) continue;
+          count += left;
+          if (n > batchNumber) next ||= n;
+          else previous ||= n;
+        }
+      }
+      return { count, next: next || (isBatchComplete() && previous) };
+    }
+
     function getSummary() {
       const totalUnique = batchUniqueWords.length;
+      const remaining = remainingBatches();
       let firstTryOk = 0;
       for (const ok of firstTryMap.values()) if (ok) firstTryOk++;
       const evaluatedCount = firstTryMap.size || totalUnique;
@@ -1283,14 +1366,16 @@
         counts: { ...outcomeCounts },
         promotedCount: promotedUnique,
         missedItems: [...missedMap.values()],
-        hasNextBatch: poolCursor < fullPool.length,
-        remainingPoolCount: Math.max(0, fullPool.length - poolCursor)
+        hasNextBatch: Boolean(remaining.next),
+        remainingPoolCount: remaining.count
       };
     }
 
     function nextBatch() {
-      if (poolCursor >= fullPool.length) return false;
-      return loadBatchSlice();
+      const { next } = remainingBatches();
+      if (!next) return false;
+      openBatch(next);
+      return true;
     }
 
     function createMissedDrill(targetMode) {
@@ -1313,12 +1398,21 @@
         batchSize,
         maxRetries,
         enableRetries,
+        firstBatchSize,
+        poolIds: fullPool.map(w => w.id),
+        savedBatches: [...savedBatches],
+        ...serializeBatch()
+      };
+    }
+
+    function serializeBatch() {
+      return {
+        lastRatedId,
         poolCursor,
         batchNumber,
         batchStartedAt,
         cursor,
         highWaterCursor,
-        poolIds: fullPool.map(w => w.id),
         batchWordIds: batchUniqueWords.map(w => w.id),
         queue: queue.map(q => ({
           id: q.word.id,
@@ -1350,6 +1444,7 @@
       step,
       advance,
       jumpTo,
+      jumpToWord,
       recordResult,
       isBatchComplete,
       getProgress,
@@ -1372,7 +1467,25 @@
       ? snap.poolIds.map(resolve).filter(Boolean)
       : poolList;
     if (!fullPool.length) return null;
+    const state = decodeBatch(snap, fullPool, resolve);
+    if (!state) return null;
+    return createSession({
+      pool: fullPool,
+      batchSize: Number.isFinite(snap.batchSize) ? snap.batchSize : 20,
+      mode: snap.mode,
+      deck: snap.deck,
+      maxRetriesPerWord: snap.maxRetries,
+      enableRetries: snap.enableRetries,
+      _firstBatchSize: Number.isInteger(snap.firstBatchSize) && snap.firstBatchSize > 0 && snap.firstBatchSize <= snap.batchSize
+        ? snap.firstBatchSize : undefined,
+      _savedBatches: Array.isArray(snap.savedBatches) ? snap.savedBatches.filter(pair =>
+        Array.isArray(pair) && Number.isInteger(pair[0]) && pair[0] !== state.batchNumber && pair[1]?.batchNumber === pair[0]
+        && ['queue', 'batchWordIds', 'cleared', 'exhausted'].every(k => Array.isArray(pair[1][k]))) : [],
+      _restoredState: state
+    });
+  }
 
+  function decodeBatch(snap, fullPool, resolve = id => fullPool.find(w => w.id === id)) {
     const batchUniqueWords = Array.isArray(snap.batchWordIds)
       ? snap.batchWordIds.map(resolve).filter(Boolean)
       : [];
@@ -1382,7 +1495,7 @@
         return w ? { word: w, isRetry: Boolean(q.isRetry), isSpacingBuffer: Boolean(q.isSpacingBuffer), retryCount: Math.max(0, Math.floor(q.retryCount || 0)) } : null;
       })
       .filter(Boolean);
-    if (!queue.length && !batchUniqueWords.length) return null;
+    if (!queue.length || !batchUniqueWords.length) return null;
 
     const cursor = clamp(Math.floor(snap.cursor || 0), 0, queue.length);
     const highWaterCursor = clamp(Math.floor(snap.highWaterCursor ?? cursor), cursor, queue.length);
@@ -1400,30 +1513,23 @@
       }
     }
 
-    return createSession({
-      pool: fullPool,
-      batchSize: Number.isFinite(snap.batchSize) ? snap.batchSize : 20,
-      mode: snap.mode,
-      deck: snap.deck,
-      maxRetriesPerWord: snap.maxRetries,
-      enableRetries: snap.enableRetries,
-      _restoredState: {
-        poolCursor: clamp(Math.floor(snap.poolCursor || batchUniqueWords.length), 0, fullPool.length),
-        batchNumber: Math.max(1, Math.floor(snap.batchNumber || 1)),
-        batchStartedAt: Number.isFinite(snap.batchStartedAt) ? snap.batchStartedAt : Date.now(),
-        batchUniqueWords,
-        queue,
-        cursor,
-        highWaterCursor,
-        firstTryMap: new Map(Array.isArray(snap.firstTry) ? snap.firstTry.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
-        clearedSet: new Set(Array.isArray(snap.cleared) ? snap.cleared.filter(x => typeof x === 'string') : []),
-        exhaustedSet: new Set(Array.isArray(snap.exhausted) ? snap.exhausted.filter(x => typeof x === 'string') : []),
-        retryCountMap: new Map(Array.isArray(snap.retryCounts) ? snap.retryCounts.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
-        lastOutcomeMap: new Map(Array.isArray(snap.lastOutcome) ? snap.lastOutcome.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
-        missedMap,
-        outcomeCounts: Object.assign({ good: 0, easy: 0, vague: 0, again: 0 }, snap.outcomeCounts && typeof snap.outcomeCounts === 'object' ? snap.outcomeCounts : {})
-      }
-    });
+    return {
+      lastRatedId: snap.lastRatedId || null,
+      poolCursor: clamp(Math.floor(snap.poolCursor || batchUniqueWords.length), 0, fullPool.length),
+      batchNumber: Math.max(1, Math.floor(snap.batchNumber || 1)),
+      batchStartedAt: Number.isFinite(snap.batchStartedAt) ? snap.batchStartedAt : Date.now(),
+      batchUniqueWords,
+      queue,
+      cursor,
+      highWaterCursor,
+      firstTryMap: new Map(Array.isArray(snap.firstTry) ? snap.firstTry.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
+      clearedSet: new Set(Array.isArray(snap.cleared) ? snap.cleared.filter(x => typeof x === 'string') : []),
+      exhaustedSet: new Set(Array.isArray(snap.exhausted) ? snap.exhausted.filter(x => typeof x === 'string') : []),
+      retryCountMap: new Map(Array.isArray(snap.retryCounts) ? snap.retryCounts.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
+      lastOutcomeMap: new Map(Array.isArray(snap.lastOutcome) ? snap.lastOutcome.filter(p => Array.isArray(p) && typeof p[0] === 'string') : []),
+      missedMap,
+      outcomeCounts: Object.assign({ good: 0, easy: 0, vague: 0, again: 0 }, snap.outcomeCounts && typeof snap.outcomeCounts === 'object' ? snap.outcomeCounts : {})
+    };
   }
 
   // ================= 3. SPELLING EQUIVALENCE, DIFF & ROOT-SAFE CLOZE TOKENIZER =================

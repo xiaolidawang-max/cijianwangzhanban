@@ -6,7 +6,7 @@
   const directory = byId('chapter-directory');
   const directoryList = byId('chapter-list');
   const directoryToggle = byId('toggle-directory');
-  const narrowScreen = window.matchMedia('(max-width: 760px)');
+  const narrowScreen = window.matchMedia('(max-width: 979px)');
   const search = byId('search');
   const scopeChapterBtn = byId('scope-chapter');
   const scopeAllBtn = byId('scope-all');
@@ -26,7 +26,7 @@
       if (id && typeof rel === 'string' && rel) wordImages.set(id, rel);
     }
   } else if (window.location.protocol !== 'file:') {
-    fetch('./v30/course.json?v=37')
+    fetch('./v30/course.json?v=38')
       .then(res => (res.ok ? res.json() : null))
       .then(data => {
         for (const w of data?.course?.words || []) {
@@ -139,11 +139,14 @@
   let mobileDirectoryOpen = pageParameters.get('view') === 'chapters';
 
   const allEntries = [];
+  const searchIndex = new Map();
+  let query = '';
   const chapterMeta = new Map();
   for (const [index, entry] of dataset.chapters.entries()) {
     chapterMeta.set(entry.id, {
       code: String(index + 1).padStart(2, '0'),
-      name: entry.name || ('Chapter ' + (index + 1))
+      name: entry.name || ('Chapter ' + (index + 1)),
+      subtitle: entry.en || ''
     });
   }
   for (const entry of dataset.words) {
@@ -633,10 +636,10 @@
   }
 
   function refreshEditedRow(entry, redraw) {
+    searchIndex.delete(entry.id);
     const selector = redraw === renderNote ? '.note' : '.sense-cell';
     const row = rowAudio.get(entry.id)?.closest('tr');
-    const keyword = normalize(search.value);
-    if (keyword && Boolean(row) !== matchesSearch(entry, keyword)) {
+    if (query) {
       render();
       return rowAudio.get(entry.id)?.closest('tr')?.querySelector(selector);
     }
@@ -725,7 +728,7 @@
       return;
     }
     const edit = pencil(entry, note ? '编辑笔记' : '添加笔记', () => openNoteEditor(cell, entry), cell);
-    const content = note ? node('span', 'note-text', note)
+    const content = note ? resultText('note-text', note)
       : detailDialog.contains(cell) ? node('span', 'detail-empty', '还没有笔记') : null;
     cell.replaceChildren(content ? textWithPencil(content, edit) : edit);
   }
@@ -783,7 +786,7 @@
           item.classList.add('sense-continues');
         }
         if (pos && !inDetail) item.append(node('span', 'pos', pos));
-        const text = node('span', 'sense-text', meaning);
+        const text = resultText('sense-text', meaning);
         const hasEdit = edit && groupIndex === 0 && index === meanings.length - 1;
         item.append(hasEdit ? textWithPencil(text, edit) : text);
         items.append(item);
@@ -873,7 +876,8 @@
     }
 
     const stack = node('div', 'headword-stack');
-    const button = node('button', 'word-text', entry.word);
+    const button = node('button', 'word-text');
+    button.append(resultText('', entry.word));
     button.type = 'button';
     button.lang = 'en-US';
     button.setAttribute('aria-haspopup', 'dialog');
@@ -881,6 +885,14 @@
     if (entry.ipa) button.title = entry.ipa;
     button.addEventListener('click', () => openDetail(entry));
     stack.append(button);
+    if (query && Array.isArray(entry.alt) && !normalize(entry.word).includes(query)) {
+      const variant = entry.alt.find(word => normalize(word).includes(query));
+      if (variant) {
+        const alt = resultText('word-variant', variant);
+        alt.lang = 'en';
+        stack.append(alt);
+      }
+    }
     if (entry.ipa) {
       const ipa = node('span', 'word-ipa', entry.ipa);
       ipa.lang = 'en-US';
@@ -1025,14 +1037,42 @@
     return row;
   }
 
-  function matchesSearch(entry, keyword) {
-    return normalize(entry.word).includes(keyword)
-      || (Array.isArray(entry.alt) && entry.alt.some(a => normalize(String(a)).includes(keyword)))
-      || getSenses(entry).some(sense => normalize(sense.meaning || '').includes(keyword))
-      || normalize(readNote(entry.id)).includes(keyword);
+  function resultText(className, text) {
+    const span = node('span', className);
+    const start = query ? text.toLowerCase().indexOf(query) : -1;
+    if (start < 0) span.textContent = text;
+    else span.append(text.slice(0, start), node('mark', '', text.slice(start, start + query.length)),
+      text.slice(start + query.length));
+    return span;
+  }
+
+  // Keep the original book order within each group. A note mentioning a word
+  // should never move ahead of the entry for that word or its spelling variants.
+  function searchEntries(source) {
+    const groups = [[], [], [], [], []];
+    for (const entry of source) {
+      let index = searchIndex.get(entry.id);
+      if (!index) {
+        index = {
+          forms: [entry.word, ...(entry.alt || [])].map(normalize),
+          senses: getSenses(entry).map(sense => normalize(sense.meaning || '')),
+          note: normalize(readNote(entry.id))
+        };
+        searchIndex.set(entry.id, index);
+      }
+      if (index.forms.includes(query)) groups[0].push(entry);
+      else if (index.forms.some(form => form.startsWith(query))) groups[1].push(entry);
+      else if (index.forms.some(form => form.includes(query))) groups[2].push(entry);
+      else if (index.senses.some(meaning => meaning.includes(query))) groups[3].push(entry);
+      else if (index.note.includes(query)) groups[4].push(entry);
+    }
+    return groups.flat();
   }
 
   function syncSearchScope() {
+    const chapterItem = chapterItems.get(activeChapter);
+    if (searchScope === 'chapter') chapterItem.setAttribute('aria-current', 'true');
+    else chapterItem.removeAttribute('aria-current');
     scopeChapterBtn?.setAttribute('aria-pressed', String(searchScope === 'chapter'));
     scopeAllBtn?.setAttribute('aria-pressed', String(searchScope === 'all'));
     scopeFavBtn?.setAttribute('aria-pressed', String(searchScope === 'favorites'));
@@ -1054,7 +1094,7 @@
   }
 
   function render() {
-    const keyword = normalize(search.value);
+    query = normalize(search.value);
     const inAll = searchScope === 'all';
     const inFav = searchScope === 'favorites';
     const favSet = inFav ? getFavoritesSet() : null;
@@ -1063,19 +1103,19 @@
       : inFav
         ? allEntries.filter(entry => favSet.has(entry.id))
         : chapterWords.get(activeChapter);
-    const matched = keyword ? source.filter(entry => matchesSearch(entry, keyword)) : source;
+    const matched = query ? searchEntries(source) : source;
     const truncated = inAll && matched.length > allLimit;
     visible = truncated ? matched.slice(0, allLimit) : matched;
 
     const chapter = chapterMeta.get(activeChapter);
-    byId('current-chapter').textContent = inAll
-      ? '全书词库'
-      : inFav
-        ? '我的收藏'
-        : chapter.code + ' · ' + chapter.name;
+    const heading = byId('current-chapter');
+    if (inAll || inFav) heading.textContent = inAll ? '全书词库' : '我的收藏';
+    else heading.replaceChildren(node('span', 'chapter-code', chapter.code), ' ' + chapter.name);
+    byId('chapter-subtitle').textContent = inAll || inFav ? '' : chapter.subtitle;
+    byId('number-heading').textContent = inAll || inFav ? '章节' : '序号';
     byId('chapter-status').textContent = truncated
       ? '已显示 ' + visible.length.toLocaleString('zh-CN') + ' / ' + matched.length.toLocaleString('zh-CN') + ' 词'
-      : (keyword ? '找到 ' : '') + matched.length.toLocaleString('zh-CN') + ' 词';
+      : (query ? '找到 ' : '') + matched.length.toLocaleString('zh-CN') + ' 词';
 
     chapterButton.disabled = !visible.length;
     if (printButton) printButton.disabled = !visible.length;
@@ -1102,7 +1142,11 @@
           const meta = chapterMeta.get(entry.chapter);
           if (meta) {
             const numCell = row.querySelector('.number');
-            if (numCell) numCell.textContent = meta.code;
+            if (numCell) {
+              numCell.textContent = meta.code;
+              numCell.title = meta.name;
+              numCell.setAttribute('aria-label', '第 ' + meta.code + ' 章 ' + meta.name);
+            }
           }
         }
         fragment.append(row);
@@ -1110,9 +1154,19 @@
     } else {
       const row = node('tr');
       const empty = node('td', 'empty', inFav
-        ? (keyword ? '收藏中没有匹配的单词' : '还没有收藏的单词，可在「词卡学习」中点星标收藏')
+        ? (query ? '收藏中没有匹配的单词' : '还没有收藏的单词，可在「词卡学习」中点星标收藏')
         : inAll ? '全书没有匹配的单词' : '本章没有匹配的单词');
       empty.colSpan = 5;
+      if (query) {
+        const retry = node('button', 'search-retry', inAll ? '清空搜索' : '在全书中查找');
+        retry.type = 'button';
+        retry.addEventListener('click', () => {
+          if (inAll) { search.value = ''; resetResults(); }
+          else setSearchScope('all');
+          search.focus();
+        });
+        empty.append(retry);
+      }
       row.append(empty);
       fragment.append(row);
     }
@@ -1428,6 +1482,16 @@
   syncDirectory();
 
   search.addEventListener('input', resetResults);
+  search.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || !query || hiddenFields.word) return;
+    event.preventDefault();
+    if (visible.length) openDetail(visible[0]);
+    else if (searchScope !== 'all') setSearchScope('all');
+  });
+  window.addEventListener('storage', () => searchIndex.clear());
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) searchIndex.clear();
+  });
   scopeChapterBtn?.addEventListener('click', () => setSearchScope('chapter'));
   scopeAllBtn?.addEventListener('click', () => {
     setSearchScope('all');

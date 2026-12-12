@@ -106,8 +106,9 @@
     const drawerOpen = mobile && shellEl.classList.contains('mobile-side-open');
     const desktopCollapsed = !mobile && shellEl.classList.contains('side-collapsed');
 
-    // Closed desktop sidebar OR closed mobile drawer MUST be inert -> 0 ghost Tab stops!
-    const sidebarHidden = desktopCollapsed || (mobile && !drawerOpen);
+    // The rail becomes a modal drawer at 1200px, earlier than the mobile sidebar.
+    const railOpen = !drawerOpen && Boolean(workspaceEl?.querySelector('.study-split.rail-drawer-open'));
+    const sidebarHidden = desktopCollapsed || (mobile && !drawerOpen) || railOpen;
     setInert(sidebarEl, sidebarHidden);
 
     if (drawerOpen) {
@@ -120,14 +121,11 @@
       sidebarEl.setAttribute('aria-label', '主侧栏');
     }
 
-    const railOpen = Boolean(document.querySelector('.study-split.rail-drawer-open'));
-    const mobileRailOpen = mobile && railOpen;
-
     // Lock background workspace & mobile tabbar whenever off-canvas sidebar drawer is open
     if (drawerOpen) {
       setInert(workspaceEl, true);
       setInert(tabbarEl, true);
-    } else if (mobileRailOpen) {
+    } else if (railOpen) {
       // Keep workspace interactive so .word-rail inside it stays interactive, inert its sibling panes + tabbar
       setInert(workspaceEl, false);
       setInert(document.querySelector('.workspace > .topbar'), true);
@@ -168,8 +166,14 @@
     syncMobileToggleAria(true);
     syncSidebarInert();
     store()?.sfx?.('toggleOn');
-    const firstFocus = shellEl.querySelector('.sidebar [aria-current="true"], .sidebar .side-search, .sidebar a');
-    requestAnimationFrame(() => firstFocus?.focus?.({ preventScroll: true }));
+    // The first frame can still have visibility:hidden during the slide-in.
+    const focusSearch = () => {
+      if (!shellEl.classList.contains('mobile-side-open') || sidebarEl.contains(document.activeElement)) return;
+      sidebarEl.querySelector('.side-search')?.focus({ preventScroll: true });
+    };
+    requestAnimationFrame(focusSearch);
+    const slide = sidebarEl.getAnimations?.().find(a => a.transitionProperty === 'visibility');
+    slide?.finished.then(focusSearch, () => {});
   }
 
   function closeMobileSidebar(restoreToggle = false) {
@@ -312,7 +316,9 @@
     const shellObs = new MutationObserver(() => syncSidebarInert());
     shellObs.observe(shellEl, { attributes: true, attributeFilter: ['class'] });
     if (workspaceEl) {
-      const viewObs = new MutationObserver(() => syncSidebarInert());
+      const viewObs = new MutationObserver(records => {
+        if (records.some(r => r.target.matches('.study-split'))) syncSidebarInert();
+      });
       viewObs.observe(workspaceEl, { subtree: true, attributes: true, attributeFilter: ['class'] });
     }
 
@@ -579,6 +585,109 @@
     window.addEventListener('hashchange', () => syncRoute());
   }
 
+  // CSS blur only changes the pixels. Mirror the hidden text in the accessibility
+  // tree, keeping speech, note, chapter and other controls available throughout.
+  function setupAnswerMasks() {
+    const previous = new WeakMap();
+    const panels = '.card, .d-body, .th-stage, .list, .word-rail';
+
+    function sync(panel) {
+      if (!panel?.isConnected) return;
+      // Restore attributes before applying the new state, including single-item
+      // reveals and toggling a whole card while a reference panel is detached.
+      for (const [el, name, value] of previous.get(panel) || []) {
+        if (value === null) el.removeAttribute(name);
+        else el.setAttribute(name, value);
+      }
+      previous.delete(panel);
+      if (panel.classList.contains('is-peek-all')) return;
+      const changed = [];
+      function set(el, name, value) {
+        if (!el || el.getAttribute(name) === value) return;
+        changed.push([el, name, el.getAttribute(name)]);
+        el.setAttribute(name, value);
+      }
+      function hide(selector) {
+        for (const el of panel.querySelectorAll(selector)) set(el, 'aria-hidden', 'true');
+      }
+      // A heading also names its card/dialog via aria-labelledby. Keep the
+      // heading, and hide only the text. Table IPA may share a <small> with a button.
+      function concealText(el) {
+        for (const child of Array.from(el.childNodes)) {
+          if (child.nodeType === Node.TEXT_NODE && child.data) {
+            const span = document.createElement('span');
+            span.className = 'masked-text';
+            child.replaceWith(span);
+            span.append(child);
+            set(span, 'aria-hidden', 'true');
+          } else if (child.classList?.contains('masked-text')) {
+            set(child, 'aria-hidden', 'true');
+          }
+        }
+      }
+
+      if (panel.matches('.blur-w, .th-blur-w')) {
+        const heading = panel.querySelector('.headword:not(.is-peek), .th-word:not(.is-peek)');
+        if (heading) {
+          concealText(heading);
+          set(heading, 'lang', 'zh-CN');
+          set(heading, 'aria-label', '英文已遮挡，按 P 查看');
+        }
+        hide('.pron:not(.is-peek) :is(.ipa, .uk-ipa), .us-alt-badge:not(.is-peek), .def:not(.is-peek), .cloze-tok:not(.is-peek), .th-ipa:not(.is-peek), .th-uk-ipa:not(.is-peek)');
+        hide('.rel-strip:not(.is-peek) .rel-chip :is(b, small)');
+      }
+      if (panel.matches('.blur-m, .th-blur-m')) {
+        hide('.meaning-row:not(.is-peek) .meaning, .note-card:not(.is-empty):not(.is-peek) .note-text, .th-meaning:not(.is-peek)');
+        hide(':is(.colloc-list li, .example, .th-colloc):not(.is-peek) .zh:not(.is-peek)');
+      }
+      if (panel.matches('.card')) hide('.pron.typing-ipa-mask:not(.is-peek) :is(.ipa, .uk-ipa)');
+      if (panel.matches('.mask-w')) {
+        hide('td.w:not(.is-peek) b');
+        for (const ipa of panel.querySelectorAll('td.w:not(.is-peek) small')) concealText(ipa);
+      }
+      if (panel.matches('.mask-m')) hide('td.m:not(.is-peek) .txt');
+      if (panel.matches('.mask-w, .mask-m')) hide('td.note:not(.is-peek) .note-txt');
+      if (panel.matches('.blur-rail-w .word-rail')) {
+        for (const row of panel.querySelectorAll('.rail-item:not(.is-peek)')) {
+          const label = '第 ' + row.querySelector('.rn').textContent + ' 词';
+          set(row.querySelector('.rw'), 'aria-hidden', 'true');
+          set(row.querySelector('.rail-main'), 'aria-label', label + '，英文已遮挡');
+          set(row.querySelector('.rail-spk'), 'aria-label', '播放' + label + '发音');
+        }
+      }
+      if (changed.length) previous.set(panel, changed);
+    }
+
+    // Batch changes by panel. A card flip or audio indicator must not rescan
+    // hundreds of words in the rail. Only class changes that affect masks matter.
+    const observe = new MutationObserver(records => {
+      const dirty = new Set();
+      for (const { type, target, oldValue, addedNodes } of records) {
+        if (type === 'attributes') {
+          const before = (oldValue || '').split(/\s+/);
+          const toggled = name => before.includes(name) !== target.classList.contains(name);
+          if (toggled('blur-rail-w')) dirty.add(target.querySelector('.word-rail'));
+          if (toggled('is-peek') || toggled('is-peek-all') || toggled('typing-ipa-mask')) {
+            dirty.add(target.closest(panels));
+          }
+        } else if (target.matches('.rail-list, .reference-panel')) {
+          dirty.add(target.closest(panels));
+        } else if (target.id === 'detail') {
+          dirty.add(target.querySelector('.d-body'));
+        } else {
+          for (const el of addedNodes) {
+            if (el.matches?.('.card, .list, .th-stage')) dirty.add(el);
+          }
+        }
+      }
+      dirty.forEach(sync);
+    });
+    for (const el of document.querySelectorAll('#view, #detail, #theater')) {
+      observe.observe(el, { childList: true, subtree: true, attributeFilter: ['class'], attributeOldValue: true });
+      el.querySelectorAll(panels).forEach(sync);
+    }
+  }
+
   function init(nextHooks = {}) {
     hooks = Object.assign({}, hooks, nextHooks);
     if (initialized) {
@@ -592,6 +701,7 @@
     setupMobileSidebarAndKeyboardHooks();
     setupVisualViewport();
     setupDialogFocusManagement();
+    setupAnswerMasks();
     syncSidebarInert();
     syncRoute();
   }

@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f7f6f2">
+  <meta name="theme-color" content="#f6f5f0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="词间">
-  <meta name="description" content="词间 · 雅思词汇真经：一词一画、双语发音、语境挖空、拼写听写、科学间隔复习与沉浸连播剧场。">
+  <meta name="description" content="用配图、双语发音和例句学习 22 章雅思词汇。从 3,623 个单词中查词、练拼写、做填空，按熟悉程度安排复习。">
   <meta property="og:type" content="website">
   <meta property="og:title" content="词间 · 雅思词汇真经">
-  <meta property="og:description" content="3,623 词图文双语、全词双语例句、语境搭配挖空、英美双通听写、SRS v2 间隔复习与沉浸剧场。">
+  <meta property="og:description" content="用配图、双语发音和例句学习 22 章雅思词汇。从 3,623 个单词中查词、练拼写、做填空，按熟悉程度安排复习。">
   <title>词间 · 雅思词汇真经</title>
   <link rel="icon" href="../assets/cijian.ico">
   <link rel="apple-touch-icon" href="../v30/assets/icon-192.png">
@@ -24,43 +24,44 @@
         head.appendChild(el);
       };
       if (location.protocol === 'file:') {
-        add({ rel: 'stylesheet', href: './fonts-inline.css?v=37' });
+        add({ rel: 'stylesheet', href: './fonts-inline.css?v=38' });
       } else {
         add({ rel: 'manifest', href: './manifest.webmanifest' });
-        add({ rel: 'preload', href: './lexicon-data.json?v=37', as: 'fetch', crossorigin: '' });
+        add({ rel: 'preload', href: './lexicon-data.json?v=38', as: 'fetch', crossorigin: '' });
         add({ rel: 'preload', href: './fonts/inter-latin.woff2', as: 'font', type: 'font/woff2', crossorigin: '' });
         add({ rel: 'preload', href: './fonts/inter-italic-latin.woff2', as: 'font', type: 'font/woff2', crossorigin: '' });
         add({ rel: 'preload', href: './fonts/cijian-ipa.woff2', as: 'font', type: 'font/woff2', crossorigin: '' });
-        add({ rel: 'stylesheet', href: './fonts.css?v=37' });
+        add({ rel: 'stylesheet', href: './fonts.css?v=38' });
       }
       try {
         if (localStorage.getItem('cijian.theme.v1') === 'dark') {
           document.documentElement.dataset.theme = 'dark';
-          document.documentElement.style.background = '#0e0e0d';
+          document.documentElement.style.background = '#101714';
           var mc = document.querySelector('meta[name=theme-color]');
-          if (mc) mc.content = '#0e0e0d';
+          if (mc) mc.content = '#101714';
           var sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
           if (sb) sb.content = 'black-translucent';
         }
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="./app.css?v=37">
-  <link rel="stylesheet" href="./ui-cockpit.css?v=37">
-  <link rel="stylesheet" href="./ui-responsive.css?v=37">
-  <script defer src="./updates.js?v=37"></script>
-  <script defer src="../v30/assets/chapter-review.js?v=37"></script>
-  <script defer src="../v30/assets/export-personal-meanings.js?v=37"></script>
-  <script defer src="../v30/assets/word-notes-store.js?v=37"></script>
-  <script defer src="../v30/assets/simple-meanings-store.js?v=37"></script>
-  <script defer src="./personal-edits.js?v=37"></script>
-  <script defer src="../v30/assets/chinese-audio.js?v=37"></script>
-  <script defer src="./store.js?v=37"></script>
-  <script defer src="./learning-engine.js?v=37"></script>
-  <script defer src="./ui-touch-a11y.js?v=37"></script>
-  <script defer src="./ui-spotlight.js?v=37"></script>
-  <script defer src="./ui-cockpit.js?v=37"></script>
-  <script defer src="./app.js?v=37"></script>
+  <link rel="stylesheet" href="./app.css?v=38">
+  <link rel="stylesheet" href="./ui-cockpit.css?v=38">
+  <link rel="stylesheet" href="./ui-responsive.css?v=38">
+  <link rel="stylesheet" href="./reading.css?v=38">
+  <script defer src="./updates.js?v=38"></script>
+  <script defer src="../v30/assets/chapter-review.js?v=38"></script>
+  <script defer src="../v30/assets/export-personal-meanings.js?v=38"></script>
+  <script defer src="../v30/assets/word-notes-store.js?v=38"></script>
+  <script defer src="../v30/assets/simple-meanings-store.js?v=38"></script>
+  <script defer src="./personal-edits.js?v=38"></script>
+  <script defer src="../v30/assets/chinese-audio.js?v=38"></script>
+  <script defer src="./store.js?v=38"></script>
+  <script defer src="./learning-engine.js?v=38"></script>
+  <script defer src="./ui-touch-a11y.js?v=38"></script>
+  <script defer src="./ui-spotlight.js?v=38"></script>
+  <script defer src="./ui-cockpit.js?v=38"></script>
+  <script defer src="./app.js?v=38"></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -91,6 +92,7 @@
       <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8"/></symbol>
       <symbol id="i-quiz" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 9.5h7M8.5 14.5h4.5"/></symbol>
       <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M15 4.5v15"/></symbol>
+      <symbol id="i-focus" viewBox="0 0 24 24"><path d="M8.5 4H4v4.5m11.5-4.5H20v4.5M4 15.5V20h4.5M20 15.5V20h-4.5"/><path d="M9 12h6"/></symbol>
       <symbol id="i-sidebar-left" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9 4.5v15"/></symbol>
       <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M4 19h16"/></symbol>
@@ -121,10 +123,9 @@
       <div class="side-top">
         <a class="brand" href="#/study" aria-label="词间 · 词卡学习" title="返回词卡学习">
           <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 6.2C9.6 4.7 6.5 4.4 3.5 5.3v13.2c3-.9 6.1-.6 8.5.9"/>
-              <path d="M12 6.2c2.4-1.5 5.5-1.8 8.5-.9v13.2c-3-.9-6.1-.6-8.5.9"/>
-              <path d="M12 6.2v13.2" stroke="#e8be84"/>
+            <svg viewBox="0 0 32 32" fill="none">
+              <path d="M4 7c4.3-.5 8 .5 11 3v16c-3-2.5-6.7-3.5-11-3zM28 7c-4.3-.5-8 .5-11 3v16c3-2.5 6.7-3.5 11-3z" fill="#fffdf5"/>
+              <path d="M20 5.3 24 4v12l-2-1.3-2 2.5z" fill="#d4a153"/>
             </svg>
           </span>
           <span class="brand-copy">
@@ -167,7 +168,7 @@
           <span>生词本</span>
           <small class="nav-badge num" id="nav-hard"></small>
         </a>
-        <a href="#/study?deck=leech" data-route="leech" id="nav-leech-link" title="反复遗忘的顽固高频错词专项攻坚">
+        <a href="#/study?deck=leech" data-route="leech" id="nav-leech-link" title="集中练习反复遗忘的词">
           <svg class="i sm" aria-hidden="true"><use href="#i-flame"/></svg>
           <span>顽固错词</span>
           <small class="nav-badge num" id="nav-leech"></small>
@@ -189,7 +190,7 @@
       </nav>
 
       <div class="side-goal-wrap">
-        <a class="side-goal" id="side-goal" href="#/mine" title="查看我的掌握度驾驶舱与调整每日学习目标"></a>
+        <a class="side-goal" id="side-goal" href="#/mine" title="查看学习数据，调整每日目标"></a>
       </div>
 
       <div class="side-section-head">

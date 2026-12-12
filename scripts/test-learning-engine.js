@@ -1049,6 +1049,81 @@ function testSessionEdgeCasesAndPersistence(ctx) {
   assert.equal(Engine.session.restore({ v: 99, queue: [] }, mini), null);
 }
 
+function testSprintNavigation({ Engine, words }) {
+  const chapter = words.slice(0, 13);
+  const restore = session => Engine.session.restore(JSON.parse(JSON.stringify(session.serialize())), chapter);
+  const jump = (session, i) => assert.equal(session.jumpToWord(chapter[i].id, chapter).word.id, chapter[i].id);
+  const finish = session => {
+    let guard = 40;
+    while (!session.isBatchComplete() && guard--) {
+      assert.ok(session.current(), 'An incomplete group must always have an actionable card');
+      session.recordResult({ outcome: 'good' });
+    }
+    assert.ok(session.isBatchComplete());
+    assert.equal(session.summary().visitedUnique, session.summary().totalUnique);
+  };
+
+  // Jumping to the end must wrap to skipped cards, even past pending retries.
+  const session = Engine.session.create({ pool: chapter, batchSize: 6 });
+  session.recordResult({ outcome: 'again' });
+  jump(session, 5);
+  assert.equal(session.current().index, 6, 'A retry slot shifts chapter positions');
+  assert.equal(session.getProgress().pendingRetries, 1);
+  session.recordResult({ outcome: 'good' });
+  assert.equal(session.current().word.id, chapter[1].id);
+  session.step(5);
+  session.advance();
+  assert.equal(session.current().word.id, chapter[1].id, 'Browsing cannot complete the group');
+  finish(session);
+  assert.equal(session.summary().firstTryOk, 5);
+  assert.equal(session.summary().counts.again, 1);
+  assert.equal(session.summary().counts.good, 6);
+  assert.equal(session.serialize().lastRatedId, chapter[4].id);
+
+  // Older snapshots lack group history and can have a false end cursor.
+  const legacy = Engine.session.create({ pool: chapter, batchSize: 6 });
+  legacy.recordResult({ outcome: 'good' });
+  const old = legacy.serialize();
+  delete old.savedBatches;
+  delete old.firstBatchSize;
+  delete old.lastRatedId;
+  old.cursor = old.queue.length;
+  const recovered = Engine.session.restore(old, chapter);
+  assert.equal(recovered.current().word.id, chapter[1].id);
+  assert.equal(recovered.getProgress().visitedUnique, 1);
+
+  // Restore both directions after starting partway through a chapter.
+  const partial = Engine.session.create({ pool: chapter.slice(4), batchSize: 3 });
+  partial.recordResult({ outcome: 'again' });
+  partial.recordResult({ outcome: 'good' });
+  jump(partial, 12);
+  partial.recordResult({ outcome: 'again' });
+  assert.equal(partial.current().word.id, chapter[10].id, 'Skipped cards should space the last retry');
+  jump(partial, 7);
+  partial.recordResult({ outcome: 'easy' });
+  jump(partial, 0);
+  assert.equal(partial.getProgress().batchTotal, 1);
+  const fresh = restore(partial);
+  assert.equal(fresh.serialize().savedBatches.length, 3);
+  assert.ok(fresh.serialize().savedBatches.every(([, b]) => !b.poolIds && !b.savedBatches));
+  jump(fresh, 4);
+  assert.ok(fresh.current().isRetry);
+  assert.equal(fresh.getProgress().visitedUnique, 1);
+  assert.equal(fresh.summary().missedItems.length, 1);
+  finish(fresh);
+  assert.equal(fresh.summary().remainingPoolCount, 9);
+  for (const [number, left, retries] of [[4, 2, 0], [5, 3, 1], [1, 1, 0], [2, 3, 0]]) {
+    assert.ok(fresh.nextBatch());
+    const progress = fresh.getProgress();
+    assert.equal(progress.batchNumber, number);
+    assert.equal(progress.batchTotal - progress.visitedUnique, left);
+    assert.equal(progress.pendingRetries, retries);
+    finish(fresh);
+  }
+  assert.equal(fresh.summary().remainingPoolCount, 0);
+  assert.equal(fresh.nextBatch(), false);
+}
+
 function testSpellingClassifierAndNormalization(ctx) {
   const { Engine, words } = ctx;
   const { spelling } = Engine;
@@ -1595,6 +1670,7 @@ async function main() {
   testDstRolloverAndForecast();
   testSessionEngine(ctx);
   testSessionEdgeCasesAndPersistence(ctx);
+  testSprintNavigation(ctx);
   testSpellingAndAntiSpoiler(ctx);
   testSpellingClassifierAndNormalization(ctx);
   testBoundaryWordsZeroOverMasking(ctx);

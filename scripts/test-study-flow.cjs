@@ -24,6 +24,42 @@ async function run() {
       Object.assign(window.CijianStore.opts, { sfx: false, autoSpeak: 'off' });
       window.CijianStore.saveOpts();
     });
+    const rail = page.locator('.word-rail');
+    assert.equal(await rail.isVisible(), false);
+    await press(']');
+    await rail.waitFor();
+    const prefs = () => page.evaluate(() => {
+      const { sidebar, rail } = window.CijianStore.opts;
+      return { sidebar, rail };
+    });
+    const beforeFocus = await prefs();
+    await press('z');
+    assert.ok(await page.locator('.reading-focus.side-collapsed').count());
+    assert.equal(await rail.isVisible(), false);
+    await press('[');
+    await press(']');
+    await press('Escape');
+    assert.deepEqual(await prefs(), beforeFocus);
+    assert.equal(await rail.isVisible(), true);
+    assert.equal(await page.locator('.sidebar').isVisible(), true);
+    await press(']');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.focus-btn').click();
+    assert.equal(await page.locator('.mobile-tabbar').isVisible(), false);
+    await page.locator('.focus-btn').click();
+    assert.ok(await page.locator('.mobile-tabbar').isVisible());
+    await page.locator('.rail-toggle').click();
+    await page.waitForFunction(() => document.activeElement.matches('.rail-drawer-close'));
+    const beforeDrawer = await snapshot();
+    await press('3');
+    await press('ArrowRight');
+    assert.deepEqual(await snapshot(), beforeDrawer);
+    await press('Escape');
+    await page.waitForFunction(() => document.activeElement.matches('.rail-toggle'));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator('.plate-col .foot-left').waitFor();
+    console.log('PASS  Reading focus preserves pane settings, drawer isolates shortcuts and returns focus');
+
     const choose = label => page.locator('.reference-tabs').getByText(label, { exact: true }).click();
     await choose('例句');
     assert.ok(await page.locator('.reference-panel .example').count());
@@ -87,16 +123,40 @@ async function run() {
     await page.waitForFunction(() => document.activeElement?.matches('.exam-input'));
     await press('Shift+Tab');
     assert.equal(await page.evaluate(() => document.activeElement.matches('.exam-input')), false);
-    console.log('PASS  Keyboard navigation in guided and exam typing');
+    await page.locator('.exam-input').fill('draft');
+    await page.getByRole('button', { name: '拼写听写', exact: true }).click();
+    await page.getByRole('button', { name: '盲打听写', exact: true }).click();
+    assert.equal(await page.locator('.exam-input').inputValue(), 'draft');
+    console.log('PASS  Keyboard navigation and preserved draft in guided and exam typing');
     await page.getByRole('button', { name: '词卡精读', exact: true }).click();
     await head.waitFor();
-    for (const width of [320, 390, 768, 1024, 1366]) {
+    for (const width of [320, 390, 768, 769, 960, 961, 1024, 1201, 1366, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.equal(overflow, 0, 'Page overflow at ' + width);
     }
+    console.log('PASS  Layout at 320–1440px');
+    await press('s');
+    await page.locator('#nav-fav-link').click();
+    await page.waitForSelector('.card .fav[aria-pressed="true"]');
+    await press('s');
+    await page.locator('.empty-card').waitFor();
+    assert.equal(await page.locator('#nav-fav').textContent(), '');
+    await page.locator('.sch-item').first().click();
+    await checkTarget('atmosphere');
+    assert.equal(await page.locator('.side-nav [aria-current="page"]').getAttribute('data-route'), 'study');
+    for (const width of [320, 390, 769, 961, 1366]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForSelector(width > 960 ? '.plate-col .foot-left' : '.card-footer .foot-left');
+      // The image, favorite, and audio controls move at a media-query boundary.
+      await page.waitForFunction(expectedWidth => {
+        const el = document.getElementById('headword');
+        return innerWidth === expectedWidth && el?.clientHeight > 0 &&
+          el.clientHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight)) + 1;
+      }, width);
+    }
+    console.log('PASS  Favorite removal, chapter switch, headword sizing');
     assert.deepEqual(errors, []);
-    console.log('PASS  Layout at 320–1366px');
   } finally {
     await browser.close();
   }

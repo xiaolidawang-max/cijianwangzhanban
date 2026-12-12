@@ -1,4 +1,4 @@
-/* 词间 · Gallery Stone & Obsidian — Responsive, Mobile Navigation, Safe-Area, A11y & Print Layer (v37)
+/* 词间 · Reading Room — Responsive, Mobile Navigation, Safe-Area, A11y & Print Layer (v38)
    Desktop (1440/1280) · Tablet (768-960) · Mobile (<=768/430) · Coarse Pointer (>=44px) · Reduced Motion · Print */
 
 :root {
@@ -19,11 +19,30 @@
   .theater-dialog { height: 100dvh; max-height: 100dvh; }
 }
 
+/* Study tools popover */
+.top-actions .top-more-btn { display: inline-grid; }
+
+.top-secondary {
+  display: none;
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 45;
+  flex-direction: column; align-items: stretch; gap: .32rem;
+  min-width: 10.5rem; padding: .48rem;
+  border-radius: var(--r); background: var(--paper);
+  border: 1px solid var(--line-2); box-shadow: var(--shadow-lg);
+}
+.top-secondary.is-open { display: flex; }
+.top-secondary .btn, .top-secondary .icon-btn {
+  width: 100%; height: 42px; justify-content: flex-start; padding: 0 .68rem; gap: .48rem;
+  font-size: .82rem; border-radius: var(--r-sm);
+}
+.top-secondary .icon-btn { display: inline-flex; align-items: center; }
+
+
 /* ================= DESKTOP ELASTIC HEIGHT FIT (1440x900 & 1280x800 100% Above the Fold) ================= */
 @media (min-width: 961px) {
   [data-mode="card"] .study-stage .card .card-body {
-    height: clamp(390px, calc(100dvh - 245px), 516px);
-    padding-block: clamp(1rem, calc(8dvh - 42px), 2.25rem);
+    height: clamp(390px, calc(100dvh - 285px), 568px);
+    padding-block: clamp(1rem, calc(10dvh - 56px), 2.5rem);
   }
   [data-mode="card"] .card-body .copy-main > * { flex-shrink: 0; }
   [data-mode="card"] .word-reference { margin-top: clamp(.65rem, 1.8vh, 1.2rem); }
@@ -88,7 +107,6 @@
   [data-mode="card"] .card-body .pron { grid-area: 3 / 1; overflow-wrap: anywhere; }
   [data-mode="card"] .card-body .meaning-row { grid-area: 4 / 1; align-self: start; }
   [data-mode="card"] .entry-meta { grid-row: 1; margin-bottom: .12rem; }
-  [data-mode="card"] .headword-row .fav { position: absolute; top: .28rem; right: .45rem; }
   [data-mode="card"] .entry-meta { padding-right: 2.6rem; }
   [data-mode="card"] .pron { margin: .05rem 0; }
   [data-mode="card"] .headword { overflow-wrap: anywhere; }
@@ -191,24 +209,7 @@
   .crumb h1 { font-size: .92rem; }
   .crumb-sub, .crumb-en { display: none; }
 
-  /* Mobile Secondary Topbar Overflow Popover (.top-more-btn + .top-secondary) */
-  .top-actions .top-more-btn { display: inline-grid; }
   .top-actions .top-sep { display: none; }
-  .top-secondary {
-    display: none;
-    position: absolute; top: calc(100% + 8px); right: 0; z-index: 45;
-    flex-direction: column; align-items: stretch; gap: .32rem;
-    min-width: 10.5rem; padding: .48rem;
-    border-radius: var(--r); background: var(--paper);
-    border: 1px solid var(--line-2); box-shadow: var(--shadow-lg);
-  }
-  .top-secondary.is-open { display: flex; }
-  .top-secondary .btn, .top-secondary .icon-btn {
-    width: 100%; height: 38px; justify-content: flex-start; padding: 0 .68rem; gap: .48rem;
-    font-size: .82rem; border-radius: var(--r-sm);
-  }
-  .top-secondary .icon-btn { display: inline-flex; align-items: center; }
-
   .top-actions > .btn { height: 34px; padding: 0 .58rem; font-size: .76rem; gap: .26rem; }
   .top-actions .seg button { height: 28px; padding: 0 .48rem; font-size: .74rem; gap: .2rem; }
   .btn.top-home, .btn.top-home.only-collapsed { display: none; }
@@ -232,7 +233,7 @@
   /* overflow: clip preserves border-radius progress clipping WITHOUT breaking sticky .card-footer! */
   .card { overflow: clip; }
   .card-body, .quiz-body { padding: .72rem .84rem .7rem; gap: .54rem; height: auto; }
-  .art-frame { width: min(38vw, 132px); max-width: 132px; padding: 5px; border-radius: var(--r-lg); }
+  .art-frame { width: min(38vw, 132px); max-width: 132px; border-radius: var(--r-lg); }
   .quiz-body .art-frame { width: min(44vw, 152px); max-width: 152px; }
   .headword { font-size: clamp(1.58rem, 6.6vw, 2.1rem); }
   .pron { margin: .18rem 0 .32rem; }
@@ -315,7 +316,7 @@
   .lookup-bar .spacer { display: none; }
   .lookup-bar > .seg { display: flex; flex-wrap: wrap; width: 100%; max-width: 100%; min-width: 0; }
   .lookup-bar > .seg[aria-label="筛选范围"] button { flex: 1 1 auto; justify-content: center; height: 32px; padding: 0 .42rem; font-size: .75rem; }
-  .lookup-bar > .seg.compact { width: auto; flex: 0 1 auto; }
+  .lookup-bar > .seg.compact { width: auto; flex: 0 1 auto; margin-left: auto; }
 
   .panel { padding: .98rem .9rem; min-width: 0; max-width: 100%; }
   .book { gap: .88rem; }
@@ -396,31 +397,69 @@
 }
 
 /* ================= MOBILE LOOKUP CARD STREAM (<= 680px) ================= */
-@media (max-width: 680px) {
+@media screen and (max-width: 680px) {
   .list { background: transparent; border: 0; box-shadow: none; overflow: visible; }
   .list.empty { background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-lg); }
   .list table, .list tbody { display: block; width: 100%; }
   .list thead { display: none; }
   .list tbody { display: grid; gap: .52rem; }
   .list tbody tr {
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-areas:
-      "thumb word audio fav"
-      "thumb meaning meaning meaning"
-      "thumb note note note";
-    align-items: center; column-gap: .45rem; row-gap: .22rem;
-    padding: .72rem .82rem; border: 1px solid var(--line); border-radius: var(--r);
+      "word audio fav"
+      "meaning meaning meaning"
+      "note note note";
+    align-items: center; column-gap: .25rem; row-gap: .3rem;
+    padding: .8rem .9rem; border: 1px solid var(--line); border-radius: var(--r);
     background: var(--paper); box-shadow: var(--shadow-xs);
   }
-  .list td { border: 0; padding: 0; width: auto; }
+  .list tbody tr:has(.thumb) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "thumb word audio fav"
+      "meaning meaning meaning meaning"
+      "note note note note";
+  }
+  /* Reset the desktop percentage widths inside each grid cell. */
+  .list tbody td[class] { border: 0; padding: 0; width: auto; min-width: 0; }
   .list td.n, .list td.go { display: none; }
-  .list td.thumb { grid-area: thumb; padding-right: .35rem; }
-  .list td.w { grid-area: word; min-width: 0; }
+  .list td.thumb { grid-area: thumb; margin-right: .35rem; }
+  .list td.w { grid-area: word; }
+  .list td.w b { font-size: 1.24rem; }
+  .list td.w small { display: flex; flex-wrap: wrap; gap: .2rem .45rem; align-items: center; }
+  .list .ch-chip { margin: 0; }
   .list td.a { grid-area: audio; }
   .list td.f { grid-area: fav; }
-  .list td.m { grid-area: meaning; padding-top: .12rem; }
-  .list td.note { grid-area: note; }
-  .list td.note:has(span[style*="var(--faint)"]) { display: none; }
+  .list td.m { grid-area: meaning; line-height: 1.55; }
+  .list td.note { grid-area: note; line-height: 1.52; }
+  .list td.note:not(:has(.note-txt)) { display: none; }
+  .list .cell-inline { justify-content: space-between; }
+  .list .cell-inline .edit-inline { flex: none; margin-inline: .6rem; }
+  .list .cell-inline .edit-inline::after { inset: -3px -9px; }
+  .lookup-bar .searchbox input:focus { font-size: 1rem; }
+  .page-pad:has(.lookup-bar) .pagination { gap: .3rem; }
+  .page-pad:has(.lookup-bar) .pagination .btn { padding-inline: .5rem; font-size: .8rem; }
+}
+@media screen and (max-width: 375px) {
+  .topbar.two-col .top-actions:has([aria-label="遮挡自测"]) .btn { padding-inline: .32rem; }
+  .topbar.two-col .top-actions:has([aria-label="遮挡自测"]) .btn.quiet > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .topbar.two-col .top-actions:has([aria-label="遮挡自测"]) .btn.quiet {
+    min-width: 40px; justify-content: center;
+  }
+  .lookup-bar > .seg[aria-label="筛选范围"] button { padding-inline: .23rem; }
+  .lookup-bar > .seg.compact button { padding-inline: .32rem; }
+  .lookup-pager-top { gap: 0; }
+  .lookup-pager-top .pos-btn { padding-inline: .32rem; }
+  .page-pad:has(.lookup-bar) .pagination .btn { padding-inline: .33rem; }
+  .page-pad:has(.lookup-bar) .pagination .btn .i { display: none; }
+}
+@media screen and (max-width: 365px) {
+  .list tbody tr:has(.thumb) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "thumb word audio" "meaning meaning fav" "note note note";
+  }
 }
 
 /* ================= COARSE POINTER TOUCH TARGETS (>= 44x44px WCAG 2.5.5) ================= */

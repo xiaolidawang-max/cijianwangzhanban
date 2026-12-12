@@ -4,29 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f7f6f2">
-  <title>极简词表与打印 · 词间</title>
+  <title>雅思词表与默写 · 词间</title>
   <link rel="icon" href="assets/cijian.ico">
-  <link rel="stylesheet" href="./v30/assets/site-design.css?v=37">
-  <link rel="stylesheet" href="vocabulary.css?v=37">
+  <link rel="stylesheet" href="./v30/assets/site-design.css?v=38">
+  <link rel="stylesheet" href="vocabulary.css?v=38">
   <script>
     (function () {
       var el = document.createElement('link');
       el.rel = 'stylesheet';
-      el.href = location.protocol === 'file:' ? './app/fonts-inline.css?v=37' : './app/fonts.css?v=37';
+      el.href = location.protocol === 'file:' ? './app/fonts-inline.css?v=38' : './app/fonts.css?v=38';
       document.head.appendChild(el);
     })();
   </script>
-  <script defer src="./app/updates.js?v=37"></script>
-  <script src="./v30/assets/cijian-theme.js?v=37"></script>
-  <script src="./v30/assets/chapter-review.js?v=37" defer></script>
-  <script src="./v30/assets/export-personal-meanings.js?v=37" defer></script>
-  <script src="./v30/assets/word-notes-store.js?v=37" defer></script>
-  <script src="./v30/assets/simple-meanings-store.js?v=37" defer></script>
-  <script src="./app/personal-edits.js?v=37" defer></script>
-  <script src="./app/zh-audio-manifest.js?v=37" defer></script>
-  <script src="./v30/assets/chinese-audio.js?v=37" defer></script>
-  <script src="vocabulary-data.js?v=37" defer></script>
-  <script src="vocabulary.js?v=37" defer></script>
+  <script defer src="./app/updates.js?v=38"></script>
+  <script src="./v30/assets/cijian-theme.js?v=38"></script>
+  <script src="./v30/assets/chapter-review.js?v=38" defer></script>
+  <script src="./v30/assets/export-personal-meanings.js?v=38" defer></script>
+  <script src="./v30/assets/word-notes-store.js?v=38" defer></script>
+  <script src="./v30/assets/simple-meanings-store.js?v=38" defer></script>
+  <script src="./app/personal-edits.js?v=38" defer></script>
+  <script src="./app/zh-audio-manifest.js?v=38" defer></script>
+  <script src="./v30/assets/chinese-audio.js?v=38" defer></script>
+  <script src="vocabulary-data.js?v=38" defer></script>
+  <script src="vocabulary.js?v=38" defer></script>
 </head>
 <body>
   <a class="vocab-skip" href="#vocabulary">跳到词汇表</a>
@@ -100,6 +100,7 @@
           <span>目录</span>
         </button>
         <h1 id="current-chapter"></h1>
+        <span id="chapter-subtitle" lang="en"></span>
         <p id="chapter-status" role="status"></p>
       </div>
       <div class="controls">
@@ -110,7 +111,8 @@
         </div>
         <label class="chapter-search">
           <svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
-          <input id="search" type="search" aria-label="按英文单词、中文释义或笔记搜索" placeholder="搜索本章单词、释义或笔记">
+          <input id="search" type="search" aria-label="按英文单词、中文释义或笔记搜索" aria-keyshortcuts="/" enterkeyhint="search" spellcheck="false" autocapitalize="none" placeholder="搜索本章单词、释义或笔记">
+          <kbd aria-hidden="true">/</kbd>
         </label>
         <div class="playback-strip" role="group" aria-label="朗读控制">
           <button id="play-chapter" type="button">
@@ -160,7 +162,7 @@
       </header>
 
       <div class="mobile-mask-bar" role="group" aria-label="列显示遮罩快捷切换">
-        <span class="mmb-label">自测遮罩</span>
+        <span class="mmb-label">自测</span>
         <button type="button" class="mmb-btn" data-proxy-toggle="word" aria-pressed="false">遮英文</button>
         <button type="button" class="mmb-btn" data-proxy-toggle="meaning" aria-pressed="false">遮中文</button>
         <button type="button" class="mmb-btn" data-proxy-toggle="note" aria-pressed="false">遮笔记</button>
@@ -178,7 +180,7 @@
           </colgroup>
           <thead>
             <tr>
-              <th scope="col" aria-label="序号"></th>
+              <th scope="col" id="number-heading">序号</th>
               <th scope="col"><span class="sr-only">发音</span></th>
               <th scope="col" class="visibility-heading">
                 <span class="column-heading">
@@ -198,7 +200,7 @@
               </th>
               <th scope="col" class="visibility-heading">
                 <span class="column-heading">
-                  <span title="点击铅笔可添加或编辑笔记">笔记</span>
+                  <span title="点击铅笔可添加或编辑笔记">个人笔记</span>
                   <button id="toggle-note-column" class="visibility-toggle" type="button" aria-label="隐藏笔记" aria-controls="words" aria-pressed="false" title="隐藏笔记">
                     <svg aria-hidden="true"><use href="#icon-eye"></use></svg>
                   </button>

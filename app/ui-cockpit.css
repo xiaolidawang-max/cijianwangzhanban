@@ -1,4 +1,4 @@
-/* 词间 · Gallery Stone & Obsidian — Cockpit (#/mine), Brief Strip & Super Spotlight Styles (v37)
+/* 词间 · Reading Room — Cockpit (#/mine), Brief Strip & Super Spotlight Styles (v38)
    Zero overlapping component duplicates with app.css · Clean WCAG 2.2 AA contrast · Light & Dark paired. */
 
 :root {
@@ -88,63 +88,88 @@ html[data-theme="dark"] {
 .sp2-fav-ind { color: var(--gold-ink); font-size: .76rem; }
 .sp2-empty { padding: 2.1rem 1.2rem; text-align: center; color: var(--muted); font-size: .86rem; }
 
-/* ================= PERSONAL LEXICON MASTERY COCKPIT (#/mine) ================= */
-.ck-grid {
-  display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr);
-  gap: 1.05rem; align-items: stretch; min-width: 0; max-width: 100%;
+/* ================= MY DATA · daily plan and study journal ================= */
+[data-route="mine"].workspace {
+  --ck-green: #165849;
+  --ck-tint: #fefdf8;
+  --ck-gold: #e6c58e;
+  --ck-serif: Georgia, "Songti SC", "STSong", "SimSun", serif;
 }
-.ck-grid > .panel { min-width: 0; max-width: 100%; }
+html[data-theme="dark"] [data-route="mine"].workspace {
+  --ck-green: #103f36;
+  --ck-tint: #191d1b;
+}
+[data-route="mine"] > .page-pad { max-width: 1240px; align-self: center; padding: clamp(1rem, 2.5vw, 2.4rem) clamp(1rem, 3.1vw, 3.4rem) 4rem; }
+[data-route="mine"] .ck-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2rem clamp(1.4rem, 3.6vw, 3.6rem);
+}
+.ck-grid > .panel {
+  border: 0; border-radius: 0; box-shadow: none; background: none;
+  padding: 1.2rem 0 0; border-top: 1px solid var(--line-2);
+  min-width: 0; max-width: 100%; scroll-margin-top: calc(var(--topbar-h) + .8rem);
+}
+.ck-grid > .panel:focus { outline: none; }
+.ck-grid h2, .ck-grid > .panel h2 {
+  margin: 0; font-size: 1.16rem; font-weight: 650; letter-spacing: .05em;
+  color: var(--ink); line-height: 1.45;
+}
 .ck-head-row {
   display: flex; align-items: center; justify-content: space-between;
-  gap: .6rem; flex-wrap: wrap; margin-bottom: .88rem;
+  gap: .7rem; flex-wrap: wrap; margin-bottom: 1rem;
 }
-.ck-head-row h2 {
-  margin: 0; font-size: .7rem; font-weight: 650;
-  letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+.ck-grid .panel > h2 { margin-bottom: .8rem; }
+.ck-lead { background: var(--ck-tint); overflow: hidden; border-radius: 14px; min-width: 0; box-shadow: 0 1px 0 var(--line-2); }
+.ck-cover {
+  background: var(--ck-green); color: #fffdf6;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; gap: 1.2rem; padding: 2rem clamp(1.55rem, 3vw, 3.4rem);
 }
+.ck-edition { display: flex; align-items: center; gap: .52rem; color: #f1d9ad; font-size: .81rem; letter-spacing: .095em; }
+.ck-edition span { margin-left: .4rem; padding-left: .9rem; border-left: 1px solid #fff4; letter-spacing: .02em; }
+.ck-cover h2 { color: inherit; font: 600 clamp(1.75rem, 2.55vw, 2.7rem)/1.35 var(--ck-serif); letter-spacing: .055em; margin: .86rem 0 .36rem; }
+.ck-cover p { margin: 0; color: #deede5; line-height: 1.7; font-size: .89rem; overflow-wrap: anywhere; }
+.ck-cover p b { color: #fff; }
+.ck-goal-hint:not(:first-child)::before { content: '  ·  '; white-space: pre; }
+.ck-lead-actions { display: flex; gap: .65rem; margin-top: 1.4rem; flex-wrap: wrap; }
+.ck-lead-actions .btn {
+  min-height: 41px; padding: 0 1.18rem; color: #fffef7; border: 1px solid #ffffff68;
+  background: transparent; font-weight: 550; box-shadow: none;
+}
+.ck-lead-actions .btn:first-child { color: #124638; background: #fff9e9; border-color: #fff9e9; }
+.ck-lead-actions .btn:hover { background: #fff; color: #124638; }
+.ck-dial {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
+  position: relative; background: none; padding: 0; border: 0; color: #f6e0b7;
+  width: clamp(9.5rem, 13.4vw, 12.3rem); aspect-ratio: 1;
+  margin: 0 clamp(.1rem, 2vw, 3rem); font-size: .8rem; letter-spacing: .08em;
+}
+.ck-dial b { color: #fffdf6; font: 400 clamp(2.2rem, 3.3vw, 3.15rem)/1.08 Georgia,serif; letter-spacing: -.03em; }
+.ck-dial svg { position: absolute; inset: 0; fill: none; pointer-events: none; }
+.ck-dial line { stroke: var(--ck-gold); opacity: .74; }
+.ck-dial-track { stroke: #ffffff30; stroke-width: 3; }
+.ck-dial-fill { stroke: var(--ck-gold); stroke-width: 4; transform: rotate(-90deg); transform-origin: center; }
+.ck-dial:hover .ck-dial-label { text-decoration: underline; text-underline-offset: 3px; }
+.ck-cover :focus-visible { outline: 2px solid var(--ck-gold); outline-offset: 3px; }
+.ck-collections { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 1.15rem 0; }
+.ck-collections a { display: grid; justify-items: center; gap: .3rem; color: var(--muted); font-size: .82rem; text-decoration: none; }
+.ck-collections a + a { border-left: 1px solid var(--line-2); }
+.ck-collections b { font: 500 1.8rem/1.05 Georgia,serif; color: var(--ink); }
+.ck-collections a:hover, .ck-collections a:hover b { color: var(--accent); }
+.ck-collections a:hover span { text-decoration: underline; text-underline-offset: 4px; }
+.ck-calendar-intro, .ck-eta { color: var(--muted); font-size: .81rem; }
+.ck-calendar-intro { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .15rem .5rem; margin: -.2rem 0 1rem; }
+.ck-calendar-intro b { font: 500 1.85rem/1.2 Georgia,serif; color: var(--accent-2); }
+.ck-milestones { margin-top: auto; color: var(--muted); font-size: .8rem; }
+.ck-milestones summary { border-top: 1px solid var(--line); padding: .68rem 0; cursor: pointer; color: var(--ink-2); }
+.ck-milestones summary span { float: right; color: var(--muted); }
+.ck-ms-list { display: flex; gap: .42rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.ck-milestones small { font-size: .76rem; }
+.ck-medal { display: inline-flex; align-items: center; gap: .17rem; padding: .22rem .42rem; border-radius: 5px; background: var(--paper-3); font-size: .77rem; }
+.ck-medal.is-unlocked { background: var(--gold-soft); color: var(--gold-ink); }
+.ck-text-link { display: inline-flex; align-items: center; gap: .32rem; font-size: .82rem; font-weight: 600; color: var(--accent-2); text-decoration: none; }
+.ck-text-link:hover { text-decoration: underline; }
 
-/* Day-0 First-Time Onboarding Hero Banner inside Cockpit */
-.ck-onboard-card {
-  display: flex; align-items: center; justify-content: space-between; gap: 1rem 1.4rem; flex-wrap: wrap;
-  padding: 1.15rem 1.35rem;
-  border-radius: var(--r-lg);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--soft) 85%, var(--paper)) 0%, var(--paper) 68%);
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
-  box-shadow: var(--shadow-sm);
-}
-.ck-onboard-copy { flex: 1 1 20rem; min-width: 0; }
-.ck-onboard-copy h3 { margin: .2rem 0 .25rem; font-size: 1.1rem; font-weight: 650; color: var(--ink); }
-.ck-onboard-copy p { margin: 0; font-size: .84rem; color: var(--muted); line-height: 1.55; }
-.ck-onboard-acts { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-
-/* Streak Milestone Badges */
-.ck-milestones {
-  margin-top: .95rem; padding-top: .9rem; border-top: 1px solid var(--line);
-  display: grid; gap: .5rem;
-}
-.ck-ms-head {
-  display: flex; align-items: baseline; justify-content: space-between;
-  gap: .5rem; font-size: .78rem; color: var(--muted); flex-wrap: wrap;
-}
-.ck-ms-head b { color: var(--ink); }
-.ck-ms-list { display: flex; align-items: center; gap: .38rem; flex-wrap: wrap; }
-.ck-medal {
-  display: inline-flex; align-items: center; gap: .3rem;
-  padding: .24rem .58rem; border-radius: 999px;
-  border: 1px solid var(--line); background: var(--paper-2); color: var(--faint);
-  font-size: .73rem; font-weight: 550;
-}
-.ck-medal.is-unlocked {
-  background: var(--gold-soft); border-color: color-mix(in srgb, var(--gold) 48%, transparent);
-  color: var(--gloss); font-weight: 650;
-}
-.ck-medal i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .65; }
-.ck-medal.is-unlocked i { opacity: 1; }
-
-/* Accessible 16-Week Desktop / 12-Week Calendar Heatmap (Roving Tabindex + Full Track Fill) */
-.heat-wrap { flex: 1; min-width: 0; display: grid; gap: .46rem; }
-.heat-head { display: flex; justify-content: space-between; align-items: center; gap: .75rem; font-size: .8rem; color: var(--muted); flex-wrap: wrap; }
-.heat-head b { color: var(--ink); }
 .hm-legend { display: inline-flex; align-items: center; gap: 3px; font-size: .7rem; color: var(--faint); }
 .hm-legend-swatch {
   display: inline-block; width: 10px; height: 10px; border-radius: 2.5px;
@@ -163,13 +188,13 @@ html[data-theme="dark"] .hm-legend-swatch[data-l="0"] { background: rgba(255,255
   user-select: none; flex: none; padding-right: 2px;
 }
 .heatmap {
-  flex: 1; min-width: 0; max-width: 420px;
-  display: grid; grid-template-columns: repeat(var(--hm-cols, 16), minmax(12px, 1fr));
-  grid-template-rows: repeat(7, 14px);
+  flex: 1; min-width: 0; max-width: none;
+  display: grid; grid-template-columns: repeat(var(--hm-cols, 16), minmax(0, 1fr));
+  grid-template-rows: repeat(7, 17px);
   grid-auto-flow: column; gap: 3.5px;
 }
 .hm-cell {
-  position: relative; width: 100%; height: 14px; border-radius: 3px;
+  position: relative; width: 100%; height: 17px; border-radius: 3px;
   background: var(--paper-3); border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   cursor: pointer; transition: transform .1s ease, outline-color .1s ease;
 }
@@ -181,47 +206,30 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
 .hm-cell:hover { outline: 1.5px solid var(--ink); outline-offset: 1px; z-index: 3; }
 .hm-cell:focus-visible, .hm-cell.is-selected { outline: 2px solid var(--ink); outline-offset: 1px; z-index: 4; }
 .ck-hm-detail {
-  font-size: .76rem; color: var(--muted); min-height: 1.25rem;
+  font-size: .78rem; color: var(--muted); min-height: 1.25rem; margin: .72rem 0;
   display: flex; align-items: center; gap: .35rem; flex-wrap: wrap;
 }
 .ck-hm-detail b { color: var(--ink); }
 
-/* 5-Tier SRS Memory Pyramid (Scaled to Graded Pool + Book Coverage Sub-Bar) */
-.ck-pyr-hero {
-  display: flex; align-items: baseline; justify-content: space-between;
-  gap: .75rem; padding-bottom: .78rem; margin-bottom: .78rem;
-  border-bottom: 1px solid var(--line); flex-wrap: wrap;
-}
-.ck-pyr-kpi b { font: 650 2rem/1.05 var(--display); letter-spacing: -.03em; color: var(--ink); }
-.ck-pyr-kpi span { margin-left: .42rem; font-size: .79rem; color: var(--muted); }
-.ck-pyr-eta {
-  font-size: .76rem; color: var(--muted); padding: .2rem .56rem;
-  border-radius: var(--r-xs); background: var(--paper-2); border: 1px solid var(--line);
-}
-.ck-pyramid { display: grid; gap: .46rem; }
+.ck-pyramid { display: grid; gap: .7rem; }
 .ck-pyr-row {
   display: grid; grid-template-columns: 5.8rem minmax(0, 1fr) 5.2rem;
   align-items: center; gap: .55rem; font-size: .79rem;
 }
 .ck-pyr-lbl { display: inline-flex; align-items: center; gap: .36rem; color: var(--ink-2); font-weight: 550; white-space: nowrap; }
 .ck-pyr-lbl i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
-.ck-pyr-track { height: 10px; border-radius: 999px; background: var(--paper-3); overflow: hidden; }
+.ck-pyr-track { height: 7px; border-radius: 2px; background: var(--paper-3); overflow: hidden; }
 .ck-pyr-fill { display: block; height: 100%; border-radius: inherit; transition: width .36s var(--ease); }
 .ck-pyr-val { text-align: right; font-size: .75rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
 .ck-pyr-val small { font-weight: 450; color: var(--faint); margin-left: .22rem; }
 .ck-cov-wrap {
-  margin-top: .55rem; padding-top: .58rem; border-top: 1px dashed var(--line);
+  margin-top: 1.1rem; padding-top: .74rem; border-top: 1px solid var(--line);
   display: grid; gap: .32rem;
 }
 .ck-cov-head { display: flex; justify-content: space-between; font-size: .74rem; color: var(--faint); gap: .5rem; flex-wrap: wrap; }
 .ck-cov-head b { color: var(--ink-2); }
 .ck-cov-track { height: 5px; border-radius: 999px; background: var(--paper-3); overflow: hidden; display: flex; gap: 1px; }
-.ck-cov-track span { display: block; height: 100%; transition: width .35s var(--ease); }
-.ck-stats-6 {
-  margin-top: auto; padding-top: .92rem;
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem;
-}
-
+.ck-cov-track span { background: var(--accent); display: block; height: 100%; transition: width .35s var(--ease); }
 /* Upcoming 7/14-Day Review Forecast SVG Chart + Interactive Floating Tooltip */
 .ck-forecast-svg-wrap {
   position: relative; width: 100%; max-width: 100%;
@@ -302,13 +310,14 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
 }
 
 /* 22-Chapter Tri-Color Stacked Mastery Matrix */
+.ck-grid .ch-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 clamp(1.5rem, 3.6vw, 3.6rem); }
 .ck-ch-card {
-  display: grid; gap: .42rem; padding: .72rem .88rem;
-  border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--paper-2);
-  color: inherit; text-decoration: none; cursor: pointer; min-width: 0;
-  transition: border-color .14s, background-color .14s, box-shadow .14s;
+  display: grid; gap: .46rem; padding: .86rem .1rem;
+  border-bottom: 1px solid var(--line); color: inherit; cursor: pointer; min-width: 0;
 }
-.ck-ch-card:hover { border-color: var(--line-2); background: var(--paper); box-shadow: var(--shadow-xs); }
+.ck-ch-card:hover .cm-top b { color: var(--accent); }
+.ck-ch-card .cm-top b { font-size: .93rem; }
+.ck-ch-card .cm-top small { font-size: .77rem; }
 .ck-ch-due-pill {
   padding: .04rem .38rem; border-radius: 999px;
   background: var(--gold-soft); color: var(--gloss);
@@ -357,3 +366,67 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
 }
 .ck-scope-pills { display: flex; align-items: center; gap: .32rem; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .ck-scope-pills .seg { display: flex; flex-wrap: wrap; max-width: 100%; min-width: 0; }
+
+.ck-grid .ck-ch-mini { min-height: 30px; display: inline-flex; align-items: center; padding: .1rem .65rem; font-size: .78rem; }
+.ck-grid .ck-ch-bar { gap: 0; }
+.ck-grid .ck-ch-meta { font-size: .79rem; }
+.ck-grid .ck-fc-empty, .ck-grid .ck-leech-empty { background: var(--ck-tint); border: 0; border-radius: 8px; min-height: 10rem; padding: 1.25rem; }
+.ck-grid .ck-leech-empty { line-height: 1.7; }
+.ck-grid .ck-leech-main b { overflow-wrap: anywhere; }
+.ck-grid .ck-leech-meaning { max-width: 100%; }
+.ck-grid .ck-leech-conf { overflow-wrap: anywhere; white-space: normal; }
+.ck-grid .ck-fc-tip { top: -1rem; }
+.ck-grid .fav-item { min-width: 0; }
+.ck-grid .fav-item b { overflow-wrap: anywhere; }
+.ck-grid .fav-acts { opacity: 1; }
+.ck-grid .ck-dropzone span { overflow-wrap: anywhere; }
+.ck-grid .setting { padding: .74rem 0; }
+.ck-grid .seg button { min-height: 31px; }
+.ck-grid .ck-eta { font-size: .76rem; }
+.ck-grid .ck-hm-detail { gap: .5rem; }
+.ck-grid .hm-cal-row { overflow: visible; }
+.ck-grid .heatmap { min-width: 0; }
+.ck-grid .ck-ch-mini::after { display: none; }
+@media (max-width: 1050px) {
+  [data-route="mine"] .ck-grid, .ck-grid .ch-matrix { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 849px) {
+  [data-route="mine"] .top-actions .btn span { display: none; }
+  [data-route="mine"] .top-actions .btn { width: 36px; height: 38px; padding: 0; }
+}
+@media (max-width: 600px) {
+  [data-route="mine"] > .page-pad { padding: .8rem .92rem 2rem; }
+  [data-route="mine"] .ck-grid { gap: 1.45rem; }
+  .ck-cover { grid-template-columns: 1fr; align-items: start; position: relative; padding: 1.22rem; gap: 0; }
+  .ck-dial { position: absolute; top: 1.02rem; right: .9rem; width: 5.65rem; margin: 0; font-size: .61rem; line-height: 1.2; letter-spacing: 0; gap: .12rem; }
+  .ck-dial b { font-size: 1.45rem; }
+  .ck-edition { font-size: .76rem; }
+  .ck-edition span { display: none; }
+  .ck-cover h2 { max-width: calc(100% - 5.6rem); min-height: 3.2rem; font-size: 1.38rem; margin: .8rem 0 .45rem; text-wrap: balance; }
+  .ck-cover p { font-size: .82rem; margin-top: .85rem; }
+  .ck-lead-actions { margin-top: .95rem; gap: .55rem; display: grid; grid-template-columns: repeat(2, 1fr); }
+  .ck-lead-actions .btn { padding: 0 .45rem; font-size: .82rem; }
+  .ck-collections { grid-template-columns: repeat(3, 1fr); row-gap: 1.05rem; padding: 1rem 0; }
+  .ck-collections a { font-size: .78rem; }
+  .ck-collections b { font-size: 1.45rem; }
+  .ck-collections a:nth-child(4) { border-left: 0; }
+  .ck-grid .ck-pyr-row { grid-template-columns: 4.75rem minmax(0, 1fr) 4.8rem; }
+  .ck-grid .ck-ch-mini, .ck-grid .seg button { min-height: 36px; }
+  .ck-grid .fav-item .icon-btn { width: 36px; height: 36px; }
+  .ck-grid .ck-ch-acts { gap: .4rem; }
+  .ck-grid .ck-calendar-intro { font-size: .77rem; }
+  .ck-calendar-intro b { font-size: 1.55rem; }
+  .ck-grid .ck-fc-foot { gap: .45rem; }
+  .ck-grid .hm-days { font-size: .68rem; }
+  .ck-grid .ck-hm-detail { font-size: .74rem; }
+  .ck-grid .ck-backup-status { border-radius: 4px; }
+  .ck-grid .settings .seg { row-gap: .3rem; }
+  .ck-grid .ck-leech-main { gap: .22rem; }
+}
+@media (max-width: 360px) {
+  [data-route="mine"] .top-actions .btn { width: 31px; }
+  .ck-cover { padding: 1rem; }
+  .ck-cover h2 { font-size: 1.2rem; min-height: 3.2rem; }
+  .ck-dial { width: 5.2rem; top: .85rem; right: .66rem; }
+  .ck-grid .ck-ch-mini { padding-inline: .35rem; }
+}
