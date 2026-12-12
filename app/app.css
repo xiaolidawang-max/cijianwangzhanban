@@ -923,7 +923,7 @@ html[data-theme="dark"] .art.art-audio-masked img { filter: blur(28px) saturate(
   border-top: 1px solid var(--line);
   background: var(--paper-2);
 }
-.foot-left, .foot-right { display: flex; align-items: center; gap: .38rem; flex-wrap: wrap; }
+.foot-left { display: flex; align-items: center; gap: .38rem; flex-wrap: wrap; }
 .play { height: 34px; padding: 0 .92rem 0 .78rem; border-radius: var(--r-sm); }
 .foot-left .btn { height: 34px; padding: 0 .72rem; font-size: .81rem; }
 

@@ -101,6 +101,18 @@ async function run() {
     }));
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.locator('.card-footer .srs-group, .card-footer .srs-chip').count(), 0);
+    assert.ok(await page.locator('.card-footer .play').isVisible());
+    const ungraded = await snapshot();
+    await more.click();
+    await page.getByRole('button', { name: '标记熟悉度', exact: true }).click();
+    const picker = await page.locator('dialog:has(.rating-picker)').boundingBox();
+    assert.equal(picker.width, page.viewportSize().width);
+    await page.locator('.rating-picker [data-r="good"]').click();
+    await checkTarget('hydrosphere');
+    await page.locator('#toast .toast-action').click();
+    await checkTarget('atmosphere');
+    assert.deepEqual(await snapshot(), ungraded);
     await page.locator('.focus-btn').click();
     assert.equal(await page.locator('.mobile-tabbar').isVisible(), false);
     await page.locator('.focus-btn').click();

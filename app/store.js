@@ -286,7 +286,7 @@
 
   async function loadOfflineBundle() {
     if (!window.CIJIAN_OFFLINE_DATA) {
-      await loadScriptOnce('./offline-data.js?v=41', 'data-cijian-offline-data');
+      await loadScriptOnce('./offline-data.js?v=42', 'data-cijian-offline-data');
     }
     const unpacked = unpackBundle(window.CIJIAN_OFFLINE_DATA);
     if (!unpacked) throw new Error('离线词库数据包格式异常');
@@ -306,7 +306,7 @@
       }
     } else {
       try {
-        const lexRes = await fetch('./lexicon-data.json?v=41');
+        const lexRes = await fetch('./lexicon-data.json?v=42');
         if (lexRes && lexRes.ok) {
           const unpacked = unpackBundle(await lexRes.json());
           if (unpacked) {
@@ -328,9 +328,9 @@
         let courseRes, phrasesRes, verRes;
         try {
           [courseRes, phrasesRes, verRes] = await Promise.all([
-            fetch('../v30/course.json?v=41'),
-            fetch('./phrases.json?v=41').catch(() => null),
-            fetch('./image-versions.json?v=41').catch(() => null)
+            fetch('../v30/course.json?v=42'),
+            fetch('./phrases.json?v=42').catch(() => null),
+            fetch('./image-versions.json?v=42').catch(() => null)
           ]);
         } catch (_) {}
         if (courseRes && courseRes.ok) {
@@ -1266,8 +1266,8 @@
   function ensureZhManifest() {
     if (window.CijianChineseAudioManifest) return Promise.resolve(true);
     if (!zhManifestPromise) {
-      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=41', 'data-cijian-zh-manifest')
-        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=41', 'data-cijian-zh-manifest-legacy'))
+      zhManifestPromise = loadScriptOnce('./zh-audio-manifest.js?v=42', 'data-cijian-zh-manifest')
+        .catch(() => loadScriptOnce('../v30/assets/chinese-audio-manifest.js?v=42', 'data-cijian-zh-manifest-legacy'))
         .then(() => {
           zhAudio.inst = null;
           zhAudio.hasManifest = false;
@@ -2019,7 +2019,7 @@
   function loadSfxBundle() {
     if (window.CIJIAN_SFX_BUNDLE) return Promise.resolve(window.CIJIAN_SFX_BUNDLE);
     if (!sfxBundlePromise) {
-      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=41', 'data-cijian-sfx-bundle')
+      sfxBundlePromise = loadScriptOnce('./sounds/sfx-bundle.js?v=42', 'data-cijian-sfx-bundle')
         .then(() => window.CIJIAN_SFX_BUNDLE || null)
         .catch(() => { sfxBundlePromise = null; return null; });
     }

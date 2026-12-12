@@ -44,7 +44,12 @@ async function run() {
       await press('4');
       await press('ArrowLeft');
       assert.match(await page.locator('.plate-with-clear').textContent(), /熟词/);
-      assert.equal(await page.locator('.srs-chip[data-r="easy"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('.card .srs-group, .card .srs-chip, .card .foot-right').count(), 0);
+      assert.equal(await page.locator('.card-footer').isVisible(), false);
+      await page.locator('.top-more-btn').click();
+      await page.getByRole('button', { name: '标记熟悉度', exact: true }).click();
+      assert.equal(await page.locator('.rating-picker [data-r="easy"]').getAttribute('aria-pressed'), 'true');
+      await press('Escape');
       await press('Control+z');
       const first = await snapshot();
       await press('3');

@@ -22,7 +22,7 @@
 /* ================= DESKTOP ELASTIC HEIGHT FIT (1440x900 & 1280x800 100% Above the Fold) ================= */
 @media (min-width: 961px) {
   [data-mode="card"] .study-stage .card .card-body {
-    height: clamp(390px, calc(100dvh - 285px), 568px);
+    height: clamp(390px, calc(100dvh - 223px), 590px);
     padding-block: clamp(1rem, calc(10dvh - 56px), 2.5rem);
   }
   [data-mode="card"] .card-body .copy-main > * { flex-shrink: 0; }
@@ -46,7 +46,7 @@
     padding-top: 1.05rem; padding-bottom: .88rem;
   }
   [data-mode='card'] .study-stage:has(.ck-brief):has(.sprint-bar) .card .card-body {
-    height: clamp(372px, calc(100dvh - 292px), 502px);
+    height: clamp(372px, calc(100dvh - 270px), 550px);
     padding-top: .95rem; padding-bottom: .82rem;
   }
   .art-frame { width: min(100%, 398px); }
@@ -195,7 +195,7 @@
   .top-actions .seg button { height: 28px; padding: 0 .48rem; font-size: .74rem; gap: .2rem; }
   .btn.top-home, .btn.top-home.only-collapsed { display: none; }
 
-  /* 6. Compact Mobile Study Stage — Headword, IPA, Meaning, Audio & 4 SRS Chips 100% Above the Fold! */
+  /* Mobile study card and playback controls */
   .study-split { min-height: 0; }
   .study-stage { padding: .52rem .65rem .95rem; justify-content: flex-start; }
   .ck-brief { padding: .4rem .65rem .4rem .78rem; margin-bottom: .4rem; gap: .32rem .48rem; }
@@ -236,14 +236,6 @@
     box-shadow: 0 -6px 18px -10px rgba(0, 0, 0, .14);
   }
   html.kb-open .card-footer { position: static; box-shadow: none; }
-  .foot-left, .foot-right, .card-footer .srs-group { width: 100%; }
-  .card-footer .srs-group { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .3rem; }
-  .card-footer .srs-chip {
-    flex-direction: column; align-items: center; justify-content: center;
-    height: 44px; padding: .16rem .1rem; gap: 1px; font-size: .76rem; line-height: 1.15;
-  }
-  .card-footer .srs-chip .s-dot { width: 5px; height: 5px; margin-bottom: 1px; }
-  .card-footer .srs-chip small { font-size: .63rem; line-height: 1.1; }
   .d-srs-bar .srs-group { display: flex; flex-wrap: wrap; gap: .34rem; width: 100%; }
   .d-srs-bar .srs-chip { flex: 1 1 calc(25% - .34rem); min-width: 4.1rem; justify-content: center; height: 42px; padding: 0 .25rem; font-size: .78rem; }
   .d-srs-bar .srs-group > .btn { flex: 1 1 100%; height: 38px; }

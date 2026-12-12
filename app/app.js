@@ -1922,8 +1922,10 @@
     const shortcutsBtn = h('button', { type: 'button', class: 'btn quiet', onclick: () => {
       closeTopMore(); openShortcuts();
     } }, icon('keyboard'), '快捷键', h('kbd', null, '?'));
+    const markBtn = h('button', { type: 'button', class: 'btn quiet', 'aria-haspopup': 'dialog',
+      onclick: openRatingPicker }, icon('check'), '标记熟悉度');
     const topSecondary = h('div', { id: 'top-secondary', class: 'reader-popup', role: 'group', 'aria-label': '学习工具', hidden: true },
-      theaterBtn, railToggle, shuffleBtn, blurWBtn, blurMBtn, shortcutsBtn);
+      theaterBtn, railToggle, markBtn, shuffleBtn, blurWBtn, blurMBtn, shortcutsBtn);
     const topMoreBtn = h('button', {
       type: 'button', class: 'icon-btn bare top-more-btn', 'aria-label': '更多学习工具', title: '更多学习工具',
       'aria-expanded': 'false', 'aria-controls': topSecondary.id,
@@ -1943,6 +1945,9 @@
       closeTopMore(false);
       if (same) { trigger.focus({ preventScroll: true }); return; }
       if (mode === 'card') cancelStudyTimers();
+      if (panel === topSecondary) {
+        markBtn.hidden = !stage.querySelector('.card .foot-left') || typingAdvancing;
+      }
       tools = { trigger, panel };
       panel.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
@@ -2426,6 +2431,28 @@
       else renderStage();
       renderRail(true);
       toast('已清除熟悉度标记');
+    }
+
+    // Touch users can still grade the current card from More without a permanent footer.
+    function openRatingPicker() {
+      closeTopMore();
+      const w = current();
+      if (!w || showSprintSummary || typingAdvancing) return;
+      stopAuto(); cancelStudyTimers();
+      const state = S.masteryMap()[w.id];
+      const selected = state === 'good' && S.srsRecordOf(w.id)?.lastRating === 'easy' ? 'easy' : state;
+      const choices = [['again', '不认识'], ['vague', '模糊'], ['good', '已掌握'], ['easy', '熟词']];
+      editorDlg.replaceChildren(
+        h('div', { class: 'dlg-head' }, h('h2', { id: 'ed-title' }, '标记熟悉度'),
+          h('button', { type: 'button', class: 'icon-btn bare', 'aria-label': '关闭', onclick: () => editorDlg.close() }, icon('close'))),
+        h('div', { class: 'ed-body rating-picker' }, choices.map(([rating, label]) =>
+          h('button', { type: 'button', class: 'btn quiet', 'data-sfx': 'none', 'data-r': rating,
+            'aria-pressed': String(rating === selected), onclick: () => {
+              editorDlg.close();
+              if (current()?.id === w.id) rateCurrent(rating);
+            }
+          }, label, h('small', null, S.nextIntervalLabel(w.id, rating))))));
+      editorDlg.showModal();
     }
 
     function rateCurrent(r) {
@@ -3472,7 +3499,7 @@
         tabs.append(h('button', { type: 'button', onclick: () => {
           activeReference = name;
           select(name, body);
-          // On a short phone the sticky rating bar can cover the newly selected examples.
+          // On a short phone the sticky playback bar can cover the newly selected examples.
           // Scroll only on an explicit selection, never when mounting a new card.
           if (window.matchMedia('(max-width: 768px)').matches) {
             const footer = stage.querySelector('.card-footer');
@@ -3862,27 +3889,11 @@
         'aria-label': '播放与音效设置', title: '播放语言、语速与音效', onclick: openPlaySettings }, icon('sliders'));
       setListening(auto || S.isPlaying); syncAuto();
 
-      const srsGroup = h('div', { class: 'srs-group', role: 'group', 'aria-label': '标记熟悉度' },
-        [['again', '不认识', '1'], ['vague', '模糊', '2'], ['good', '已掌握', '3'], ['easy', '熟词', '4']].map(([r, label, k]) => {
-          const pressed = r === 'easy' ? isEasyMastered : (mState === r && !(r === 'good' && isEasyMastered));
-          return h('button', {
-            type: 'button', class: 'srs-chip', 'data-r': r, 'data-sfx': 'none',
-            'aria-pressed': String(Boolean(pressed)),
-            title: ({ again: '没想起来，需要重练', vague: '需要提示才能想起', good: '能独立想起词义', easy: '非常熟悉，可延长复习间隔' })[r] + '（快捷键 ' + k + '）',
-            'aria-keyshortcuts': k,
-            onclick: () => rateCurrent(r)
-          },
-            h('span', { class: 's-dot', 'aria-hidden': 'true' }),
-            label,
-            h('small', null, S.nextIntervalLabel(w.id, r)));
-        }));
-
       const card = h('article', { class: 'card' + blurCls, 'aria-labelledby': 'headword', 'data-dir': dir || null },
         mode !== 'card' || deck ? h('div', { class: 'card-progress', 'aria-hidden': 'true' }, h('span', { style: 'width:' + ((dispPos + 1) / total * 100).toFixed(2) + '%' })) : null,
         h('div', { class: 'card-body' }, copy, plateCol),
         h('div', { class: 'card-footer' },
-          h('div', { class: 'foot-left' }, playBtn, mode === 'card' ? autoBtn : null, cardPsBtn),
-          h('div', { class: 'foot-right' }, srsGroup)));
+          h('div', { class: 'foot-left' }, playBtn, mode === 'card' ? autoBtn : null, cardPsBtn)));
 
       if (mode === 'card') {
         card.classList.toggle('long-entry', wordEm > 6.75);
