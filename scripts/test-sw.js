@@ -84,28 +84,6 @@ test('both pages can start offline from the GitHub Pages subdirectory', async ()
   assert.equal(sw.get('app/app.js?v=other', 'cors'), undefined);
 });
 
-test('videos start before the whole file is buffered and can seek when cached', async () => {
-  const sw = worker();
-  await sw.install();
-  const clips = ['app/coordinates.mp4', 'app/bloom.mp4'];
-  for (const file of clips) {
-    assert.ok(fs.existsSync(path.join(root, file)));
-    assert.ok(!sw.files.has(url(file)), 'lessons must be loaded on demand');
-  }
-  const request = range => new Request(url(clips[0]), { headers: { Range: 'bytes=' + range } });
-  const full = new Response('abcdef', { headers: { 'Content-Type': 'video/mp4', 'Content-Length': 6 } });
-  const hit = full.clone();
-  const first = await sw.range(request('0-'), full);
-  assert.equal(first.body, full.body, 'initial playback must keep the readable stream');
-  assert.equal(first.status, 206);
-  assert.equal(first.headers.get('Content-Range'), 'bytes 0-5/6');
-  assert.equal(first.headers.get('Content-Type'), 'video/mp4');
-  assert.equal(await first.text(), 'abcdef');
-  const tail = await sw.range(request('4-'), hit);
-  assert.equal(tail.headers.get('Content-Range'), 'bytes 4-5/6');
-  assert.equal(await tail.text(), 'ef');
-});
-
 test('cached audio supports closed, open, suffix and unsatisfiable ranges', async () => {
   const sw = worker();
   for (const [range, code, body, contentRange] of [

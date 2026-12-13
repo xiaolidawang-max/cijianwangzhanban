@@ -589,40 +589,6 @@
     return sideGoalRefs;
   }
 
-  // A cue supplies both the chapter jump and a larger reading line on small screens.
-  const films = {
-    geography: {
-      title: '经纬之间', src: './coordinates.mp4',
-      scenes: [
-        [0, '大气层', 'atmosphere', '包裹地球的一层气体。'],
-        [7, '经度', 'longitude', '从本初子午线向东或向西量。'],
-        [14.5, '纬度', 'latitude', '从赤道向北或向南量。'],
-        [21.8, '坐标', 'coordinates', '东经 120° 与北纬 30° 的交点。']
-      ]
-    },
-    plants: {
-      title: '一粒种子', src: './bloom.mp4',
-      scenes: [
-        [0, '种子', 'seed', '一粒种子埋进了土里。'],
-        [6.5, '发芽', 'germinate', '根向下扎，芽向上长。'],
-        [13.45, '花蕾', 'bud', '枝头长出了小小的花蕾。'],
-        [20.3, '开花', 'bloom', '花瓣在日光下慢慢舒展。']
-      ]
-    }
-  };
-
-  // Each strip is a printed landscape. The sidebar uses the small editions only.
-  function chapterPrint(no, small = false) {
-    const sheet = Math.min(5, Math.floor((no + 2) / 4));
-    const rows = sheet === 0 ? 1 : sheet === 5 ? 5 : 4;
-    const row = no === 1 ? 0 : no + 2 - sheet * 4;
-    const set = 'abcdef'[sheet];
-    const position = rows === 1 ? 50 : 100 * row / (rows - 1);
-    return h('span', { class: small ? 'sch-print' : 'atlas-art', 'aria-hidden': 'true' },
-      h('span', { class: 'atlas-strip', style: '--rows:' + rows + ';--row:' + position +
-        '%;--print:url(./atlas/' + set + (small ? '-small' : '') + '.webp)' }));
-  }
-
   function ensureSideChaptersDom() {
     if (sideChapterNodes && sideChapterNodes.size === S.chapters.length && sideChapters.childElementCount === S.chapters.length) {
       return sideChapterNodes;
@@ -639,7 +605,6 @@
           else location.hash = '#/study?c=' + encodeURIComponent(c.id);
         }
       },
-        chapterPrint(i + 1, true),
         h('span', { class: 'no num' }, pad2(i + 1)),
         h('span', { class: 'nm' }, c.name),
         countEl,
@@ -1899,8 +1864,8 @@
     const metrics = document.createElement('canvas').getContext('2d');
     function wordWidthEm(word) {
       if (!metrics) return word.length * .6;
-      metrics.font = '600 100px ' + getComputedStyle(document.documentElement).getPropertyValue('--serif');
-      return Math.max(1, metrics.measureText(word).width / 100 - .024 * word.length);
+      metrics.font = 'bold 100px ' + getComputedStyle(document.documentElement).getPropertyValue('--serif');
+      return Math.max(1, metrics.measureText(word).width / 100 - .03 * word.length);
     }
     const wideCardMQ = window.matchMedia('(min-width: 961px)');
     function placeAudioControls(card) {
@@ -2015,9 +1980,8 @@
     window.addEventListener('keydown', onToolsKey, true);
 
     const studyHomeBtn = makeHomeBtn();
-    const compactBrand = h('span', { class: 'atlas-brand', 'aria-hidden': 'true' }, '词间');
     const topbar = h('header', { class: 'topbar study-top' },
-      h('div', { class: 'crumb' }, makeSidebarToggle(), studyHomeBtn, compactBrand, crumbNo, crumbTitle, crumbEn),
+      h('div', { class: 'crumb' }, makeSidebarToggle(), studyHomeBtn, crumbNo, crumbTitle, crumbEn),
       h('div', { class: 'top-actions' },
         h('div', { class: 'mode-picker' }, modeTrigger, modePanel),
         focusBtn, topMoreBtn, topSecondary));
@@ -2372,7 +2336,7 @@
     function recordCardActivity(w) {
       const goalReached = S.bumpActivity(w.id);
       syncSidebar();
-      const counter = topbar.querySelector('.sprint-today');
+      const counter = stage.querySelector('.sprint-today');
       if (counter) counter.textContent = '今日 ' + S.todayCount() + ' / ' + S.opts.dailyGoal;
       if (goalReached) toast('今日学习目标已达成！');
     }
@@ -3481,7 +3445,7 @@
         S.saveOpts();
         editorDlg.close();
         syncSidebar(); renderStage(); renderRail(); persist();
-        topbar.querySelector('.plan-trigger')?.focus({ preventScroll: true });
+        stage.querySelector('.plan-trigger')?.focus({ preventScroll: true });
       } },
         h('div', { class: 'dlg-head' }, h('h2', { id: 'ed-title' }, '学习计划'),
           h('button', { type: 'button', class: 'icon-btn bare', 'aria-label': '关闭', onclick: () => editorDlg.close() }, icon('close'))),
@@ -3499,123 +3463,6 @@
       }, { once: true });
       editorDlg.showModal();
     }
-
-    // The title plate stays in place as the reader turns the pages of a chapter.
-    let cover;
-    function chapterCover() {
-      const no = S.chapterNo.get(chapter);
-      if (cover?.dataset.chapter === String(no)) return cover;
-      const film = films[chapter];
-      const action = h('button', {
-        class: 'atlas-play', type: 'button', 'aria-haspopup': 'dialog',
-        'aria-label': film ? '播放短片《' + film.title + '》，30 秒' : '打开本章沉浸连播剧场',
-        onclick: () => {
-          closeTopMore();
-          cancelStudyTimers();
-          stopAuto();
-          if (film) openAtlasFilm(film);
-          else openTheater(chapter, current()?.id, deck);
-        }
-      }, icon('play'), film ? film.title : '沉浸连播',
-        film ? h('span', { class: 'atlas-runtime num' }, '00:30') : null);
-      cover = h('header', { class: 'atlas-cover', 'data-chapter': no },
-        chapterPrint(no),
-        h('div', { class: 'atlas-heading' },
-          h('div', { class: 'atlas-kicker' }, h('span', { lang: 'en' }, 'Chapter ' + pad2(no)),
-            h('span', { class: 'atlas-count' }, list().length + ' 词')),
-          h('h1', null, S.chapterName.get(chapter)),
-          h('span', { class: 'atlas-english', lang: 'en' }, S.chapterEn.get(chapter))),
-        action);
-      return cover;
-    }
-
-    function openAtlasFilm(film) {
-      if (editorDlg.open) return;
-      const scenes = film.scenes;
-      const video = h('video', { class: 'atlas-film', controls: true, playsinline: true, preload: 'none',
-        'aria-label': film.title, 'aria-describedby': 'film-transcript' });
-      const transcript = h('div', { class: 'sr-only', id: 'film-transcript' },
-        scenes.map(([, label, word, desc]) => h('p', null, word + '，' + label + '。' + desc)));
-      const captionWord = h('b', { lang: 'en' });
-      const captionLine = h('span');
-      const caption = h('div', { class: 'film-caption', 'aria-hidden': 'true' }, captionWord, captionLine);
-      const status = h('p', { class: 'film-status', role: 'status', hidden: true });
-      const stillWord = h('b', { lang: 'en' });
-      const stillLine = h('span');
-      const stillMeaning = h('strong');
-      const still = h('section', { class: 'film-still', hidden: true, 'aria-label': '短片图文版' },
-        chapterPrint(S.chapterNo.get(chapter)),
-        h('div', { class: 'film-still-copy', 'aria-live': 'polite' }, stillWord, stillMeaning, stillLine),
-        h('button', { type: 'button', class: 'film-retry', onclick: () => {
-          still.hidden = true;
-          video.hidden = false;
-          notify('');
-          video.load();
-          play();
-        } }, icon('play', 'xs'), '重试播放'));
-      const jump = h('nav', { class: 'film-scenes', 'aria-label': '短片分段' },
-        scenes.map(([at, label], i) => h('button', { type: 'button', 'data-sfx': 'none', onclick: () => {
-          if (!still.hidden) { selectScene(i); return; }
-          video.currentTime = at;
-          play();
-        } }, h('span', { class: 'num' }, '00:' + pad2(Math.floor(at))), label)));
-      let currentScene = -1;
-      function updateScene() {
-        if (!still.hidden) return;
-        let i = scenes.length - 1;
-        while (i > 0 && video.currentTime < scenes[i][0]) i--;
-        selectScene(i);
-      }
-      function selectScene(i) {
-        if (i === currentScene) return;
-        jump.children[currentScene]?.removeAttribute('aria-current');
-        currentScene = i;
-        jump.children[i].setAttribute('aria-current', 'true');
-        stillMeaning.textContent = scenes[i][1];
-        stillWord.textContent = captionWord.textContent = scenes[i][2];
-        stillLine.textContent = captionLine.textContent = scenes[i][3];
-      }
-      function notify(text) {
-        status.textContent = text;
-        status.hidden = !text;
-      }
-      function play() {
-        video.play().catch(e => {
-          if (video.isConnected && !video.error && e.name !== 'AbortError') notify('请点视频中的播放键继续。');
-        });
-      }
-      video.addEventListener('timeupdate', updateScene);
-      video.addEventListener('playing', () => notify(''));
-      video.addEventListener('error', () => {
-        if (!video.hasAttribute('src')) return;
-        video.hidden = true;
-        still.hidden = false;
-        notify(navigator.onLine ? '视频暂时无法播放，已切换到图文版。' : '当前离线，可点选上方的词继续学习。');
-      });
-      const title = h('div', { class: 'dlg-head' }, h('h2', { id: 'ed-title' }, film.title,
-        h('small', null, S.chapterName.get(chapter) + ' · 30 秒')),
-        h('button', { type: 'button', class: 'icon-btn bare', 'aria-label': '关闭短片',
-          onclick: () => editorDlg.close() }, icon('close')));
-      editorDlg.replaceChildren(title, video, still, caption, jump, transcript, status);
-      const pause = () => video.pause();
-      const onHidden = () => { if (document.hidden) pause(); };
-      document.addEventListener('visibilitychange', onHidden);
-      window.addEventListener('pagehide', pause);
-      editorDlg.addEventListener('close', () => {
-        window.removeEventListener('pagehide', pause);
-        document.removeEventListener('visibilitychange', onHidden);
-        pause();
-        video.removeAttribute('src');
-        video.load();
-        if (video.parentElement === editorDlg) editorDlg.replaceChildren();
-      }, { once: true });
-      editorDlg.showModal();
-      updateScene();
-      // No video request is made before a deliberate tap on the play button.
-      video.src = film.src;
-      play();
-    }
-
 
     function renderSprintTopBar() {
       if (mode !== 'card' || deck || customDrillPool) return null;
@@ -3670,7 +3517,6 @@
     }
 
     function renderStage(dir) {
-      topbar.querySelector('.sprint-bar')?.remove();
       unbindCardSwipe?.(); unbindCardSwipe = null;
       copyResizeObs?.disconnect(); copyResizeObs = null;
       cardFavBtn = null;
@@ -3688,11 +3534,11 @@
           ? `这轮复习了 ${sessionCleared} 个单词。可以继续学习新词。`
           : nextDue?.count
             ? `还有 ${nextDue.count} 个词在复习计划里，下一个词约在 ${fmtSoon(nextDue.soonestMs)}后到期。`
-            : '在词卡右上角点「…」，标记熟悉度后，词间会自动安排复习。';
+            : '给词卡评分后，这里会显示今天需要复习的单词。';
         const emptyMap = {
           due: ['spark', sessionCleared ? '本轮复习完成' : '今日暂无到期复习', dueDesc],
           leech: ['flame', '暂无顽固错词', '累计遗忘 4 次的词会自动加入这里，方便集中练习。'],
-          hard: ['bookmark', '生词本里还没有单词', '在词卡的「…」里把熟悉度标为「不认识」或「模糊」，单词就会收录到这里。'],
+          hard: ['bookmark', '生词本里还没有单词', '在学习词卡时将单词标记为「不认识」或「模糊」，会自动收录到这里。'],
           fav: ['star', '还没有收藏词汇', '学习词卡时点击单词旁的星标（或按快捷键 S），即可随时收藏重点词。'],
           note: ['edit', '还没有笔记', '学习时按 N 或点击卡片底部的笔记框，即可记录联想、例句与易错点。'],
           custom: ['edit', '还没有自编释义', '点击中文释义旁的铅笔图标，即可定制属于自己的简明释义。']
@@ -3700,8 +3546,7 @@
         const [ico, title, desc] = emptyMap[deck] || ['book', '当前词列为空', '换个章节继续学习吧。'];
         const lastPos = S.ls.get(S.POS_KEY, null);
         const hardCount = deck === 'due' ? S.hardWords().length : 0;
-        stage.replaceChildren(h('div', { class: 'empty-card deck-empty' },
-          chapterPrint(({ due: 1, fav: 3, hard: 8, leech: 9, note: 8, custom: 8 })[deck] || 1),
+        stage.replaceChildren(h('div', { class: 'empty-card' },
           h('span', { class: 'empty-ico' }, icon(ico)),
           h('b', null, title),
           h('p', null, desc),
@@ -4052,16 +3897,6 @@
 
       if (mode === 'card') {
         card.classList.toggle('long-entry', wordEm > 6.75);
-        // A cached page and a cold network load must fit long words identically.
-        if (document.fonts && !document.fonts.check('600 100px "Cijian Display"')) {
-          document.fonts.load('600 100px "Cijian Display"').then(() => {
-            if (!card.isConnected) return;
-            const width = wordWidthEm(w.word);
-            card.querySelector('.headword')?.style.setProperty('--word-em', width);
-            card.classList.toggle('long-entry', width > 6.75);
-            syncScrollCue();
-          }).catch(() => {});
-        }
         placeAudioControls(card);
       }
       if (blurCls) {
@@ -4165,17 +4000,7 @@
           })
         : null;
 
-      const progress = renderSprintTopBar();
-      if (progress) topbar.insertBefore(progress, topbar.lastElementChild);
-      const plate = progress && chapterCover();
-      // Preserve the cover and its decoded artwork on every word change.
-      if (plate && stage.firstElementChild === plate) {
-        while (stage.lastElementChild !== plate) stage.lastElementChild.remove();
-        if (briefEl) stage.append(briefEl);
-        stage.append(card, peerNav);
-      } else {
-        stage.replaceChildren(...[plate, briefEl, card, peerNav].filter(Boolean));
-      }
+      stage.replaceChildren(...[briefEl, renderSprintTopBar(), card, peerNav].filter(Boolean));
       if (dir && window.matchMedia('(max-width: 960px)').matches && !isAnyInputTarget(document.activeElement)) {
         // Keep the new headword in view after rating from the bottom of a long card.
         if (stage.getBoundingClientRect().top < 0) window.scrollTo({ top: 0, behavior: 'instant' });
@@ -5137,8 +4962,8 @@
   const themeBtn = document.getElementById('theme');
   function syncThemeBtn() {
     const dark = document.documentElement.dataset.theme === 'dark';
-    document.documentElement.style.background = dark ? '#0e1c25' : '';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0e1c25' : '#f5f4ef');
+    document.documentElement.style.background = dark ? '#101714' : '';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101714' : '#f6f5f0');
     document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', dark ? 'black-translucent' : 'default');
     themeBtn.setAttribute('aria-pressed', String(dark));
     themeBtn.setAttribute('aria-label', dark ? '切换日间模式' : '切换夜间模式');

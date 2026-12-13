@@ -40,8 +40,8 @@
     background: transparent; box-shadow: none; color: var(--ink-2); font-size: .87rem; font-weight: 500;
   }
   .reader-popup .i { flex: none; width: 17px; height: 17px; }
-  .reader-popup kbd, .mode-menu .i-check { margin-inline-start: auto; }
-  .mode-menu .i-check { visibility: hidden; }
+  .reader-popup :is(kbd,.i-check) { margin-inline-start: auto; }
+  .reader-popup .i-check { visibility: hidden; }
   .reader-popup [aria-pressed="true"] .i-check { visibility: visible; }
   .reader-popup:not(.mode-menu) [aria-pressed="true"]::after {
     content: ""; width: 7px; height: 7px; border-radius: 50%; margin-left: auto; background: var(--accent);

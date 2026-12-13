@@ -26,22 +26,6 @@ async function run() {
       window.CijianStore.saveOpts();
     });
     const start = await snapshot();
-    assert.equal(await page.locator('.sch-print').count(), 22);
-    assert.equal(await page.locator('.atlas-cover h1').textContent(), '自然地理');
-    const film = page.locator('.atlas-film');
-    assert.equal(await film.count(), 0);
-    await page.locator('.atlas-play').click();
-    assert.equal(await film.getAttribute('src'), './coordinates.mp4');
-    assert.equal(await page.locator('.film-scenes button').count(), 4);
-    await press('4');
-    await press('ArrowRight');
-    await press('Escape');
-    await film.waitFor({ state: 'detached' });
-    assert.equal(await head.textContent(), 'atmosphere');
-    assert.deepEqual(await snapshot(), start);
-    assert.ok(await page.evaluate(() => document.activeElement.matches('.atlas-play')));
-    console.log('PASS  Chapter artwork and film dialog preserve the word, ratings and keyboard focus');
-
     const modes = page.locator('.mode-trigger');
     const more = page.locator('.top-more-btn');
     await modes.click();

@@ -21,17 +21,6 @@
 
 在词列中点选单词或点击卡片编号跳转，已评过的词会保留进度。跳过的词会在本组结束前补回。词表支持英美拼写查询，回车可打开首个匹配词。
 
-## 章节画卷与短片
-
-22 章各有一幅横向插画，目录中的缩略图和章首呼应。想只看单词时，可按 `Z` 收起章图和侧栏。前两章的画面右侧有短片入口，其余章节可以直接进入沉浸连播。
-
-- [自然地理 · 经纬之间](https://xiaolidawang-max.github.io/cijianwangzhanban/app/index.html#/study?w=longitude) 用地球仪演示经度、纬度和坐标。
-- [植物研究 · 一粒种子](https://xiaolidawang-max.github.io/cijianwangzhanban/app/index.html#/study?w=photosynthesis) 从种子发芽讲到花朵绽放。
-
-每部短片约 30 秒。点击下方的词可跳到对应镜头，按 `Esc` 或点关闭回到原词，评分和学习进度保持不变。只有点击播放才会加载视频。离线服务生效后，已完整缓存的短片可断网重看，缓存受浏览器空间限制。还没缓存过的短片支持图文分镜，网络恢复后可重试。
-
-《经纬之间》使用 NASA Earth Observatory 的 [Blue Marble 地表](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography/)与[云层](https://science.nasa.gov/earth/earth-observatory/the-blue-marble-true-color-global-imagery-at-1km-resolution/)影像。经纬网、光照与相机运动为教学示意。短片的英文发音来自本站词库。标题字体使用 Newsreader 和 Noto Serif SC 的子集，许可见 `app/fonts/` 内的 OFL 文件。
-
 ## 练习与快捷键
 
 | 练习 | 操作 |

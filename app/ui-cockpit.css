@@ -90,14 +90,14 @@ html[data-theme="dark"] {
 
 /* ================= MY DATA · daily plan and study journal ================= */
 [data-route="mine"].workspace {
-  --ck-green: #103e50;
-  --ck-tint: #fdfcf7;
+  --ck-green: #165849;
+  --ck-tint: #fefdf8;
   --ck-gold: #e6c58e;
-  --ck-serif: var(--serif), var(--song);
+  --ck-serif: Georgia, "Songti SC", "STSong", "SimSun", serif;
 }
 html[data-theme="dark"] [data-route="mine"].workspace {
-  --ck-green: #103446;
-  --ck-tint: #132934;
+  --ck-green: #103f36;
+  --ck-tint: #191d1b;
 }
 [data-route="mine"] > .page-pad { max-width: 1090px; align-self: center; padding: clamp(1rem, 2.5vw, 2.4rem) clamp(1rem, 3.1vw, 3.4rem) 4rem; }
 [data-route="mine"] .ck-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -149,8 +149,8 @@ html[data-theme="dark"] [data-route="mine"].workspace {
   min-height: 41px; padding: 0 1.18rem; color: #fffef7; border: 1px solid #ffffff68;
   background: transparent; font-weight: 550; box-shadow: none;
 }
-.ck-lead-actions .btn:first-child { color: #103647; background: #fff9e9; border-color: #fff9e9; }
-.ck-lead-actions .btn:hover { background: #fff; color: #103647; }
+.ck-lead-actions .btn:first-child { color: #124638; background: #fff9e9; border-color: #fff9e9; }
+.ck-lead-actions .btn:hover { background: #fff; color: #124638; }
 .ck-dial {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
   position: relative; background: none; padding: 0; border: 0; color: #f6e0b7;
