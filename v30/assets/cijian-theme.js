@@ -17,7 +17,7 @@
     root.dataset.theme = mode;
     root.style.colorScheme = mode;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', mode === 'dark' ? '#111614' : '#f5f2eb');
+    if (meta) meta.setAttribute('content', mode === 'dark' ? '#0e1c25' : '#f5f4ef');
     document.querySelectorAll('.ci-theme-toggle').forEach(btn => {
       const isDark = mode === 'dark';
       btn.setAttribute('aria-pressed', String(isDark));

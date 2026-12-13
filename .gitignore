@@ -14,6 +14,9 @@ ielts21-t1-p1-animated/
 ielts21-t1-p1-cinema/
 promo/
 *.mp4
+# Published, on-demand lessons
+!/app/coordinates.mp4
+!/app/bloom.mp4
 
 # OS & editor junk
 .DS_Store
