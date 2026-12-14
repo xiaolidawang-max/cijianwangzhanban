@@ -158,7 +158,7 @@
       front.inert = showing;
       reverse.inert = !showing;
       reverse.scrollTop = 0;
-      if (hadFocus) node.querySelector(showing ? '.pic-return' : '.pic-art').focus({ preventScroll: true });
+      if (hadFocus) node.querySelector(showing ? '.pic-back' : '.pic-art').focus({ preventScroll: true });
       S.sfx('flip');
     }
     function reveal(c) {
@@ -267,14 +267,25 @@
             action('cue', '翻看搭配和例句', () => flip(c),
               h('span', null, h('strong', null, c.tag), c.cue), h('span', { class: 'pic-flip-label' }, '例句', icon('loop', 'sm'))));
       const back = hidden ? null : h('section', { class: 'pic-back', inert: true,
-        'aria-label': c.w + ' 的用法' }, head(c),
+        tabindex: '0', 'aria-label': c.w + ' 的用法，轻点卡片或按回车翻回正面',
+        onclick: e => {
+          if (e.target.closest('button,a,input,textarea,select,[role="button"]')) return;
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed && e.currentTarget.contains(selection.anchorNode)) return;
+          flip(c, false);
+        },
+        onkeydown: e => {
+          if (e.target !== e.currentTarget || !['Enter', ' ', 'Escape'].includes(e.key)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) flip(c, false);
+        } }, head(c),
         h('div', { class: 'pic-usage' },
           h('h4', null, '搭配'), h('p', { lang: 'en' }, c.pair), h('p', null, c.pairCN),
           h('h4', null, '例句'), h('p', { lang: 'en' }, c.sentence), h('p', null, c.zh),
           h('h4', null, '记忆提示'), h('p', null, c.short)),
-        h('div', { class: 'pic-back-actions' },
-          action('return', '翻回正面', () => flip(c, false), icon('loop', 'sm'), '翻回'),
-          w ? button('detail', '打开词间词条', () => details(c), '词条详情', icon('right', 'sm')) : null));
+        w ? h('div', { class: 'pic-back-actions' },
+          button('detail', '打开词间词条', () => details(c), '词条详情', icon('right', 'sm'))) : null);
       const n = h('article', { class: 'pic-card', 'data-art': c.art, 'aria-label': hidden ? '待揭晓的词卡' : c.w },
         h('div', { class: 'pic-rotate' }, h('section', { class: 'pic-front' }, art, face), back));
       nodes.set(c, n);
@@ -441,6 +452,10 @@
             h('h2', { id: 'pic-title' }, g.name), h('p', null, g.hint)),
           h('div', { class: 'pic-tools' }, guess, playlist)),
         grid, pager());
+      root.addEventListener('click', e => {
+        if (e.target !== grid && e.target !== root) return;
+        for (const [item, node] of nodes) if (node.classList.contains('is-back')) flip(item, false);
+      });
       root.dataset.direction = dir || 'next';
       stage.replaceChildren(root);
       syncPlayback();

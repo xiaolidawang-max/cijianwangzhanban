@@ -1,5 +1,5 @@
 /* 词间 · 主应用与独立词表随同一次发布更新，图文和发音按访问缓存。 */
-const SHELL_CACHE = 'cijian-app-shell-v47';
+const SHELL_CACHE = 'cijian-app-shell-v48';
 const MEDIA_CACHE_MAX_ENTRIES = 1200;
 const ROOT = new URL('./', self.location.href);
 
@@ -13,9 +13,9 @@ const CORE_SHELL_URLS = [
   './app/reading.css?v=47',
   './app/desktop.css?v=44',
   './app/desktop.js?v=45',
-  './app/illustrated.css?v=47',
+  './app/illustrated.css?v=48',
   './app/illustrated-data.js?v=45',
-  './app/illustrated.js?v=47',
+  './app/illustrated.js?v=48',
   './app/morning.svg',
   './app/desktop-icon.svg',
   './app/ui-cockpit.css?v=42',
