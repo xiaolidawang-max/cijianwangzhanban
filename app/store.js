@@ -1257,7 +1257,7 @@
   function countCustomMeanings() { return customMeaningIds().size; }
 
   // ================= audio engine =================
-  const audio = new Audio();
+  let audio = new Audio();
   audio.preload = 'auto';
   let playToken = 0, pendingDone = null, isPlaying = false, lastAudioError = '';
   let activeUtterance = null; // Retain SpeechSynthesisUtterance to avoid Chrome GC cancellation bug
@@ -1326,6 +1326,13 @@
   function playUrl(url, token, rate = opts.rate || 1) {
     return new Promise(resolve => {
       if (!url || token !== playToken) return resolve(false);
+      // Keep late abort / pause events from the previous MP3 out of this clip.
+      if (audio.src) {
+        clearAudioHandlers();
+        audio.pause();
+        audio = new Audio();
+        audio.preload = 'auto';
+      }
       const safeRate = Math.max(0.5, Math.min(2, Number(rate) || 1));
       let watchdog = null;
       let stallTimer = null;
@@ -1349,6 +1356,7 @@
       }, 12000);
       audio.onended = () => { lastAudioError = ''; done(true); };
       audio.onerror = () => { lastAudioError = 'MEDIA_ERROR'; done(false); };
+      // A source switch can queue an abort on the previous audio element.
       audio.onabort = () => { if (token === playToken) lastAudioError = 'ABORTED'; done(false); };
       audio.onpause = () => {
         if (token === playToken && !audio.ended) {
