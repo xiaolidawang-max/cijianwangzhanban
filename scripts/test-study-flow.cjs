@@ -26,7 +26,7 @@ async function run() {
       window.CijianStore.saveOpts();
     });
     const start = await snapshot();
-    assert.deepEqual(await page.locator('.reading-modes button').allTextContents(), ['精读', '听读', '拼写', '测试']);
+    assert.deepEqual(await page.locator('.reading-modes button').allTextContents(), ['精读', '图解', '听读', '拼写', '测试']);
     assert.equal(await page.locator('.desk-tree .entry').count(), 240);
     await page.setViewportSize({ width: 900, height: 720 });
     const modes = page.locator('.mode-trigger');
@@ -34,6 +34,8 @@ async function run() {
     await modes.click();
     assert.equal(await modes.getAttribute('aria-expanded'), 'true');
     assert.equal(await page.locator('.mode-menu .i-check:visible').count(), 1);
+    await press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), '图解词卡');
     await press('ArrowDown');
     assert.equal(await page.evaluate(() => document.activeElement.textContent), '语境挖空');
     await press('3');

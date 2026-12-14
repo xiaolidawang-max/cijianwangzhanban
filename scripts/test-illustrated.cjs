@@ -34,21 +34,17 @@ const assert = require('node:assert/strict');
     });
     await mode('illustrated');
     await group(1);
-    await page.evaluate(()=>{
-      window.clips.length=0;
-      window.heard=[];
-      const S=window.CijianStore, play=S.playWord;
-      S.playWord=async function(w,...args) {
-        const success=await play.call(S,w,...args);
-        if (success) window.heard.push(w.id);
-        return success;
-      };
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      window.clips.length = 0;
     });
     const size = () => find('.pic-card').first().evaluate(el=>[el.offsetWidth,el.offsetHeight]);
     const standard = await size();
     await click('.pic-listen');
     await page.waitForFunction(()=>document.querySelector('.pic-listen').getAttribute('aria-pressed')==='false',null,{timeout:10000});
-    const clips = await page.evaluate(()=>window.heard.slice(-3));
+    const clips = await page.evaluate(() => window.clips.map(url => url.match(/ielts-\d{5}/)?.[0]));
+    assert.deepEqual(clips, ['ielts-00001', 'ielts-00002', 'ielts-00003']);
     assert.ok(await page.evaluate(()=>window.clips.some(s=>s.includes('pronunciation-jenny'))));
     console.log('First group audio', clips);
     assert.deepEqual(await find('.pic-front .pic-name').allTextContents(),['atmosphere','hydrosphere','lithosphere']);
