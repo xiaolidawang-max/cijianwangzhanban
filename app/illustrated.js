@@ -83,26 +83,70 @@
       return b;
     };
 
-    function focusCard(c) {
+    function focusCard(c, passive = false) {
       if (!c || !nodes.has(c)) return;
       active = c;
       for (const [item, node] of nodes) node.classList.toggle('is-current', item === c);
-      select(word(c));
+      select(word(c), passive);
+    }
+    // Phones show a vertical stack. Follow the card being read once scrolling settles.
+    // Wide rows, the directory and group playback keep their explicit selection.
+    let settleTimer;
+    const singleColumn = () => stage.clientWidth < 507 && matchMedia('(max-width: 960px)').matches;
+    function readingBounds() {
+      const top = Math.max(0, document.querySelector('.study-top')?.getBoundingClientRect().bottom || 0);
+      const pager = root?.querySelector('.pic-pager')?.getBoundingClientRect();
+      const tabs = document.querySelector('.mobile-tabbar')?.getBoundingClientRect();
+      const bottom = Math.min(innerHeight, tabs?.height ? tabs.top : innerHeight, pager?.top > top ? pager.top : innerHeight);
+      return { top: top + 7, bottom: bottom - 7 };
+    }
+    function followVisible() {
+      clearTimeout(settleTimer);
+      if (!singleColumn() || !root?.isConnected || playingGroup || playing || document.hidden ||
+          document.querySelector('dialog[open]')) return;
+      const { top, bottom } = readingBounds();
+      if (bottom <= top) return;
+      for (const [c, node] of nodes) {
+        const rect = node.getBoundingClientRect();
+        const visible = Math.min(bottom, rect.bottom) - Math.max(top, rect.top);
+        if (visible < Math.min(rect.height, bottom - top) * .58) continue;
+        if (active !== c) focusCard(c, true);
+        break;
+      }
+    }
+    function onScroll() {
+      clearTimeout(settleTimer);
+      if (singleColumn() && !playingGroup) settleTimer = setTimeout(followVisible, 145);
     }
     function keepVisible(c) {
       const node = nodes.get(c);
-      if (!node) return;
+      if (!node || !node.isConnected) return;
       const box = node.getBoundingClientRect();
-      const top = document.querySelector('.study-top')?.offsetHeight || 0;
-      const bottom = document.querySelector('.mobile-tabbar')?.getBoundingClientRect().height || 0;
-      if (box.top < top || box.bottom > innerHeight - bottom - 66)
+      const { top, bottom } = readingBounds();
+      if (box.top >= top - 2 && box.bottom <= bottom + 2) return;
+      if (singleColumn() && bottom > top) {
+        const offset = (box.top + box.bottom - top - bottom) / 2;
+        if (Math.abs(offset) > 2) window.scrollBy({ top: offset, behavior: 'instant' });
+      } else {
         node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      }
     }
     function syncPlayback() {
       if (playlist) {
         playlist.setAttribute('aria-pressed', String(playingGroup));
         playlist.replaceChildren(icon(playingGroup ? 'stop' : 'play', 'sm'), playingGroup ? '停止' : '听这组');
         playlist.title = playlist.ariaLabel = playingGroup ? '停止播放' : '用词间发音依次朗读本组单词';
+      }
+      const control = root?.querySelector('.pic-stop-group');
+      if (control) {
+        control.hidden = !playingGroup;
+        root.querySelector('.pic-progress').hidden = playingGroup;
+        if (playingGroup) {
+          const batch = groups[group].cards.filter(word);
+          const number = Math.max(1, batch.indexOf(playing || active) + 1);
+          control.replaceChildren(icon('stop', 'sm'), '停止 ' + number + '/' + batch.length);
+          control.setAttribute('aria-label', '停止本组播放，当前第 ' + number + ' 个，共 ' + batch.length + ' 个');
+        }
       }
       for (const [c, node] of nodes) {
         const on = c === playing;
@@ -122,7 +166,7 @@
       syncPlayback();
     }
     async function listen(c) {
-      const toggle = c ? playing === c && !playingGroup : playingGroup;
+      const toggle = c ? playing === c : playingGroup;
       stop();
       if (toggle) return;
       const batch = c ? [c] : groups[group].cards.filter(word);
@@ -158,6 +202,8 @@
       front.inert = showing;
       reverse.inert = !showing;
       reverse.scrollTop = 0;
+      reverse.querySelector('.pic-usage').scrollTop = 0;
+      if (showing && singleColumn()) keepVisible(c);
       if (hadFocus) node.querySelector(showing ? '.pic-back' : '.pic-art').focus({ preventScroll: true });
       S.sfx('flip');
     }
@@ -168,6 +214,7 @@
       const node = card(c);
       old.replaceWith(node);
       focusCard(c);
+      if (singleColumn()) keepVisible(c);
       syncPlayback();
       if (hadFocus) node.querySelector('.pic-art').focus({ preventScroll: true });
       S.sfx('flip');
@@ -357,7 +404,8 @@
             else if (match) { focusCard(match); keepVisible(match); }
           }, h('span', { class: 'pic-index-no' }, pad(i)), tile,
           h('span', { class: 'pic-index-label' }, h('b', null, g.name), guessing ? null :
-            h('small', null, match ? match.w + ' · ' + match.cn : g.cards.map(c => c.w).join(' · '))),
+            h('small', null, match ? match.w + ' · ' + match.cn : g.cards.map(c => c.w).join(' · ')),
+            i === group && !guessing && !q ? h('small', { class: 'pic-directory-hint' }, g.hint) : null),
           i === group ? icon('check', 'sm') : icon('right', 'sm'));
           if (i === group) go.setAttribute('aria-current', 'true');
           rows.append(go);
@@ -422,7 +470,12 @@
         h('span', null, '第 ', h('b', null, pad(group)), ' / ' + groups.length + ' 组'),
         h('progress', { value: group + 1, max: groups.length, 'aria-label': '当前分组' }));
       index.setAttribute('aria-haspopup', 'dialog');
-      return h('nav', { class: 'pic-pager', 'aria-label': '切换词组' }, prev, index, next);
+      const halt = action('stop-group', '停止本组播放', () => {
+        stop();
+        index.focus({ preventScroll: true });
+      });
+      halt.hidden = true;
+      return h('nav', { class: 'pic-pager', 'aria-label': '切换词组' }, prev, index, halt, next);
     }
 
     function draw(w, dir) {
@@ -438,8 +491,10 @@
       const g = groups[group];
       active = g.cards.find(c => c.id === w?.id) || g.cards.find(word);
       const chapter = button('directory', '选择主题和词组', directory,
-        icon('list', 'sm'), data.topics[g.topic], icon('down', 'sm'));
+        icon('list', 'sm'), h('span', { class: 'pic-section-name' }, data.topics[g.topic]),
+        h('span', { class: 'pic-short-name' }, g.name), icon('down', 'sm'));
       chapter.setAttribute('aria-haspopup', 'dialog');
+      chapter.title = data.topics[g.topic] + ' · ' + g.name + ' · 选择主题和词组';
       const guessLabel = guessing ? '退出猜词' : '看图猜词';
       const guess = button('guess', guessLabel + '（H）', toggleGuess, icon(guessing ? 'eye-off' : 'eye', 'sm'), guessLabel);
       guess.setAttribute('aria-pressed', String(guessing));
@@ -458,6 +513,7 @@
       });
       root.dataset.direction = dir || 'next';
       stage.replaceChildren(root);
+      window.addEventListener('scroll', onScroll, { passive: true });
       syncPlayback();
       unbind = swipe?.(grid, { onPrev: () => goTo(group - 1), onNext: () => goTo(group + 1) });
       if (!dir && active !== g.cards[0] && matchMedia('(max-width: 960px)').matches) {
@@ -488,6 +544,8 @@
       e.preventDefault();
     }
     function leave() {
+      clearTimeout(settleTimer);
+      window.removeEventListener('scroll', onScroll);
       clearTimeout(aheadTimer);
       stop();
       unbind?.();
@@ -499,7 +557,7 @@
       revealed.clear();
       nodes.clear();
     }
-    return { draw, key, stop, leave, jump, refreshFavorites, get guessing() { return guessing; },
+    return { draw, key, stop, leave, jump, followVisible, refreshFavorites, get guessing() { return guessing; },
       canCount: w => active?.id === w.id && !masked(active) && !playingGroup };
   }
   window.CijianIllustrated = { hasChapter, create, warmGroup, previewStudy };

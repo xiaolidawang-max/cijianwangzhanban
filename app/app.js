@@ -499,7 +499,7 @@
         h('span', null, c?.diagnosticHint || '对比拼写、发音与核心词义，避免在阅读与听力中混淆。'),
         h('div', { style: 'display:inline-flex;align-items:center;gap:.45rem' },
           addPickedBtn,
-          h('button', { type: 'button', class: 'btn primary', style: 'height:30px;padding:0 .82rem;font-size:.8rem', onclick: onNext }, '下一题（Enter）', icon('right', 'sm')))));
+          h('button', { type: 'button', class: 'btn primary', style: 'height:30px;padding:0 .82rem;font-size:.8rem', onclick: onNext }, '下一题', h('span', { class: 'desk-only' }, '（Enter）'), icon('right', 'sm')))));
   }
 
   function favButton(w, extraCls = '', onToggle, btnOpts = {}) {
@@ -1734,11 +1734,11 @@
       if (!pictures) pictures = window.CijianIllustrated.create({
         stage, h, icon, favButton, wordWidthEm, playWord: playWordCompat, toast,
         swipe: TA()?.bindSwipe, openLightbox, openDetail,
-        select(word) {
+        select(word, passive) {
           if (mode !== 'illustrated') return;
           if (word && current() !== word) {
             syncIndexToWord(word);
-            persist();
+            persist(!passive);
           }
           syncSidebar();
           scheduleDwellActivity(current());
@@ -2212,7 +2212,9 @@
 
     function switchMode(next, drillWords = null) {
       if (next === 'illustrated' && !canIllustrate()) return;
-      if (mode === 'illustrated') {
+      const returningFromPictures = mode === 'illustrated';
+      if (returningFromPictures) {
+        pictures?.followVisible();
         pictures?.leave();
         // Follow an explicitly selected word without discarding previous ratings or retries.
         if (sprintSession && current() && sprintSession.current()?.word?.id !== current().id) {
@@ -2237,6 +2239,10 @@
           for (const key of ['scope', 'q', 'c', 'sort']) if (params[key]) sp.set(key, params[key]);
         }
         try { history.replaceState(null, '', '#/study?' + sp + modeSuffix()); } catch (_) {}
+      }
+      if (returningFromPictures || mode === 'illustrated') {
+        stage.scrollTop = 0;
+        window.scrollTo({ top: 0, behavior: 'instant' });
       }
       resetTypingWord();
       sessionOk = 0; sessionWrong = 0; wordsDone = 0; firstTryCleanWords = 0; streakOk = 0; typingMisses = [];
@@ -2373,10 +2379,10 @@
       railList.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' });
     }
 
-    function persist() {
+    function persist(markSeen = true) {
       const w = current();
       if (!w) return;
-      S.markSeenWord(w);
+      if (markSeen) S.markSeenWord(w);
       if (deck || customDrillPool) return;
       S.ls.set(S.POS_KEY, { chapter, id: w.id });
       const chList = S.byChapter.get(chapter) || [];
@@ -2385,6 +2391,9 @@
       const q = (hideSlug
         ? 'c=' + encodeURIComponent(chapter) + '&i=' + realIdx
         : 'w=' + encodeURIComponent(w.id)) + modeSuffix();
+      // Only this tab remembers the open picture group. A due deck must not replace it.
+      const studyLink = document.querySelector('[data-mnav="study"]');
+      if (studyLink) studyLink.setAttribute('href', mode === 'illustrated' ? '#/study?' + q : '#/study');
       try { history.replaceState(null, '', '#/study?' + q); } catch (_) {}
     }
 
@@ -2514,6 +2523,7 @@
     }
 
     function recordCardActivity(w) {
+      if (mode === 'illustrated') S.markSeenWord(w);
       const goalReached = S.bumpActivity(w.id);
       syncSidebar();
       const counter = stage.querySelector('.sprint-today');
@@ -2740,6 +2750,9 @@
 
     let playBtn, autoBtn, prevBtn, nextBtn, typingSlots, examInputEl, typingHintBtn, typingRevealBtn;
     let cardFavBtn = null;
+    function keyHint(key) {
+      return h('span', { class: 'desk-only' }, '（' + key + '）');
+    }
     function focusActiveTypingControl() {
       if (mode !== 'typing' || typingFinished) return;
       if (S.opts.typingStyle === 'exam') examInputEl?.focus({ preventScroll: true });
@@ -2850,7 +2863,11 @@
       typingSlots.classList.toggle('compact', target.length >= 12);
       const frag = [];
       let chunk = [];
-      const flush = () => { if (chunk.length) { frag.push(h('span', { class: 'word-chunk' }, chunk)); chunk = []; } };
+      const flush = () => {
+        if (!chunk.length) return;
+        frag.push(h('span', { class: 'word-chunk', style: '--letters:' + chunk.length }, chunk));
+        chunk = [];
+      };
       [...target].forEach((ch, i) => {
         if (ch === ' ') {
           flush();
@@ -2866,8 +2883,8 @@
       flush();
       typingSlots.replaceChildren(...frag);
       stage.querySelector('.pron')?.classList.toggle('typing-ipa-mask', !showHint);
-      if (typingHintBtn) typingHintBtn.textContent = showHint ? '隐藏提示（F2）' : '提示（F2）';
-      if (typingRevealBtn) typingRevealBtn.textContent = showHint ? (index < list().length - 1 ? '跳过（Enter）' : '完成本词（Enter）') : '看答案（Enter）';
+      if (typingHintBtn) typingHintBtn.replaceChildren(showHint ? '隐藏提示' : '提示', keyHint('F2'));
+      if (typingRevealBtn) typingRevealBtn.replaceChildren(showHint ? (index < list().length - 1 ? '跳过' : '完成本词') : '看答案', keyHint('Enter'));
     }
 
     function recordTypingMiss(w, wrongStr) {
@@ -3140,6 +3157,7 @@
       if (quizIdx < quizPool.length) buildQuizQuestion();
       else { quizPicked = null; S.sfx('celebrate'); }
       renderQuiz();
+      if (!wideCardMQ.matches) window.scrollTo({ top: 0, behavior: 'instant' });
     }
     function answerQuiz(optWord) {
       if (quizPicked !== null) return;
@@ -3166,6 +3184,13 @@
       const audioPromise = playWordCompat(target, { withZh: false, delayMs: 160 });
       syncTopActions(); renderCrumb(); renderRail();
       renderQuiz();
+      if (!ok && !wideCardMQ.matches) {
+        const feedback = stage.querySelector('.contrast-card');
+        const bottom = document.querySelector('.mobile-tabbar')?.getBoundingClientRect().top || innerHeight;
+        if (feedback && feedback.getBoundingClientRect().bottom > bottom - 10) {
+          feedback.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        }
+      }
       if (ok && !desktop.wide.matches) {
         // The compact quiz advances after pronunciation. Desktop waits for Next / Enter.
         Promise.all([Promise.race([audioPromise, sleep(2700)]), sleep(680)])
@@ -3257,12 +3282,12 @@
         : quizType === 'audio2zh'
           ? [
               h('div', { class: 'quiz-prompt-row' },
-                h('button', { type: 'button', class: 'btn primary', 'data-sfx': 'none', onclick: () => playWordCompat(w, false) }, icon('headphones', 'sm'), '重听发音（Space）'),
+                h('button', { type: 'button', class: 'btn primary', 'data-sfx': 'none', onclick: () => playWordCompat(w, false) }, icon('headphones', 'sm'), '重听发音', keyHint('Space')),
                 quizPicked !== null ? h('span', { class: 'plate', lang: 'en' }, w.word + ' ' + (w.ipa || '')) : h('span', { class: 'plate' }, '盲听辨义 · 作答后揭晓词形与插画'))
             ]
           : [
               h('div', { class: 'quiz-prompt-row' },
-                h('button', { type: 'button', class: 'btn' + (isAudioOnly ? ' primary' : ''), 'data-sfx': 'none', onclick: () => playWordCompat(w, false) }, icon(isAudioOnly ? 'headphones' : 'speaker', 'sm'), '听发音（Space）'),
+                h('button', { type: 'button', class: 'btn' + (isAudioOnly ? ' primary' : ''), 'data-sfx': 'none', onclick: () => playWordCompat(w, false) }, icon(isAudioOnly ? 'headphones' : 'speaker', 'sm'), '听发音', keyHint('Space')),
                 !showZhNow ? h('button', { type: 'button', class: 'btn quiet', onclick: () => { quizPeekZh = true; renderQuiz(); } }, icon('eye', 'sm'), '显示中文提示') : null),
               showZhNow ? h('p', { class: 'quiz-zh-hint' }, S.plainMeaning(w)) : null
             ];
@@ -3283,14 +3308,14 @@
         h('span', null, icon('keyboard'), quizPicked === null ? '按 1–4 键选择答案' : '按 Enter 键继续'),
         quizPicked !== null ? h('button', { class: 'btn primary', type: 'button', onclick: advanceQuiz },
           quizIdx + 1 === quizPool.length ? '查看结果' : '下一题', icon('arrow')) : null);
-      stage.replaceChildren(h('div', { class: 'quiz-wrap question' }, head, controls,
+      stage.replaceChildren(h('div', { class: 'quiz-wrap question', 'data-type': quizType }, head, controls,
         h('article', { class: 'card' },
           h('div', { class: 'card-progress', 'aria-hidden': 'true' }, h('span', { style: 'width:' + ((quizIdx + 1) / quizPool.length * 100).toFixed(1) + '%' })),
           h('div', { class: 'quiz-body' },
             h('div', { class: 'quiz-left' },
               h('div', { class: 'entry-meta' },
                 h('span', { class: 'plate num' }, `第 ${quizIdx + 1} / ${quizPool.length} 题`),
-                h('span', { class: 'plate' }, '按键 1–4 速答'),
+                h('span', { class: 'plate desk-only' }, '按键 1–4 速答'),
                 favButton(w, '', () => patchRailWord(w.id), { maskWord: maskQuizFav })),
               promptHeader,
               optsEl,
@@ -3939,11 +3964,11 @@
           if (showHint) { usedHint = true; streakOk = 0; }
           if (isExam) renderStage(); else renderTypingSlots();
           requestAnimationFrame(focusActiveTypingControl);
-        } }, showHint ? '隐藏提示（F2）' : '提示（F2）');
+        } }, showHint ? '隐藏提示' : '提示', keyHint('F2'));
         typingRevealBtn = h('button', { type: 'button', class: 'btn quiet', style: 'height:26px;padding:0 .55rem;font-size:.76rem', title: index < total - 1 ? '显示答案并跳过（Enter）' : '显示当前词答案（Enter）', onclick: e => {
           e.currentTarget.blur();
           revealTypingAnswer();
-        } }, showHint ? (index < total - 1 ? '跳过（Enter）' : '完成本词（Enter）') : '看答案（Enter）');
+        } }, showHint ? (index < total - 1 ? '跳过' : '完成本词') : '看答案', keyHint('Enter'));
 
         const wordAcc = wordsDone > 0 ? Math.round(firstTryCleanWords / wordsDone * 100) : null;
         const metaRow = h('div', { class: 'typing-meta' },
@@ -3958,9 +3983,9 @@
           const lenHint = E()?.spelling?.getLengthHint?.(w.word, S.altSpellingsOf ? S.altSpellingsOf(w) : []) || String(w.word.length);
           examInputEl = h('input', {
             type: 'text',
-            class: 'exam-input' + (examGradeResult ? ' is-bad' : ''),
+            class: 'exam-input' + (examGradeResult ? ' is-bad' : ''), enterkeyhint: 'done',
             value: examDraft,
-            placeholder: showHint ? w.word : `盲打整词（${lenHint} 字母，Enter 判卷）…`,
+            placeholder: showHint ? w.word : '盲打整词（' + lenHint + (wideCardMQ.matches ? ' 字母，Enter 判卷）…' : ' 字母）'),
             autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'aria-label': '盲打听写输入框',
             oncompositionstart: () => {
               if (performance.now() - lastImeWarnAt > 3000) { lastImeWarnAt = performance.now(); toast('检测到中文输入法，按 Shift 切回英文'); }
@@ -4047,7 +4072,14 @@
         }
       }, 'No. ' + pad3(dispPos + 1), icon('down', 'xs'));
       let copyMain;
-      const exampleJumpBtn = mode === 'typing' && examples.length ? h('button', { type: 'button', class: 'plate', title: '滚动查看双语例句与词群网络', onclick: () => copyMain?.scrollTo({ top: copyMain.scrollHeight, behavior: 'smooth' }) }, '例句 ↓') : null;
+      const exampleJumpBtn = mode === 'typing' && examples.length ? h('button', {
+        type: 'button', class: 'plate typing-examples', title: '滚动查看双语例句',
+        onclick: () => {
+          const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+          if (wideCardMQ.matches) copyMain.scrollTo({ top: copyMain.scrollHeight, behavior });
+          else exampleList.scrollIntoView({ block: 'start', behavior });
+        }
+      }, '例句 ↓') : null;
       const relEl = mode === 'card' ? renderRelationsStrip(w, maskEn) : null;
 
       let peekHoldBtn = null;
@@ -4070,6 +4102,11 @@
       }, ipaNodes(w), speakerButton(w, '只听英文发音', { maskWord: maskEn }));
 
       const exampleList = examples.length ? h('div', { class: 'usage-examples' },
+        mode === 'typing' ? h('div', { class: 'typing-example-head' }, h('b', null, '双语例句'),
+          h('button', { type: 'button', class: 'btn quiet typing-return', onclick: () => {
+            focusActiveTypingControl();
+            headBlock.scrollIntoView({ block: 'start', behavior: 'instant' });
+          } }, '回到拼写 ↑')) : null,
         examples.slice(0, 2).map(ex => h('blockquote', { class: 'example' },
           h('p', { class: 'en', lang: 'en' }, renderMaskedText(ex.en, w, maskMode)),
           ex.zh ? h('p', { class: 'zh' }, ex.zh) : null))) : null;
