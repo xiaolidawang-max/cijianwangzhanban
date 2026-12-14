@@ -9,13 +9,68 @@
   groups.forEach((g, i) => g.cards.forEach(c => { if (c.id) byWord.set(c.id, i); }));
   const pad = i => String(i + 1).padStart(2, '0');
   const source = c => './illustrations/geography/' + c.art + '.webp';
+  const web = location.protocol !== 'file:';
+  const sheet = i => './illustrations/cards/' + pad(i) + '.webp?v=47';
   const word = c => c?.id && S.byId.get(c.id);
+  const lightConnection = () => navigator.connection?.saveData ||
+    /(^|-)2g$/.test(navigator.connection?.effectiveType || '');
+  const recent = new Map();
+  function warm(url, priority = 'low') {
+    if (!web || !url || recent.has(url) || (priority === 'low' && lightConnection())) return;
+    const img = new Image();
+    img.decoding = 'async';
+    img.fetchPriority = priority;
+    img.onerror = () => recent.delete(url);
+    img.src = url;
+    recent.set(url, img);
+    if (recent.size > 5) recent.delete(recent.keys().next().value);
+  }
+  function warmGroup(w, priority) {
+    const i = byWord.get(w?.id);
+    if (i !== undefined) warm(sheet(i), priority);
+  }
+  function preview(element, offset, type, rows) {
+    if (!web || offset < 0) return;
+    element.classList.add('has-preview');
+    element.style.setProperty('--preview-src', 'url("./illustrations/' + type + '-preview.webp?v=47")');
+    element.style.setProperty('--preview-pos', ((offset % 16) * 100 / 15) + '% ' + (Math.floor(offset / 16) * 100 / (rows - 1)) + '%');
+    element.style.setProperty('--preview-size', '1600% ' + rows * 100 + '%');
+  }
+  function previewStudy(element, w) {
+    if (web && w.chapter === data?.chapter) {
+      preview(element, S.byChapter.get(w.chapter).indexOf(w), 'study', 15);
+    }
+  }
+  // At this point the user may still be waiting for the dictionary. Start the right
+  // group from the deep link or saved position before the first card mounts.
+  if (web && (!location.hash || location.hash.startsWith('#/study'))) {
+    const params = new URLSearchParams(location.hash.split('?')[1] || '');
+    const saved = S?.ls.get(S.POS_KEY, null);
+    const id = params.get('w') || (params.has('c') ? null : saved?.id);
+    const i = byWord.get(id) ?? ((!id && (!params.has('c') || params.get('c') === data?.chapter)) ? 0 : -1);
+    if (i >= 0 && !params.has('deck') && [null, 'illustrated', 'card'].includes(params.get('mode'))) {
+      const direct = params.get('mode') === 'illustrated';
+      warm(sheet(i), direct ? 'high' : 'low');
+      warm('./illustrations/picture-preview.webp?v=47');
+    }
+  }
   const hasChapter = chapter => chapter === data?.chapter && byWord.size > 0;
 
   function create({ stage, h, icon, favButton, wordWidthEm, playWord, toast, swipe,
     openLightbox, openDetail, select, note, switchMode }) {
     let group = -1, active, guessing = false, unbind, picker, root, playlist;
-    let run = 0, playing = null, playingGroup = false;
+    let run = 0, playing = null, playingGroup = false, aheadTimer;
+    function prepareNext(index, direction) {
+      clearTimeout(aheadTimer);
+      if (!web || lightConnection() || document.hidden) return;
+      aheadTimer = setTimeout(() => {
+        if (group !== index || !root?.isConnected) return;
+        const next = group + (direction === 'prev' ? -1 : 1);
+        if (groups[next]) warm(sheet(next));
+        const entry = word(active);
+        if (entry?.imageUrl) warm(S.mediaUrl(entry.imageUrl));
+      }, 100);
+    }
     const nodes = new Map();
     const revealed = new Set();
     const masked = c => guessing && !revealed.has(c);
@@ -40,7 +95,7 @@
       const box = node.getBoundingClientRect();
       const top = document.querySelector('.study-top')?.offsetHeight || 0;
       const bottom = document.querySelector('.mobile-tabbar')?.getBoundingClientRect().height || 0;
-      if (box.top < top || box.bottom > innerHeight - bottom - 54)
+      if (box.top < top || box.bottom > innerHeight - bottom - 66)
         node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     }
     function syncPlayback() {
@@ -81,7 +136,7 @@
         syncPlayback();
         const ok = await playWord(word(item), false);
         if (token !== run) return;
-        if (!ok) break;
+        if (!ok) { toast('发音暂时无法播放，请再试一次'); break; }
         if (!c && item !== batch.at(-1)) {
           playing = null;
           syncPlayback();
@@ -149,17 +204,55 @@
       stop();
       focusCard(c);
       const entry = { ...word(c), word: c.w, imageUrl: source(c), imageZoomUrl: null };
-      openLightbox(entry, { pureImage: masked(c), picture: c });
+      const thumb = nodes.get(c)?.querySelector('.pic-art img');
+      openLightbox(entry, { pureImage: masked(c), picture: c,
+        preview: thumb?.naturalWidth > thumb?.naturalHeight ? thumb : null });
     }
 
     function card(c) {
       const w = word(c), hidden = masked(c);
       const alt = hidden ? '猜词配图' : c.alt;
-      const img = h('img', { alt, src: source(c), width: 824, height: 824, draggable: 'false',
-        onerror: e => e.currentTarget.replaceWith(h('span', { class: 'pic-fallback' }, alt)) });
-      const art = h('div', { class: 'pic-art-wrap' },
-        action('art', hidden ? '显示答案' : '翻看 ' + c.w + ' 的搭配和例句', () => flip(c), img),
+      const index = group;
+      const entries = groups[index].cards;
+      const x = entries.indexOf(c) * 100 / Math.max(1, entries.length - 1);
+      const img = h('img', { alt, width: 448, height: 448, draggable: 'false',
+        decoding: 'async', fetchpriority: 'high' });
+      const open = action('art', hidden ? '显示答案' : '翻看 ' + c.w + ' 的搭配和例句', () => flip(c), img);
+      const art = h('div', { class: 'pic-art-wrap' }, open,
+        h('span', { class: 'pic-sequence', 'aria-hidden': 'true' }, (entries.indexOf(c) + 1) + ' / ' + entries.length),
         button('zoom', '放大配图', () => zoom(c), icon('zoom', 'sm')));
+      function loadPicture() {
+        // Each cell is a square. The browser fetches and decodes this strip once for the whole group.
+        let compact = web;
+        if (compact) {
+          img.style.objectFit = 'cover';
+          img.style.objectPosition = x + '% center';
+          preview(open, Number(c.art) - 1, 'picture', 16);
+        }
+        img.onload = () => {
+          open.classList.remove('has-preview');
+          if (index === group && nodes.get(c)?.isConnected && c === entries[0]) prepareNext(index, root.dataset.direction);
+        };
+        img.onerror = () => {
+          if (!open.isConnected) return;
+          if (compact) {
+            compact = false;
+            img.style.removeProperty('object-fit');
+            img.style.removeProperty('object-position');
+            img.src = source(c);
+            return;
+          }
+          img.remove();
+          const retry = button('retry', '重新加载配图', () => {
+            retry.remove();
+            open.append(img);
+            loadPicture();
+          }, icon('loop', 'sm'), '重新加载配图');
+          art.append(retry);
+        };
+        img.src = compact ? sheet(index) : source(c);
+      }
+      loadPicture();
       const fullIpa = w?.ipa || c.ipa;
       const ipa = fullIpa.split(' · ')[0].replace(/^[a-z]+\.\s+/, '');
       const face = hidden
@@ -172,7 +265,7 @@
             h('div', { class: 'pic-definition' },
               h('i', { lang: 'en' }, c.pos), h('b', { class: c.cn.length > 6 ? 'pic-long-gloss' : null }, c.cn), w ? makeFav(c) : null),
             action('cue', '翻看搭配和例句', () => flip(c),
-              h('span', null, h('strong', null, c.tag), c.cue), icon('loop', 'sm')));
+              h('span', null, h('strong', null, c.tag), c.cue), h('span', { class: 'pic-flip-label' }, '例句', icon('loop', 'sm'))));
       const back = hidden ? null : h('section', { class: 'pic-back', inert: true,
         'aria-label': c.w + ' 的用法' }, head(c),
         h('div', { class: 'pic-usage' },
@@ -191,7 +284,24 @@
     function directory() {
       if (picker?.open) return;
       stop();
-      const rows = h('div', { class: 'pic-links' });
+      const rows = h('div', { class: 'pic-links', id: 'pic-results' });
+      let category = groups[group].topic;
+      const normalize = value => String(value || '').toLowerCase().normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '');
+      const status = h('small', { class: 'pic-match', role: 'status' });
+      const input = h('input', { type: 'search', placeholder: guessing ? '搜索主题、组名或组号' : '搜单词、中文释义、主题或组号',
+        'aria-label': '搜索图解目录', 'aria-controls': 'pic-results', autocomplete: 'off', enterkeyhint: 'search',
+        oninput: () => showTopic(category, input.value),
+        onkeydown: e => {
+          if (e.isComposing) return;
+          if (e.key === 'Enter' && input.value.trim()) { e.preventDefault(); rows.querySelector('.pic-link')?.click(); }
+          if (e.key === 'Escape' && input.value) {
+            e.preventDefault();
+            input.value = '';
+            showTopic(category);
+          }
+        }
+      });
       const topics = h('div', { class: 'pic-topics', role: 'group', 'aria-label': '主题' });
       const dialog = picker = h('dialog', { class: 'pic-dialog', 'aria-labelledby': 'pic-index-title',
         onkeydown: e => e.stopPropagation(),
@@ -201,23 +311,48 @@
         h('header', null,
           h('h2', { id: 'pic-index-title' }, '自然地理'), h('small', null, data.topics.length + ' 个主题 · ' + groups.length + ' 组'),
           button('close', '关闭目录', () => dialog.close(), icon('close'))),
+        h('label', { class: 'pic-search' }, icon('search', 'sm'), input, status),
         h('div', { class: 'pic-contents' }, topics, rows)));
-      function showTopic(t) {
+      function showTopic(t, query = '') {
+        const q = normalize(query);
+        category = t;
+        topics.hidden = Boolean(q);
         Array.from(topics.children).forEach((b, i) => b.setAttribute('aria-pressed', String(i === t)));
         rows.replaceChildren();
+        const matches = [];
         for (const [i, g] of groups.entries()) {
-          if (t !== g.topic) continue;
-          const go = button('link', '第 ' + (i + 1) + ' 组 ' + g.name, () => {
+          let match;
+          if (!q) {
+            if (t !== g.topic) continue;
+          } else {
+            const exact = c => [c.w, c.cn].some(v => normalize(v) === q);
+            if (!guessing) match = g.cards.find(exact) || g.cards.find(c =>
+              [c.w, c.cn, word(c)?.meaningZh].some(v => normalize(v).includes(q)));
+            const number = /^(?:第)?0*(\d+)(?:组)?$/.exec(q);
+            if (!match && !(number && Number(number[1]) === i + 1) &&
+                ![data.topics[g.topic], g.name].some(v => normalize(v).includes(q))) continue;
+            if (match && exact(match)) { matches.unshift({ i, g, match }); continue; }
+          }
+          matches.push({ i, g, match });
+        }
+        for (const { i, g, match } of matches) {
+          const tile = h('span', { class: 'pic-tile', 'aria-hidden': 'true' });
+          const lines = Math.ceil(groups.length / 10);
+          tile.style.backgroundSize = '1000% ' + (lines * 100) + '%';
+          tile.style.backgroundPosition = (i % 10 * 100 / 9) + '% ' + (Math.floor(i / 10) * 100 / (lines - 1)) + '%';
+          const go = button('link', '第 ' + (i + 1) + ' 组 ' + g.name + (match ? ' ' + match.w : ''), () => {
             dialog.close();
-            if (group !== i) goTo(i);
-          }, h('span', { class: 'pic-index-no' }, pad(i)),
-          h('img', { alt: '', src: source(g.cards[0]), width: 46, height: 46 }),
+            if (group !== i) goTo(i, match);
+            else if (match) { focusCard(match); keepVisible(match); }
+          }, h('span', { class: 'pic-index-no' }, pad(i)), tile,
           h('span', { class: 'pic-index-label' }, h('b', null, g.name), guessing ? null :
-            h('small', { lang: 'en' }, g.cards.map(c => c.w).join(' · '))),
+            h('small', null, match ? match.w + ' · ' + match.cn : g.cards.map(c => c.w).join(' · '))),
           i === group ? icon('check', 'sm') : icon('right', 'sm'));
           if (i === group) go.setAttribute('aria-current', 'true');
           rows.append(go);
         }
+        status.textContent = q ? matches.length + ' 组' : '';
+        if (!matches.length) rows.append(h('p', { class: 'pic-empty' }, '没找到匹配的词组，试试其他关键词或组号。'));
         rows.scrollTop = 0;
       }
       data.topics.forEach((label, i) => topics.append(button('topic', label, () => showTopic(i),
@@ -238,14 +373,15 @@
       const target = focus || groups[i].cards.find(word);
       stop();
       S.sfx('flip');
-      draw(word(target), dir);
+      draw(word(target) || groups[i].cards.map(word).find(Boolean), dir);
       focusCard(target);
+      stage.scrollTop = 0;
       window.scrollTo({ top: 0, behavior: 'instant' });
       if (from) {
         const restore = root.getElementsByClassName(from)[0];
         (restore && !restore.disabled ? restore : root.querySelector('.pic-progress')).focus({ preventScroll: true });
       }
-      if (focus) keepVisible(focus);
+      if (focus && focus !== groups[i].cards[0]) keepVisible(focus);
     }
     function jump(w) {
       const i = byWord.get(w?.id);
@@ -293,7 +429,8 @@
       const chapter = button('directory', '选择主题和词组', directory,
         icon('list', 'sm'), data.topics[g.topic], icon('down', 'sm'));
       chapter.setAttribute('aria-haspopup', 'dialog');
-      const guess = button('guess', '看图猜词（H）', toggleGuess, icon(guessing ? 'eye-off' : 'eye', 'sm'), '看图猜词');
+      const guessLabel = guessing ? '退出猜词' : '看图猜词';
+      const guess = button('guess', guessLabel + '（H）', toggleGuess, icon(guessing ? 'eye-off' : 'eye', 'sm'), guessLabel);
       guess.setAttribute('aria-pressed', String(guessing));
       playlist = action('listen', '听这组', () => listen(), icon('play', 'sm'), '听这组');
       const grid = h('div', { class: 'pic-grid', 'data-count': g.cards.length }, g.cards.map(card));
@@ -304,9 +441,14 @@
             h('h2', { id: 'pic-title' }, g.name), h('p', null, g.hint)),
           h('div', { class: 'pic-tools' }, guess, playlist)),
         grid, pager());
+      root.dataset.direction = dir || 'next';
       stage.replaceChildren(root);
       syncPlayback();
       unbind = swipe?.(grid, { onPrev: () => goTo(group - 1), onNext: () => goTo(group + 1) });
+      if (!dir && active !== g.cards[0] && matchMedia('(max-width: 960px)').matches) {
+        const currentRoot = root;
+        requestAnimationFrame(() => { if (currentRoot === root && currentRoot.isConnected) keepVisible(active); });
+      }
       if (dir && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         const offset = dir === 'next' ? 14 : -14;
         grid.animate([{ opacity: .36, transform: 'translateX(' + offset + 'px)' },
@@ -331,6 +473,7 @@
       e.preventDefault();
     }
     function leave() {
+      clearTimeout(aheadTimer);
       stop();
       unbind?.();
       unbind = null;
@@ -344,6 +487,6 @@
     return { draw, key, stop, leave, jump, refreshFavorites, get guessing() { return guessing; },
       canCount: w => active?.id === w.id && !masked(active) && !playingGroup };
   }
-  window.CijianIllustrated = { hasChapter, create };
+  window.CijianIllustrated = { hasChapter, create, warmGroup, previewStudy };
 })();
 

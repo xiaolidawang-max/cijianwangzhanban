@@ -99,3 +99,45 @@ test('cached audio supports closed, open, suffix and unsatisfiable ranges', asyn
     assert.equal(await response.text(), body);
   }
 });
+
+test('web study transfers reproduce all words and chapter metadata without a second full download', async () => {
+  const sw = worker();
+  await sw.install();
+  const parts = [1,2,3].map(n => {
+    const ref = 'app/web-lexicon-' + n + '.json';
+    assert.ok([...sw.files].some(key => key.startsWith(url(ref + '?v='))));
+    return JSON.parse(read(ref));
+  });
+  const words = [];
+  for (const [i, part] of parts.entries()) {
+    assert.equal(part.part, i + 1);
+    const { columns } = part;
+    for (let j = 0; j < columns.id.length; j++) {
+      const w = {};
+      for (const k of Object.keys(columns)) if (columns[k][j] !== null) w[k] = columns[k][j];
+      if (!columns.exampleEn) [w.exampleEn, w.exampleZh] = w.examples[0];
+      words.push(w);
+    }
+  }
+  const original = JSON.parse(read('app/lexicon-data.json'));
+  assert.deepEqual({ chapters: parts[0].chapters, words }, original.course);
+  assert.deepEqual(parts[0].imageVersions, original.imageVersions);
+  assert.ok(![...sw.files].some(k => k.includes('/lexicon-data.json')));
+});
+
+test('every picture group ships a compact strip and retains the original zoom files', () => {
+  const context = { window: {} };
+  vm.runInNewContext(read('app/illustrated-data.js'), context);
+  const { groups } = context.window.CijianIllustratedData;
+  let bytes = 0, originals = 0;
+  for (const [i, group] of groups.entries()) {
+    const folder = path.join(root, 'app/illustrations');
+    const data = fs.readFileSync(path.join(folder, 'cards', String(i + 1).padStart(2, '0') + '.webp'));
+    assert.equal(data.toString('ascii', 8, 16), 'WEBPVP8 ');
+    assert.equal(data.readUInt16LE(26) & 0x3fff, group.cards.length * 448);
+    assert.equal(data.readUInt16LE(28) & 0x3fff, 448);
+    bytes += data.length;
+    for (const c of group.cards) originals += fs.statSync(path.join(folder, 'geography', c.art + '.webp')).size;
+  }
+  assert.ok(bytes < originals / 4, 'card images must be substantially smaller than full resolution artwork');
+});

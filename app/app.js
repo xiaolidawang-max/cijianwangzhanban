@@ -759,10 +759,21 @@
             h('div', { class: 'lb-esc' }, 'Space 试听 · Esc 关闭')));
 
     let triedFallback = false;
+    const shown = opts.preview?.cloneNode(false);
+    if (shown) {
+      shown.classList.add('lb-preview');
+      shown.removeAttribute('width');
+      shown.removeAttribute('height');
+    }
     const imgEl = h('img', {
       alt: pureImage || maskWord ? '配图预览' : w.word + ' 高清配图',
-      decoding: 'async',
+      decoding: 'async', fetchpriority: 'high',
+      onload: () => { if (shown?.isConnected) shown.replaceWith(imgEl); },
       onerror: () => {
+        if (shown) {
+          if (shown.isConnected && lightboxDlg.open) toast('高清图暂时无法加载，已保留词卡配图');
+          return;
+        }
         if (!triedFallback && fallbackUrl && fallbackUrl !== zoomUrl) {
           triedFallback = true;
           imgEl.src = fallbackUrl;
@@ -774,7 +785,7 @@
     });
     lightboxDlg.replaceChildren(
       h('div', { class: 'lb-wrap' },
-        imgEl,
+        shown || imgEl,
         h('button', { type: 'button', class: 'icon-btn lb-close', 'aria-label': '关闭大图', onclick: () => lightboxDlg.close() }, icon('close')),
         cap));
     lightboxDlg.setAttribute('tabindex', '-1');
@@ -1916,6 +1927,8 @@
           else if (mode === 'typing') focusActiveTypingControl();
         }
       }, icon(symbol, 'sm'), label, icon('check', 'sm i-check')))));
+    const quickMode = h('button', { type: 'button', class: 'mode-shortcut', hidden: true,
+      onclick: () => switchMode(mode === 'illustrated' ? 'card' : 'illustrated') });
     const modeTrigger = h('button', {
       type: 'button', class: 'mode-trigger btn quiet', title: '切换学习模式',
       'aria-expanded': 'false', 'aria-controls': modePanel.id,
@@ -2082,6 +2095,7 @@
       h('div', { class: 'crumb' }, makeSidebarToggle(), studyHomeBtn, crumbNo, icon('right', 'desk-only crumb-sep'), crumbTitle, crumbEn),
       modeStrip,
       h('div', { class: 'top-actions' },
+        quickMode,
         h('div', { class: 'mode-picker' }, modeTrigger, modePanel),
         dailyPlan, eye, focusBtn, topMoreBtn, topSecondary));
 
@@ -2157,7 +2171,11 @@
       blurWBtn.hidden = blurMBtn.hidden = mode !== 'card' || empty;
       const [, label, symbol] = modes.find(item => item[0] === mode);
       modeTrigger.setAttribute('aria-label', '切换学习模式，当前' + label);
-      modeTrigger.replaceChildren(icon(symbol, 'sm'), h('span', null, label), icon('down', 'sm i-down'));
+      const picture = mode === 'illustrated';
+      quickMode.hidden = !showPictures || empty || soundStudy || (!picture && mode !== 'card');
+      quickMode.setAttribute('aria-label', picture ? '回到词卡精读' : '打开图解词卡');
+      quickMode.replaceChildren(icon(picture ? 'book' : 'image', 'sm'), picture ? '精读' : '图解');
+      modeTrigger.replaceChildren(icon(symbol, 'sm'), h('span', null, quickMode.hidden ? label : (picture ? '图解' : '精读')), icon('down', 'sm i-down'));
       modeTrigger.hidden = empty;
       if (focused && (mode !== 'card' || empty)) setReadingFocus(false);
       focusBtn.hidden = mode !== 'card' || empty;
@@ -2595,7 +2613,7 @@
       toast('已清除熟悉度标记');
     }
 
-    // Touch users can still grade the current card from More without a permanent footer.
+    // The card and the More menu both use this one grading flow.
     function openRatingPicker() {
       closeTopMore();
       const w = current();
@@ -2607,14 +2625,22 @@
       editorDlg.replaceChildren(
         h('div', { class: 'dlg-head' }, h('h2', { id: 'ed-title' }, '标记熟悉度'),
           h('button', { type: 'button', class: 'icon-btn bare', 'aria-label': '关闭', onclick: () => editorDlg.close() }, icon('close'))),
-        h('div', { class: 'ed-body rating-picker' }, choices.map(([rating, label]) =>
+        h('p', { class: 'rating-instruction' }, '选出你对这个词的熟悉程度，右侧是预计复习间隔。'),
+        h('div', { class: 'ed-body rating-picker', onkeydown: e => {
+          if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || !/^[1-4]$/.test(e.key)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.currentTarget.querySelectorAll('button')[Number(e.key) - 1].click();
+        } }, choices.map(([rating, label], i) =>
           h('button', { type: 'button', class: 'btn quiet', 'data-sfx': 'none', 'data-r': rating,
             'aria-pressed': String(rating === selected), onclick: () => {
               editorDlg.close();
               if (current()?.id === w.id) rateCurrent(rating);
             }
-          }, label, h('small', null, S.nextIntervalLabel(w.id, rating))))));
+          }, h('kbd', { 'aria-hidden': 'true' }, String(i + 1)), label, h('small', null, S.nextIntervalLabel(w.id, rating))))));
       editorDlg.showModal();
+      (editorDlg.querySelector('.rating-picker [aria-pressed=true]') ||
+        editorDlg.querySelector('.rating-picker button'))?.focus({ preventScroll: true });
     }
 
     function rateCurrent(r) {
@@ -3859,11 +3885,27 @@
       if (img) {
         const im = h('img', {
           alt: maskEn ? '配图' : w.word + ' 配图',
-          onload: e => e.currentTarget.classList.remove('loading'),
-          onerror: () => art.replaceChildren(h('span', { class: 'noimg' }, '配图暂时无法载入')),
+          fetchpriority: 'high', decoding: 'async',
+          onload: e => {
+            e.currentTarget.classList.remove('loading');
+            art.classList.remove('has-preview');
+          },
+          onerror: () => {
+            if (!art.isConnected) return;
+            const retry = h('button', { type: 'button', class: 'pic-retry', onclick: e => {
+              e.stopPropagation();
+              retry.remove();
+              art.prepend(im);
+              im.src = img;
+            } }, icon('loop', 'sm'), '重新加载配图');
+            im.replaceWith(retry);
+          },
           src: img
         });
-        if (!im.complete || !im.naturalWidth) im.classList.add('loading');
+        if (!im.complete || !im.naturalWidth) {
+          im.classList.add('loading');
+          window.CijianIllustrated?.previewStudy(art, w);
+        }
         art.append(im, h('span', { class: 'art-zoom-badge', 'aria-hidden': 'true' }, icon('zoom', 'xs'), h('span', null, '放大配图')));
       } else art.append(h('span', { class: 'noimg' }, '暂无配图'));
       const plateCol = h('div', { class: 'plate-col' }, h('div', { class: 'art-frame' }, art));
@@ -4043,6 +4085,9 @@
           leechPlate,
           exampleJumpBtn,
           peekHoldBtn,
+          mode === 'card' ? h('button', { class: 'rate-shortcut', type: 'button', 'aria-haspopup': 'dialog',
+            'aria-label': '自评熟悉度', title: '标记熟悉度并安排复习（1–4）', onclick: openRatingPicker },
+            icon('check', 'sm'), '自评', icon('down', 'xs')) : null,
           mode === 'card' && !maskEn ? h('button', { type: 'button', class: 'copy-mini', 'data-sfx': 'none', 'aria-label': '复制单词', title: '复制单词', onclick: () => copyText(w.word, '已复制') }, icon('copy', 'xs')) : null),
         headBlock,
         pronRow,
@@ -4197,7 +4242,13 @@
       if (mode === 'typing') requestAnimationFrame(focusActiveTypingControl);
 
       const next = items[dispPos + 1];
-      if (next?.imageUrl) { const pre = new Image(); pre.decoding = 'async'; pre.src = S.mediaUrl(next.imageUrl); }
+      if (next?.imageUrl && !navigator.connection?.saveData) {
+        const pre = new Image();
+        pre.fetchPriority = 'low';
+        pre.decoding = 'async';
+        pre.src = S.mediaUrl(next.imageUrl);
+      }
+      if (canIllustrate() && mode === 'card') window.CijianIllustrated.warmGroup(w);
       prefetchEnglishAudio(items, dispPos, 2);
       S.zhAudio()?.warm?.(items, dispPos, S.spokenMeaning);
     }
@@ -5264,10 +5315,12 @@
     syncSidebar();
     syncStorageBanner();
     route();
+    window.dispatchEvent(new Event('cijian:ready'));
   }).catch(err => {
     const bootEl = document.getElementById('boot');
-    const extra = location.protocol === 'file:' ? h('a', { href: '../vocabulary.html', style: 'margin-left:.6rem' }, '打开离线单页词表 →') : null;
+    const extra = h('a', { href: '../vocabulary.html', class: 'btn quiet' }, '先看词表');
     bootEl?.replaceWith(h('div', { class: 'boot', style: 'flex-wrap:wrap;max-width:40rem;margin:0 auto;padding:7rem 1.5rem;text-align:center' },
-      (err.message || '载入失败') + '。', h('a', { href: location.href }, '重试'), extra));
+      location.protocol === 'file:' ? (err.message || '请完整解压离线包后再试') : '暂时无法打开词库，请检查网络后重试。',
+      h('button', { type: 'button', class: 'btn primary', onclick: () => location.reload() }, '重新加载'), extra));
   });
 })();

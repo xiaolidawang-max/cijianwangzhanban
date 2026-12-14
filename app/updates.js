@@ -23,7 +23,24 @@
     }
     document.body.append(notice);
   });
-  worker.register(url, { updateViaCache: 'none' }).catch(() => {
-    // A failed install must leave the current page and its data intact.
-  });
+  function register() {
+    const wasControlled = controlled;
+    worker.register(url, { updateViaCache: 'none' }).then(async () => {
+      if (wasControlled) return;
+      await worker.ready;
+      // The first picture may have been displayed before the worker took control.
+      // Reuse that HTTP response for offline visits without blocking the first card.
+      if (!worker.controller) await new Promise(resolve =>
+        worker.addEventListener('controllerchange', resolve, { once: true }));
+      const shown = new Set(Array.from(document.images)
+        .filter(img => img.naturalWidth && img.clientWidth > 80).map(img => img.currentSrc));
+      for (const src of shown) {
+        if (src && new URL(src).origin === location.origin) fetch(src, { cache: 'force-cache' }).catch(() => {});
+      }
+    }).catch(() => {});
+  }
+  if (!controlled && document.getElementById('boot')) {
+    // On the first visit keep the installation requests out of the reader's critical path.
+    window.addEventListener('cijian:ready', register, { once: true });
+  } else register();
 })();

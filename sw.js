@@ -1,5 +1,5 @@
 /* 词间 · 主应用与独立词表随同一次发布更新，图文和发音按访问缓存。 */
-const SHELL_CACHE = 'cijian-app-shell-v46';
+const SHELL_CACHE = 'cijian-app-shell-v47';
 const MEDIA_CACHE_MAX_ENTRIES = 1200;
 const ROOT = new URL('./', self.location.href);
 
@@ -10,24 +10,26 @@ const CORE_SHELL_URLS = [
   './app/fonts.css?v=42',
   './app/app.css?v=42',
   './app/ui-responsive.css?v=42',
-  './app/reading.css?v=42',
+  './app/reading.css?v=47',
   './app/desktop.css?v=44',
   './app/desktop.js?v=45',
-  './app/illustrated.css?v=45',
+  './app/illustrated.css?v=47',
   './app/illustrated-data.js?v=45',
-  './app/illustrated.js?v=45',
+  './app/illustrated.js?v=47',
   './app/morning.svg',
   './app/desktop-icon.svg',
   './app/ui-cockpit.css?v=42',
-  './app/updates.js?v=42',
-  './app/store.js?v=46',
+  './app/updates.js?v=47',
+  './app/store.js?v=47',
   './app/learning-engine.js?v=42',
   './app/ui-spotlight.js?v=42',
   './app/ui-cockpit.js?v=44',
   './app/ui-touch-a11y.js?v=42',
-  './app/app.js?v=45',
+  './app/app.js?v=47',
   './app/personal-edits.js?v=42',
-  './app/lexicon-data.json?v=42',
+  './app/web-lexicon-1.json?v=47',
+  './app/web-lexicon-2.json?v=47',
+  './app/web-lexicon-3.json?v=47',
   './app/zh-audio-manifest.js?v=42',
   './app/fonts/inter-latin.woff2',
   './app/fonts/inter-latin-ext.woff2',
@@ -61,7 +63,12 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
     // addAll 提交整批资源。安装中断时旧 worker 仍可使用原来的完整缓存。
-    await cache.addAll(Array.from(shellKeys, url => new Request(url, { cache: 'reload' })));
+    // Versioned requests can reuse the page's HTTP cache, including the dictionary.
+    // Revalidate HTML and other mutable assets, preserving the atomic install.
+    await cache.addAll(Array.from(shellKeys, url => new Request(url, {
+      cache: new URL(url).searchParams.has('v') || /\.(woff2|wav|ico|png)$/.test(url)
+        ? 'default' : 'no-cache'
+    })));
     await self.skipWaiting();
   })());
 });

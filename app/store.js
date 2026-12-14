@@ -293,6 +293,55 @@
     return unpacked;
   }
 
+  async function fetchJson(url, retry = false) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(url, { signal: controller.signal, cache: retry ? 'reload' : 'default' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.json();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  // The web build groups the same word data by column to reduce transfer size.
+  // A stalled or corrupt part can be retried without downloading the other two.
+  async function loadWebBundle() {
+    const links = Array.from(document.querySelectorAll('link[data-lexicon]'));
+    if (links.length !== 3) throw new Error('缺少词库索引');
+    const parts = await Promise.all(links.map(async ({ href }, i) => {
+      async function read(retry) {
+        const part = await fetchJson(href, retry);
+        const cols = part.columns;
+        if (part.part !== i + 1 || !cols?.id?.length || !cols.examples || !cols.word ||
+            Object.values(cols).some(col => !Array.isArray(col) || col.length !== cols.id.length))
+          throw new Error('词库内容不完整');
+        return part;
+      }
+      try { return await read(false); }
+      catch (err) {
+        if (err.message === 'HTTP 404' || navigator.onLine === false) throw err;
+        return read(true);
+      }
+    }));
+    const { chapters, imageVersions, total } = parts[0];
+    const words = [];
+    for (const { columns, total: count } of parts) {
+      if (count !== total) throw new Error('词库版本不同步');
+      const keys = Object.keys(columns);
+      for (let i = 0; i < columns.id.length; i++) {
+        const w = {};
+        for (const key of keys) if (columns[key][i] !== null) w[key] = columns[key][i];
+        if (!columns.exampleEn) [w.exampleEn, w.exampleZh] = w.examples[0];
+        words.push(w);
+      }
+    }
+    if (!chapters?.length || words.length !== total || new Set(words.map(w => w.id)).size !== total)
+      throw new Error('词库内容不完整');
+    return { course: { chapters, words }, imageVersions, phrases: {} };
+  }
+
   async function loadData() {
     let course = null;
     if (isFileProtocol) {
@@ -306,14 +355,12 @@
       }
     } else {
       try {
-        const lexRes = await fetch('./lexicon-data.json?v=42');
-        if (lexRes && lexRes.ok) {
-          const unpacked = unpackBundle(await lexRes.json());
-          if (unpacked) {
-            course = unpacked.course;
-            phrasesMap = unpacked.phrases;
-            imgVersions = unpacked.imageVersions;
-          }
+        const bundle = await loadWebBundle().catch(async () =>
+          unpackBundle(await fetchJson('./lexicon-data.json?v=42')));
+        if (bundle) {
+          course = bundle.course;
+          phrasesMap = bundle.phrases;
+          imgVersions = bundle.imageVersions;
         }
       } catch (_) {}
       if (!course) {

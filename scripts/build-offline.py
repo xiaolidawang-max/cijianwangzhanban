@@ -83,6 +83,11 @@ ZIP_V30_ASSETS_FILES = [
 # (offline-data.js serves both file:// and HTTP fallback; sfx-bundle.js inlines WAVs; fonts-inline.css inlines core fonts)
 ZIP_EXCLUDED_APP_PATHS = {
     "app/lexicon-data.json",
+    "app/web-lexicon-1.json",
+    "app/web-lexicon-2.json",
+    "app/web-lexicon-3.json",
+    "app/illustrations/picture-preview.webp",
+    "app/illustrations/study-preview.webp",
     "app/phrases.json",
     "app/image-versions.json",
     "app/fonts/inter-latin-ext.woff2",
@@ -139,6 +144,26 @@ def load_chapter_review() -> dict:
     return json.loads(cr_txt.split("window.cijianChapterReview =", 1)[1].strip().rstrip(";"))
 
 
+def web_lexicon_parts(payload: dict) -> dict[Path, str]:
+    """Three independent transfers. Columns compress repeated metadata well on Pages."""
+    words = payload["course"]["words"]
+    result = {}
+    for i in range(3):
+        batch = words[len(words) * i // 3:len(words) * (i + 1) // 3]
+        keys = sorted(set().union(*(w.keys() for w in batch)))
+        # Keep the full list of examples. Only omit the duplicated primary pair if identical.
+        if all(w.get("examples") and w["examples"][0] == [w.get("exampleEn"), w.get("exampleZh")] for w in batch):
+            keys.remove("exampleEn")
+            keys.remove("exampleZh")
+        content = {"part": i + 1, "total": len(words),
+                   "columns": {k: [w.get(k) for w in batch] for k in keys}}
+        if not i:
+            content.update(chapters=payload["course"]["chapters"], imageVersions=payload["imageVersions"])
+        path = ROOT / "app" / f"web-lexicon-{i + 1}.json"
+        result[path] = json.dumps(content, ensure_ascii=False, separators=(",", ":")) + "\n"
+    return result
+
+
 def build_lexicon_bundles() -> tuple[dict, Path, Path]:
     enrich_mod = load_enrich_module()
     t0 = time.perf_counter()
@@ -155,6 +180,8 @@ def build_lexicon_bundles() -> tuple[dict, Path, Path]:
     lex_path = ROOT / "app" / "lexicon-data.json"
     lex_json = json.dumps(contract_payload, ensure_ascii=False, separators=(",", ":")) + "\n"
     lex_path.write_text(lex_json, encoding="utf-8", newline="\n")
+    for path, text in web_lexicon_parts(contract_payload).items():
+        path.write_text(text, encoding="utf-8", newline="\n")
     words_cnt = len(contract_payload["course"]["words"])
     print(f"[OK] {lex_path.relative_to(ROOT)} ({lex_path.stat().st_size / 1024:.1f} KB, {words_cnt} words, {elapsed:.2f}s)")
 
@@ -419,6 +446,8 @@ def collect_zip_entries() -> list[tuple[Path, str]]:
         if not path.is_file():
             return
         arc = (rel or path.relative_to(ROOT).as_posix()).lstrip("/")
+        if arc.startswith("app/illustrations/cards/"):  # File builds display local originals directly.
+            return
         if arc in seen or arc in ZIP_EXCLUDED_APP_PATHS or arc in superseded_audio:
             return
         seen.add(arc)
@@ -546,6 +575,9 @@ def run_check() -> int:
 
     lex_disk = json.loads(lex_path.read_text(encoding="utf-8"))
     assert_ok(lex_disk == expected_lex, "app/lexicon-data.json synced with scripts/enrich-lexicon.py")
+
+    for path, text in web_lexicon_parts(expected_lex).items():
+        assert_ok(path.read_text(encoding="utf-8") == text, f"{path.name} matches full lexicon")
 
     off_txt = off_path.read_text(encoding="utf-8")
     _, off_tail = off_txt.split("return d;})(", 1)

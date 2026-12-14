@@ -211,3 +211,40 @@
   [data-mode="card"] .reference-panel { padding-top: .28rem; }
   [data-mode="card"] .entry-meta { margin-bottom: .18rem; }
 }
+
+/* Keep the two chapter reading modes and the review decision in reach. */
+.study-top .mode-shortcut { display:none; }
+.workspace .card .entry-meta .rate-shortcut {
+  display:inline-flex; align-items:center; gap:5px; flex:none; order:1; margin-left:auto;
+  cursor:pointer; border:0; border-radius:10px; padding:0 10px; height:30px;
+  background:var(--soft); color:var(--accent-2); font:600 13px/1 var(--sans);
+  white-space:nowrap; position:relative;
+}
+.workspace .card .entry-meta .rate-shortcut .i { width:15px; height:15px; }
+.workspace .card .entry-meta .rate-shortcut .i-down { width:12px; height:12px; }
+.workspace .card .entry-meta .rate-shortcut:hover { color:var(--on-primary); background:var(--primary); }
+.rate-shortcut:focus-visible,.mode-shortcut:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.editor-dialog .rating-instruction { margin:16px 22px 0; color:var(--muted); font:450 14px/1.65 var(--sans); }
+.rating-picker kbd { color:var(--muted); background:var(--paper-2); border:1px solid var(--line); font:500 12px/1.5 var(--sans); min-width:20px; border-radius:5px; }
+@media screen and (max-width:960px) {
+  .study-top .top-actions .mode-shortcut:not([hidden]) {
+    display:inline-flex; align-items:center; gap:5px; height:40px; min-width:54px;
+    font:600 13px/1 var(--sans); white-space:nowrap; border:none; border-radius:9px;
+    padding:0 8px; background:transparent; color:var(--accent-2); cursor:pointer;
+  }
+  .study-top .mode-shortcut .i { height:17px; width:17px; }
+  .study-top .mode-shortcut:hover { background:var(--soft); }
+  .workspace .card .entry-meta .rate-shortcut { height:32px; font-size:13px; border-radius:16px; padding:0 11px; }
+  .workspace .card .entry-meta .rate-shortcut::after { content:""; position:absolute; inset:-6px 0; }
+  .rating-picker kbd { display:none; }
+}
+@media screen and (max-width:365px) {
+  .study-top .top-actions .mode-shortcut:not([hidden]) { min-width:44px; padding:0 5px; justify-content:center; }
+  .study-top .mode-shortcut .i, .workspace .card .entry-meta .rate-shortcut .i-check { display:none; }
+  .study-top .mode-shortcut:not([hidden]) + .mode-picker .mode-trigger { padding-inline:6px; }
+  .workspace .card .entry-meta .rate-shortcut { padding:0 8px; gap:2px; }
+}
+#boot { flex-wrap:wrap; padding:clamp(76px,26vh,230px) 18px; }
+#boot-recovery:not([hidden]) { display:flex; justify-content:center; gap:12px; flex-basis:100%; }
+.rating-picker kbd { margin-right:6px; text-align:center; }
+.rating-picker .btn small { margin-left:auto; }
