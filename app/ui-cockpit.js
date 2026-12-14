@@ -430,8 +430,10 @@
     const eta = h('span', { class: 'ck-eta' });
     const goalHint = h('span', { class: 'ck-goal-hint' });
     const goalSummary = h('span');
+    let updateOverviewGoal = () => {};
     function updateGoal() {
       const goal = S.opts.dailyGoal || 30;
+      updateOverviewGoal(goal);
       dailyProgress.setAttribute('stroke-dasharray', Math.min(100, todayN / goal * 100) + ' 100');
       dailyDial.setAttribute('aria-label', '今天已学 ' + todayN + ' 词，目标 ' + goal + ' 词，调整目标');
       goalLabel.textContent = '目标 ' + goal + ' 词';
@@ -1112,17 +1114,105 @@
       scopeBarHost
     );
 
+    // Each activity count is already deduplicated within a study day (04:00 rollover).
+    // Across days the same word may count again. Do not estimate minutes from word counts.
+    const trend = h('div', { class: 'd-summary', 'aria-live': 'polite' });
+    const rangePicker = h('div', { class: 'reading-modes', role: 'group', 'aria-label': '记录时间范围' },
+      [[7, '近 7 天'], [30, '近 30 天'], [0, '全部']].map(([n, name]) =>
+        h('button', { type: 'button', 'data-days': n, onclick: () => drawTrend(n) }, name)));
+
+    function drawTrend(days) {
+      for (const btn of rangePicker.children) btn.setAttribute('aria-pressed', String(Number(btn.dataset.days) === days));
+      const keys = Object.keys(act).filter(k => /^\d{4}-\d\d-\d\d$/.test(k) && k <= todayDateKey && act[k] > 0).sort();
+      const stamp = key => Date.parse(key + 'T00:00:00Z');
+      const span = days || Math.max(7, Math.round((stamp(todayDateKey) - stamp(keys[0] || todayDateKey)) / 86400000) + 1);
+      const start = days ? S.todayKey(days - 1) : (span <= 7 ? S.todayKey(6) : keys[0]);
+      const active = keys.filter(k => k >= start);
+      const n = span > 30 ? 7 : span;
+      const buckets = Array(n).fill(0);
+      for (const k of active) {
+        const pos = Math.floor((stamp(k) - stamp(start)) / 86400000 * n / span);
+        buckets[Math.min(n - 1, pos)] += Number(act[k]);
+      }
+      const total = buckets.reduce((sum, x) => sum + x, 0);
+      const peak = Math.max(1, ...buckets);
+      const points = buckets.map((count, i) => [36 + 528 * i / (n - 1), 174 - 128 * count / peak]);
+      let path = 'M' + points[0].join(' ');
+      points.slice(1).forEach(([x, y], i) => {
+        const [prev, prevY] = points[i], mid = (prev + x) / 2;
+        path += ' C' + [mid, prevY, mid, y, x, y].join(' ');
+      });
+      const format = key => key.slice(5).replace('-', '/');
+      const chart = svgEl('svg', { class: 'chart', viewBox: '0 0 600 222', role: 'img',
+        'aria-label': (span > 30 ? '分段学习词次' : '每日学习词数') + '：' + buckets.join('、') },
+        svgEl('defs', {}, svgEl('linearGradient', { id: 'under', x1: 0, y1: 0, x2: 0, y2: 1 },
+          [0.29, 0.02].map((alpha, i) => svgEl('stop', { offset: i, 'stop-color': '#5299ff', 'stop-opacity': alpha })))),
+        [54, 94, 134, 174].map(y => svgEl('path', { d: 'M10 ' + y + 'h580', stroke: 'var(--line-2)', 'stroke-dasharray': y === 174 ? '0' : '4 5' })),
+        svgEl('path', { d: path + ' L564 174H36Z', fill: 'url(#under)' }),
+        svgEl('path', { d: path, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 3 }),
+        points.map(([x, y], i) => {
+          const label = (dy, fill, value) => svgEl('text', { x, y: dy, fill, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 510 }, value);
+          const keyAt = day => new Date(stamp(start) + day * 86400000).toISOString().slice(0, 10);
+          const first = keyAt(Math.ceil(i * span / n)), last = keyAt(Math.ceil((i + 1) * span / n) - 1);
+          return [svgEl('circle', { cx: x, cy: y, r: n > 7 ? 3 : 5, fill: 'var(--paper)', stroke: 'var(--accent)', 'stroke-width': 2.5 },
+            svgEl('title', {}, first + (last === first ? '' : ' 至 ' + last) + ' · ' + buckets[i] + ' 词次')),
+            (n <= 7 || i === buckets.indexOf(peak)) && label(y - 15, 'var(--ink-2)', fmt(buckets[i])),
+            (n <= 7 || i % 6 === 0 || i === n - 1) && label(206, i === n - 1 ? 'var(--accent)' : 'var(--muted)',
+              i === n - 1 ? '今天' : format(last))];
+        }));
+      const stat = (name, num, unit) => h('div', null, name, h('p', null, h('b', null, fmt(num)), ' ' + unit));
+      const range = span > 30 ? start + ' 至 ' + todayDateKey : format(start) + ' – ' + format(todayDateKey);
+      trend.replaceChildren(
+        h('div', { class: 'd-title' }, h('h2', null, '学习记录'), h('span', null, range)),
+        h('div', { class: 'd-stat' }, stat('累计学习', total, '词次'), stat('学习天数', active.length, '天'), stat('当前连续学习', curStreak, '天')),
+        chart);
+    }
+
+    drawTrend(7);
+    const goalValue = h('span');
+    const goalArc = svgEl('circle', { cx: 90, cy: 90, r: 79, pathLength: 100, stroke: 'var(--accent)', 'stroke-linecap': 'round', transform: 'rotate(-90 90 90)' });
+    updateOverviewGoal = goal => {
+      goalArc.setAttribute('stroke-dasharray', Math.min(100, 100 * todayN / goal) + ' 100');
+      goalArc.style.visibility = todayN ? 'visible' : 'hidden';
+      goalValue.textContent = '目标 ' + goal + ' 词';
+    };
+    updateOverviewGoal(S.opts.dailyGoal || 30);
+    const today = h('div', { class: 'd-today' },
+      h('div', { class: 'd-title' }, h('h2', null, '今日已学'),
+        h('button', { type: 'button', class: 'icon-btn bare', title: '调整每日目标', 'aria-label': '调整每日目标',
+          onclick: () => jumpTo(settingsPanel, true) }, icon('edit'))),
+      h('div', { class: 'dial' },
+        svgEl('svg', { viewBox: '0 0 180 180', 'aria-hidden': 'true', fill: 'none', 'stroke-width': 13 },
+          svgEl('circle', { cx: 90, cy: 90, r: 79, stroke: 'var(--paper-3)' }), goalArc),
+        h('div', null, h('b', null, fmt(todayN)), goalValue)),
+      h('a', { class: 'p-go', href: resumeHref }, isNew ? '开始学习' : '继续学习', icon('arrow')));
+    const overview = h('section', { class: 'study-overview' },
+      h('div', { class: 'd-wrap' }, trend, today),
+      h('div', { class: 'd-chapter' },
+        h('div', { class: 'd-title' }, h('h2', null, '章节进度'),
+          h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(matrixPanel) }, '全部 ' + S.chapters.length + ' 章', icon('right'))),
+        S.chapters.slice(0, 3).map((c, i) => {
+          const entries = S.byChapter.get(c.id), n = S.seenCount(p, c.id);
+          const picture = entries.find(w => w.word === ['glacier', 'vegetation', 'mammal'][i]) || entries[0];
+          return h('a', { class: 'track', href: '#/study?c=' + encodeURIComponent(c.id) },
+            h('img', { src: S.mediaUrl(picture.imageUrl), loading: 'lazy', alt: '' }),
+            h('small', null, String(i + 1).padStart(2, '0')), h('b', null, c.name),
+            h('div', { class: 'met' }, h('div', { style: 'width:' + 100 * n / entries.length + '%' })),
+            h('strong', null, n, h('span', null, ' / ' + entries.length + ' 词')), icon('right'));
+        })));
+
     const sideToggleEl = typeof hooks.makeSidebarToggle === 'function' ? hooks.makeSidebarToggle() : null;
     const homeBtnEl = typeof hooks.makeHomeBtn === 'function' ? hooks.makeHomeBtn() : null;
     for (const id of expandedSections) prepareSection(id);
 
     replaceKids(viewEl,
-      h('header', { class: 'topbar two-col' },
+      h('header', { class: 'topbar two-col desk-top' },
         h('div', { class: 'crumb' },
           sideToggleEl,
           homeBtnEl,
-          h('h1', null, '我的学习数据'),
+          h('h1', null, '我的数据'),
           h('span', { class: 'crumb-sub num' }, todayDateKey.replaceAll('-', ' / '))),
+        rangePicker,
         h('div', { class: 'top-actions' },
           h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(settingsPanel), 'aria-label': '学习偏好', 'aria-controls': 'ck-settings' }, icon('sliders', 'sm'), h('span', null, '学习偏好')),
           h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(exportPanel), 'aria-label': '备份与导出', 'aria-controls': 'ck-backup' }, icon('download', 'sm'), h('span', null, '备份与导出')),
@@ -1133,6 +1223,7 @@
             'aria-label': '沉浸剧场', onclick: () => hooks.openTheater?.(chapterId, cur?.id)
           }, icon('cinema', 'sm'), h('span', null, '沉浸剧场')))),
       h('div', { class: 'page-pad' },
+        overview,
         h('div', { class: 'ck-grid' },
           hero,
           fold('review', 'loop', '复习安排', reviewSummary, forecastPanel, leechPanel),

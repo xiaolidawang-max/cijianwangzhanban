@@ -13,6 +13,7 @@
   const SP = () => window.CijianSpotlight || null;
   const CK = () => window.CijianCockpit || null;
   const TA = () => window.CijianTouchA11y || null;
+  let desktop;
 
   const view = document.getElementById('view');
   const shellEl = document.querySelector('.shell');
@@ -326,12 +327,13 @@
         extraAlts: S.altSpellingsOf ? S.altSpellingsOf(w) : [],
         wordObj: w
       });
+      if (mode === 'accent') return toks.map(t => t.mask ? h('strong', null, t.text) : t.text);
       if (mode === 'hard') {
         return toks.map(t => (t.mask ? h('span', { class: 'cloze-blank is-empty', 'aria-label': '待拼写空白' }, '_____') : t.text));
       }
       return toks.map(t => (t.mask ? h('span', { class: 'cloze-tok' }, t.text) : t.text));
     }
-    return blankWord(src, w.word, w);
+    return mode === 'accent' ? src : blankWord(src, w.word, w);
   }
 
   function fmtRate(r) { const n = Number(r || 1); return (Number.isInteger(n) ? n.toFixed(1) : String(n)) + '×'; }
@@ -648,6 +650,12 @@
     gRefs.titleEl.textContent = '今日 ' + today + ' / ' + goal + ' 词';
     const daily = view.querySelector('.sprint-today');
     if (daily) daily.textContent = '今日 ' + today + ' / ' + goal;
+    const topGoal = view.querySelector('.desktop-goal');
+    if (topGoal) {
+      topGoal.querySelector('.f').setAttribute('stroke-dashoffset', dashOff);
+      topGoal.querySelector('span').textContent = '今日 ' + today + ' / ' + goal;
+    }
+    desktop?.sync();
     gRefs.subEl.textContent = today >= goal ? '今日目标已达成' : '再学 ' + (goal - today) + ' 词达标';
     gRefs.streakEl.hidden = !streak;
     if (streak) gRefs.streakEl.textContent = streak + ' 天';
@@ -723,10 +731,16 @@
     const zoomUrl = S.mediaUrl(w.imageZoomUrl || w.imageUrl);
     const fallbackUrl = w.imageZoomUrl && w.imageUrl ? S.mediaUrl(w.imageUrl) : '';
     if (!zoomUrl) return;
-    lbWord = w;
+    lbWord = opts.picture && !w.id ? null : w;
     const { pureImage = false, maskWord = false, maskMeaning = false } = opts;
     const col = S.collocationsOf(w)[0];
-    const cap = pureImage
+    const cap = opts.picture
+      ? h('div', { class: 'lb-cap lb-cap-pure' },
+          h('div', { class: 'lb-cap-head' },
+            pureImage ? h('span', { class: 'lb-pure-tip' }, '看图猜词') : h('h3', { lang: 'en' }, opts.picture.w),
+            w.id ? speakerButton(w, '试听发音', { maskWord: pureImage }) : null),
+          h('p', null, pureImage ? opts.picture.question : opts.picture.alt))
+      : pureImage
       ? h('div', { class: 'lb-cap lb-cap-pure' },
           h('span', { class: 'lb-pure-tip' }, '答题预览模式 · 已隐藏词条答案'),
           h('div', { class: 'lb-cap-head' },
@@ -1062,11 +1076,11 @@
 
   // ================= CINEMA CONTINUOUS THEATER (MULTI-CHAPTER + MEDIA SESSION + WAKE LOCK) =================
   let theaterResetIdleFn = null;
-  function openTheater(initialChapterId, initialWordId, initialDeck = '') {
+  function openTheater(initialChapterId, initialWordId, initialDeck = '', selection = []) {
     if (theaterDlg.open) return;
     cancelStudyTimers?.();
     S.stopAudio();
-    const validDecks = ['due', 'hard', 'leech', 'fav', 'note', 'custom'];
+    const validDecks = ['due', 'hard', 'leech', 'fav', 'note', 'custom', 'selection'];
     const baseChapter = initialChapterId && S.byChapter.has(initialChapterId) ? initialChapterId : (S.chapters[0]?.id || '');
     let selectedChs = new Set(baseChapter ? [baseChapter] : []);
     let specialDeck = validDecks.includes(initialDeck) ? initialDeck : '';
@@ -1137,6 +1151,7 @@
     }
 
     function buildFreshQueue() {
+      if (specialDeck === 'selection') return [...selection];
       if (specialDeck === 'due') return [...S.dueWords()];
       if (specialDeck === 'hard') return [...S.hardWords()];
       if (specialDeck === 'leech') return [...(S.leechWords ? S.leechWords() : [])];
@@ -1334,7 +1349,7 @@
       const srsRec = w && S.srsRecordOf ? S.srsRecordOf(w.id) : null;
       const isEasyMastered = mState === 'good' && srsRec?.lastRating === 'easy';
       const isFav = w ? S.favSet().has(w.id) : false;
-      const deckNames = { due: '今日复习', hard: '生词本', leech: '顽固错词', fav: '我的收藏', note: '笔记词列', custom: '自编释义' };
+      const deckNames = { selection: '当前词单', due: '今日复习', hard: '生词本', leech: '顽固错词', fav: '我的收藏', note: '笔记词列', custom: '自编释义' };
       const scopeText = specialDeck ? (deckNames[specialDeck] || specialDeck) : selectedChs.size === 1 ? S.chapterName.get([...selectedChs][0]) : '已选 ' + selectedChs.size + ' 章';
       const pct = list.length ? ((idx + 1) / list.length * 100).toFixed(2) : '0';
 
@@ -1571,6 +1586,7 @@
     const keepY = preserveScroll ? window.scrollY : 0;
     cleanup?.(); cleanup = null;
     onSidebarChapterPick = null;
+    desktop?.setReader(null);
     onLookupSlash = null;
     onTheaterClosed = null;
     onDetailClosed = null;
@@ -1586,6 +1602,7 @@
     document.title = titles[name] + ' · 词间';
     view.dataset.route = name;
     delete view.dataset.mode;
+    view.classList.remove('audio-study');
     view.replaceChildren();
     cleanup = routes[name](params) || null;
     TA()?.syncRoute?.({ route: name, params });
@@ -1631,11 +1648,40 @@
     } catch (_) { /* In private browsing the active view can still restore in memory. */ }
   }
 
+  // Practice uses the same filter and ordering as the word list, including after reload.
+  function wordsInList({ query = '', scope, chapter, sort }) {
+    const q = query.trim().toLowerCase();
+    let base;
+    if (scope === 'all') base = S.words;
+    else if (scope === 'fav') { const f = S.favSet(); base = S.words.filter(w => f.has(w.id)); }
+    else if (scope === 'hard') base = S.hardWords();
+    else if (scope === 'leech') base = S.leechWords ? S.leechWords() : [];
+    else if (scope === 'note') base = S.words.filter(w => S.noteOf(w).trim());
+    else if (scope === 'custom') { const cs = S.customMeaningIds(); base = S.words.filter(w => cs.has(w.id)); }
+    else base = S.byChapter.get(chapter) || [];
+    const rows = q ? base.filter(w => S.haystack(w).includes(q)) : [...base];
+    if (sort === 'az') {
+      rows.sort((a, b) => a.word.localeCompare(b.word));
+    } else if (sort === 'hard') {
+      const m = S.masteryMap(), score = w => m[w.id] === 'again' ? 0 : m[w.id] === 'vague' ? 1 : m[w.id] === 'good' ? 3 : 2;
+      rows.sort((a, b) => score(a) - score(b));
+    } else if (q) {
+      const rank = w => {
+        const forms = [w.word, ...S.altSpellingsOf(w)].map(word => word.toLowerCase());
+        return forms.includes(q) ? 0 : forms.some(x => x.startsWith(q)) ? 1 : forms.some(x => x.includes(q)) ? 2 : 3;
+      };
+      rows.sort((a, b) => rank(a) - rank(b));
+    }
+    return rows;
+  }
+
   routes.study = params => {
-    const VALID_DECKS = ['due', 'hard', 'leech', 'fav', 'note', 'custom'];
-    const VALID_MODES = ['card', 'cloze', 'typing', 'quiz'];
+    const VALID_DECKS = ['due', 'hard', 'leech', 'fav', 'note', 'custom', 'selection'];
+    const VALID_MODES = ['card', 'cloze', 'typing', 'quiz', 'illustrated'];
     let deck = VALID_DECKS.includes(params.deck) ? params.deck : '';
     let mode = VALID_MODES.includes(params.mode) ? params.mode : 'card';
+    let soundStudy = params.mode === 'listen';
+    const modeSuffix = () => soundStudy ? '&mode=listen' : mode === 'card' ? '' : '&mode=' + mode;
     let chapter = S.chapters[0]?.id || '', index = 0;
     const rawW = (params.w || '').trim();
     const startWord = rawW
@@ -1658,6 +1704,7 @@
     }
 
     function snapshotDeck(d) {
+      if (d === 'selection') return wordsInList({ scope: params.scope, query: params.q, chapter: params.c, sort: params.sort });
       if (d === 'due') return [...S.dueWords()];
       if (d === 'hard') return [...S.hardWords()];
       if (d === 'leech') return [...(S.leechWords ? S.leechWords() : [])];
@@ -1669,6 +1716,27 @@
     let sessionQueue = deck ? snapshotDeck(deck) : null;
     let sessionCleared = 0;
     let customDrillPool = null;
+    const canIllustrate = () => !deck && !customDrillPool && window.CijianIllustrated?.hasChapter(chapter);
+    if (mode === 'illustrated' && !canIllustrate()) mode = 'card';
+    let pictures = null;
+    function pictureReader() {
+      if (!pictures) pictures = window.CijianIllustrated.create({
+        stage, h, icon, favButton, wordWidthEm, playWord: playWordCompat, toast,
+        swipe: TA()?.bindSwipe, openLightbox, openDetail,
+        select(word) {
+          if (mode !== 'illustrated') return;
+          if (word && current() !== word) {
+            syncIndexToWord(word);
+            persist();
+          }
+          syncSidebar();
+          scheduleDwellActivity(current());
+        },
+        note: w => openNoteEditor(w, () => {}),
+        switchMode
+      });
+      return pictures;
+    }
 
     // Micro-Sprint session tracker (Card mode optional 15/20/30-word focused sprint, strictly chapter-only!)
     let sprintSession = null;
@@ -1837,7 +1905,7 @@
     const crumbEn = h('span', { class: 'crumb-en' });
     const modeBtns = {};
     const modes = [
-      ['card', '词卡精读', 'book'], ['cloze', '语境挖空', 'cloze'],
+      ['card', '词卡精读', 'book'], ['illustrated', '图解词卡', 'image'], ['cloze', '语境挖空', 'cloze'],
       ['typing', '拼写听写', 'keyboard'], ['quiz', '四选一速测', 'quiz']
     ];
     const modePanel = h('div', { class: 'reader-popup mode-menu', id: 'study-modes', role: 'group', 'aria-label': '学习模式', hidden: true },
@@ -1858,13 +1926,14 @@
       onclick: () => { S.opts.hideWord = !S.opts.hideWord; S.saveOpts(); S.sfx(S.opts.hideWord ? 'toggleOn' : 'toggleOff'); closeTopMore(); syncTopActions(); syncLayout(); persist(); renderStage(); } }, icon('eye-off', 'sm'), '遮英文');
     const blurMBtn = h('button', { type: 'button', class: 'btn quiet top-mask', 'data-sfx': 'none', 'aria-pressed': String(S.opts.hideMeaning), 'aria-label': '遮住中文释义', title: '遮住中文释义（H 切换 · 按住或轻按 P 查看）',
       onclick: () => { S.opts.hideMeaning = !S.opts.hideMeaning; S.saveOpts(); S.sfx(S.opts.hideMeaning ? 'toggleOn' : 'toggleOff'); closeTopMore(); syncTopActions(); syncLayout(); renderStage(); } }, icon('eye-off', 'sm'), '遮中文');
-    const theaterBtn = h('button', { type: 'button', class: 'btn quiet', title: '沉浸连播剧场（F）', onclick: () => { closeTopMore(); openTheater(chapter, current()?.id, deck); } }, icon('cinema', 'sm'), h('span', null, '沉浸剧场'));
+    const theaterBtn = h('button', { type: 'button', class: 'btn quiet', title: '沉浸连播剧场（F）', onclick: () => { closeTopMore(); openTheater(chapter, current()?.id, deck, sessionQueue); } }, icon('cinema', 'sm'), h('span', null, '沉浸剧场'));
     const shuffleBtn = h('button', { type: 'button', class: 'icon-btn bare', 'data-sfx': 'none', 'aria-label': '随机一词', title: '随机一词（R）', onclick: () => { closeTopMore(); shuffle(); } }, icon('shuffle'), h('span', null, '随机一词'));
     // Measure the actual typeface once per entry. A 'w' and an 'i' need very different space.
     const metrics = document.createElement('canvas').getContext('2d');
     function wordWidthEm(word) {
       if (!metrics) return word.length * .6;
-      metrics.font = 'bold 100px ' + getComputedStyle(document.documentElement).getPropertyValue('--serif');
+      const token = desktop.wide.matches ? '--sans' : '--serif';
+      metrics.font = 'bold 100px ' + getComputedStyle(document.documentElement).getPropertyValue(token);
       return Math.max(1, metrics.measureText(word).width / 100 - .03 * word.length);
     }
     const wideCardMQ = window.matchMedia('(min-width: 961px)');
@@ -1881,7 +1950,18 @@
         if (fav) card.querySelector('.entry-meta').append(fav);
       }
     }
-    const onAudioLayout = () => placeAudioControls(stage.querySelector('.card'));
+    function positionProgress() {
+      const bar = stage.querySelector('.sprint-bar');
+      if (!bar) return;
+      if (wideCardMQ.matches) stage.querySelector('.peer-nav .next')?.before(bar);
+      else stage.querySelector('.card')?.before(bar);
+    }
+    const onAudioLayout = () => {
+      placeAudioControls(stage.querySelector('.card'));
+      positionProgress();
+      const heading = stage.querySelector('.headword-row #headword');
+      if (heading) heading.style.setProperty('--word-em', wordWidthEm(heading.textContent));
+    };
     wideCardMQ.addEventListener('change', onAudioLayout);
 
     // This is transient. Keep the reader's saved pane preferences intact.
@@ -1925,6 +2005,8 @@
     const markBtn = h('button', { type: 'button', class: 'btn quiet', 'aria-haspopup': 'dialog',
       onclick: openRatingPicker }, icon('check'), '标记熟悉度');
     const topSecondary = h('div', { id: 'top-secondary', class: 'reader-popup', role: 'group', 'aria-label': '学习工具', hidden: true },
+      h('button', { class: 'btn quiet desk-only cloze-link', type: 'button', onclick: () => switchMode('cloze') },
+        icon('cloze'), '语境挖空', h('kbd', null, 'C')),
       theaterBtn, railToggle, markBtn, shuffleBtn, blurWBtn, blurMBtn, shortcutsBtn);
     const topMoreBtn = h('button', {
       type: 'button', class: 'icon-btn bare top-more-btn', 'aria-label': '更多学习工具', title: '更多学习工具',
@@ -1951,7 +2033,8 @@
       tools = { trigger, panel };
       panel.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
-      const choice = panel.querySelector('[aria-pressed="true"]:not([hidden])') || panel.querySelector('button:not([hidden])');
+      const choices = [...panel.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
+      const choice = choices.find(b => b.getAttribute('aria-pressed') === 'true') || choices[0];
       if (choice) {
         // A short landscape screen may have left this menu scrolled to the last action.
         panel.scrollTop = Math.max(0, choice.offsetTop - (panel.clientHeight - choice.offsetHeight) / 2);
@@ -1980,11 +2063,27 @@
     window.addEventListener('keydown', onToolsKey, true);
 
     const studyHomeBtn = makeHomeBtn();
+    const modeStrip = desktop.picker(k => {
+      if (k === 'listen' && soundStudy) { listen(); return; }
+      if (k === 'card' && mode === k && !soundStudy) return;
+      if (k === 'typing' && mode === k) { focusActiveTypingControl(); return; }
+      if (k !== mode || soundStudy) switchMode(k);
+    }, true);
+    const eye = h('button', { type: 'button', class: 'icon-btn bare desk-only eye-mask',
+      'aria-label': '切换遮挡', title: '遮中文、遮英文或全部显示（H）', onclick: cycleMask }, icon('eye'));
+    const dailyPlan = h('button', {
+      type: 'button', class: 'desktop-goal desk-only', 'aria-haspopup': 'dialog', title: '调整学习计划',
+      onclick: () => {
+        if (!deck && !customDrillPool && mode === 'card') openStudyPlan();
+        else location.hash = '#/mine?settings=1';
+      }
+    }, progressRing(0, 32), h('span', { class: 'num' }));
     const topbar = h('header', { class: 'topbar study-top' },
-      h('div', { class: 'crumb' }, makeSidebarToggle(), studyHomeBtn, crumbNo, crumbTitle, crumbEn),
+      h('div', { class: 'crumb' }, makeSidebarToggle(), studyHomeBtn, crumbNo, icon('right', 'desk-only crumb-sep'), crumbTitle, crumbEn),
+      modeStrip,
       h('div', { class: 'top-actions' },
         h('div', { class: 'mode-picker' }, modeTrigger, modePanel),
-        focusBtn, topMoreBtn, topSecondary));
+        dailyPlan, eye, focusBtn, topMoreBtn, topSecondary));
 
     const stage = h('div', { class: 'study-stage' });
     // A new retry already appears in the group progress. Avoid inserting an
@@ -2008,10 +2107,50 @@
     const split = h('div', { class: 'study-split' }, stage, railBackdrop, rail);
     view.append(topbar, split);
 
+    function cycleMask() {
+      if (!S.opts.hideMeaning && !S.opts.hideWord) S.opts.hideMeaning = true;
+      else if (S.opts.hideMeaning && !S.opts.hideWord) { S.opts.hideMeaning = false; S.opts.hideWord = true; }
+      else { S.opts.hideMeaning = false; S.opts.hideWord = false; }
+      S.saveOpts();
+      S.sfx((S.opts.hideMeaning || S.opts.hideWord) ? 'toggleOn' : 'toggleOff');
+      syncTopActions(); syncLayout(); persist(); renderStage();
+    }
+    desktop.setReader({
+      current, deck: () => deck, selection: () => params.scope, mask: () => mode === 'illustrated' ? !!pictures?.guessing : mode !== 'card' || S.opts.hideWord || Boolean(customDrillPool),
+      select: (word, i) => {
+        if (mode === 'illustrated' && word.chapter === chapter) {
+          pictureReader().jump(word);
+          return true;
+        }
+        if (mode !== 'card' || deck || customDrillPool) return false;
+        if (chapter === word.chapter) jumpToWord(i);
+        else {
+          selectChapter(word.chapter, i);
+          autoSpeakCurrent();
+        }
+        return true;
+      }
+    });
+
     function syncTopActions() {
       view.dataset.mode = mode;
       const empty = list().length === 0;
       for (const [k, b] of Object.entries(modeBtns)) { b.setAttribute('aria-pressed', String(mode === k)); b.disabled = empty; }
+      const showPictures = !!canIllustrate();
+      modeBtns.illustrated.hidden = !showPictures;
+      modeStrip.querySelector('[data-kind=illustrated]').hidden = !showPictures;
+      const chosen = soundStudy ? 'listen' : mode;
+      view.classList.toggle('audio-study', soundStudy);
+      for (const b of modeStrip.children) {
+        b.setAttribute('aria-pressed', String(chosen === b.dataset.kind));
+        b.disabled = empty;
+      }
+      const hidden = S.opts.hideWord || S.opts.hideMeaning;
+      eye.hidden = mode !== 'card' || empty;
+      eye.setAttribute('aria-pressed', String(Boolean(hidden)));
+      setIcon(eye, hidden ? 'eye-off' : 'eye');
+      topSecondary.querySelector('.cloze-link').setAttribute('aria-pressed', String(mode === 'cloze'));
+      desktop.sync();
       blurWBtn.setAttribute('aria-pressed', String(S.opts.hideWord));
       blurMBtn.setAttribute('aria-pressed', String(S.opts.hideMeaning));
       blurWBtn.disabled = blurMBtn.disabled = theaterBtn.disabled = shuffleBtn.disabled = railToggle.disabled = topMoreBtn.disabled = empty;
@@ -2023,7 +2162,7 @@
       if (focused && (mode !== 'card' || empty)) setReadingFocus(false);
       focusBtn.hidden = mode !== 'card' || empty;
       railToggle.hidden = focused || focusBtn.hidden;
-      shuffleBtn.hidden = mode === 'quiz' || mode === 'cloze' || empty;
+      shuffleBtn.hidden = mode === 'quiz' || mode === 'cloze' || mode === 'illustrated' || empty;
       topMoreBtn.hidden = empty;
       if (topMoreBtn.hidden) closeTopMore(false);
     }
@@ -2054,6 +2193,17 @@
     narrowRailMQ.addEventListener('change', onRailMQChange);
 
     function switchMode(next, drillWords = null) {
+      if (next === 'illustrated' && !canIllustrate()) return;
+      if (mode === 'illustrated') {
+        pictures?.leave();
+        // Follow an explicitly selected word without discarding previous ratings or retries.
+        if (sprintSession && current() && sprintSession.current()?.word?.id !== current().id) {
+          sprintSession.jumpToWord(current().id, list());
+          saveSprintSnapshot();
+        }
+      }
+      soundStudy = next === 'listen' && list().length > 0;
+      if (next === 'listen') next = 'card';
       closeTopMore();
       stopAuto(); cancelStudyTimers();
       finalizePendingTypingRemove();
@@ -2064,8 +2214,11 @@
       if (customDrillPool) index = 0;
       else if (leavingDrill) index = Math.min(index, Math.max(0, list().length - 1));
       if (deck && !customDrillPool) {
-        const suffix = mode === 'card' ? '' : '&mode=' + mode;
-        try { history.replaceState(null, '', '#/study?deck=' + deck + suffix); } catch (_) {}
+        const sp = new URLSearchParams({ deck });
+        if (deck === 'selection') {
+          for (const key of ['scope', 'q', 'c', 'sort']) if (params[key]) sp.set(key, params[key]);
+        }
+        try { history.replaceState(null, '', '#/study?' + sp + modeSuffix()); } catch (_) {}
       }
       resetTypingWord();
       sessionOk = 0; sessionWrong = 0; wordsDone = 0; firstTryCleanWords = 0; streakOk = 0; typingMisses = [];
@@ -2083,6 +2236,7 @@
       else {
         if (mode === 'card' && !deck && !customDrillPool && S.opts.sprintSize > 0 && !sprintSession) rebuildSprint();
         renderStage(); renderRail(true);
+        if (soundStudy && !showSprintSummary) listen();
         if (mode === 'typing' && current()) {
           playWordCompat(current(), false);
           requestAnimationFrame(() => focusActiveTypingControl());
@@ -2094,6 +2248,10 @@
       const n = list().length;
       if (customDrillPool) {
         crumbNo.textContent = '巩固'; crumbTitle.textContent = '错词加练'; crumbEn.textContent = `${n} 词专项巩固`; activeChapterId = null;
+      } else if (deck === 'selection') {
+        crumbNo.textContent = '词单';
+        crumbTitle.textContent = params.q ? '搜索结果' : params.scope === 'all' ? '全部单词' : '当前词单';
+        crumbEn.textContent = n + ' 词'; activeChapterId = null;
       } else if (deck === 'due') {
         crumbNo.textContent = '复习'; crumbTitle.textContent = '今日到期';
         crumbEn.textContent = sessionCleared ? `剩余 ${n} 词 · 本轮已巩固 ${sessionCleared} 词` : `${n} 词待复习`;
@@ -2109,7 +2267,7 @@
       } else if (deck === 'custom') {
         crumbNo.textContent = '复习'; crumbTitle.textContent = '自编释义'; crumbEn.textContent = `${n} 词`; activeChapterId = null;
       } else {
-        crumbNo.textContent = 'Chapter ' + pad2(S.chapterNo.get(chapter));
+        crumbNo.textContent = desktop.wide.matches ? '第 ' + pad2(S.chapterNo.get(chapter)) + ' 章' : 'Chapter ' + pad2(S.chapterNo.get(chapter));
         crumbTitle.textContent = S.chapterName.get(chapter);
         crumbEn.textContent = S.chapterEn.get(chapter);
         activeChapterId = chapter;
@@ -2141,7 +2299,7 @@
       const curW = current();
       const maskRailEn = mode === 'card' && S.opts.hideWord;
       for (const [k, b] of Object.entries(railTabBtns)) b.setAttribute('aria-pressed', String(railFilter === k));
-      railTitle.textContent = deck === 'due' ? '到期词列' : deck === 'leech' ? '顽固词列' : deck === 'hard' ? '生词列表' : deck === 'fav' ? '收藏列表' : deck === 'note' ? '笔记词列' : deck === 'custom' ? '自编词列' : '本章词列';
+      railTitle.textContent = deck === 'due' ? '到期词列' : deck === 'leech' ? '顽固词列' : deck === 'hard' ? '生词列表' : deck === 'fav' ? '收藏列表' : deck === 'note' ? '笔记词列' : deck === 'custom' ? '自编词列' : deck === 'selection' ? '当前词单' : '本章词列';
       const curIdxInList = curW ? Math.max(0, items.findIndex(x => x.id === curW.id)) : index;
       railCount.textContent = items.length ? (Math.min(curIdxInList + 1, items.length) + ' / ' + items.length) : '0';
 
@@ -2206,9 +2364,9 @@
       const chList = S.byChapter.get(chapter) || [];
       const realIdx = Math.max(0, chList.findIndex(x => x.id === w.id));
       const hideSlug = mode === 'typing' || mode === 'cloze' || (mode === 'card' && S.opts.hideWord);
-      const q = hideSlug
-        ? 'c=' + encodeURIComponent(chapter) + '&i=' + realIdx + (mode !== 'card' ? '&mode=' + mode : '')
-        : 'w=' + encodeURIComponent(w.id) + (mode !== 'card' ? '&mode=' + mode : '');
+      const q = (hideSlug
+        ? 'c=' + encodeURIComponent(chapter) + '&i=' + realIdx
+        : 'w=' + encodeURIComponent(w.id)) + modeSuffix();
       try { history.replaceState(null, '', '#/study?' + q); } catch (_) {}
     }
 
@@ -2219,13 +2377,14 @@
       setListening(S.isPlaying);
       syncAuto();
     }
-    function selectChapter(id) {
+    function selectChapter(id, initialIndex = 0) {
       if (!deck && !customDrillPool && id === chapter) return;
       stopAuto(); cancelStudyTimers(); closeTopMore();
       deck = ''; sessionQueue = null; sessionCleared = 0; customDrillPool = null;
       updateNavigation('study', {});
       TA()?.syncRoute?.({ navKey: 'study' });
-      chapter = id; index = 0; resetTypingWord();
+      if (mode === 'illustrated') { pictures?.leave(); mode = 'card'; }
+      chapter = id; index = initialIndex; resetTypingWord();
       sessionOk = 0; sessionWrong = 0; wordsDone = 0; firstTryCleanWords = 0; streakOk = 0; typingMisses = [];
       clearSprintSnapshot();
       rebuildSprint();
@@ -2301,7 +2460,7 @@
     onExternalSync = () => {
       // Only collection decks track membership in real time. Do not replace a
       // scheduled review queue or reorder a drill while the reader is answering.
-      if (mode === 'card' && !customDrillPool && ['fav', 'note', 'custom'].includes(deck)) {
+      if (mode === 'card' && !customDrillPool && ['fav', 'note', 'custom', 'selection'].includes(deck)) {
         const id = current()?.id;
         sessionQueue = snapshotDeck(deck);
         const pos = sessionQueue.findIndex(w => w.id === id);
@@ -2310,6 +2469,7 @@
       }
       syncTopActions(); syncLayout(); renderCrumb();
       if (mode === 'card') { renderStage(); renderRail(true); }
+      if (mode === 'illustrated') pictures?.refreshFavorites();
     };
 
     function autoSpeakCurrent() {
@@ -2317,6 +2477,7 @@
       if (!w || auto) return;
       if (mode === 'typing') { playWordCompat(w, false); return; }
       if (mode !== 'card') return;
+      if (soundStudy) { listen(); return; }
       const pref = S.opts.autoSpeak ?? 'en';
       if (pref === 'en') playWordCompat(w, false);
       else if (pref === 'both') playWordCompat(w, true);
@@ -2325,10 +2486,11 @@
     // Active dwell threshold raised to 4.0s so accidental 1.5s page opens do not inflate daily streak (SRS-08 fixed!)
     function scheduleDwellActivity(w) {
       clearTimeout(dwellTimer);
-      if (!w || auto || mode !== 'card' || document.hidden || showSprintSummary) return;
+      const reading = () => mode === 'card' || (mode === 'illustrated' && pictures?.canCount(w));
+      if (!w || auto || !reading() || document.hidden || showSprintSummary) return;
       dwellTimer = setTimeout(() => {
         if (document.hidden || tools || drawerActive() || document.querySelector('dialog[open]') ||
-          current()?.id !== w.id || mode !== 'card' || showSprintSummary) return;
+          current()?.id !== w.id || !reading() || showSprintSummary) return;
         recordCardActivity(w);
       }, 4000);
     }
@@ -2341,7 +2503,7 @@
       if (goalReached) toast('今日学习目标已达成！');
     }
 
-    const onStudyPageHide = () => { cancelStudyTimers(); S.stopAudio(); };
+    const onStudyPageHide = () => { pictures?.stop(); cancelStudyTimers(); S.stopAudio(); };
     window.addEventListener('pagehide', onStudyPageHide);
     const onReadingVisibility = () => scheduleDwellActivity(current());
     document.addEventListener('visibilitychange', onReadingVisibility);
@@ -2978,8 +3140,8 @@
       const audioPromise = playWordCompat(target, { withZh: false, delayMs: 160 });
       syncTopActions(); renderCrumb(); renderRail();
       renderQuiz();
-      if (ok) {
-        // RACE-02 Fixed: Wait for full multi-syllable pronunciation to finish before advancing (Enter fast-advances!)
+      if (ok && !desktop.wide.matches) {
+        // The compact quiz advances after pronunciation. Desktop waits for Next / Enter.
         Promise.all([Promise.race([audioPromise, sleep(2700)]), sleep(680)])
           .then(() => {
             if (run === quizAnswerRun && mode === 'quiz' && quizPicked === target.id) advanceQuiz();
@@ -3058,13 +3220,14 @@
         return h('button', { type: 'button', class: cls, 'data-sfx': 'none', disabled: quizPicked !== null, onclick: () => answerQuiz(opt) },
           h('span', { class: 'qk num' }, String(idx + 1)),
           h('span', { lang: chooseEnOption ? 'en' : 'zh-CN', style: chooseEnOption ? 'font-family:var(--display);font-size:1.12rem' : '' },
-            chooseEnOption ? opt.word : S.plainMeaning(opt)));
+            chooseEnOption ? opt.word : S.plainMeaning(opt)),
+          quizPicked !== null && isCorrect ? h('span', { class: 'desk-only ok-mark' }, icon('check')) : null);
       }));
       const showZhNow = quizPeekZh || quizPicked !== null;
       const wrongBar = isWrong ? renderContrastCard(w, pickedObj, advanceQuiz, () => renderRail()) : null;
 
       const promptHeader = quizType === 'en2zh'
-        ? [h('h2', { class: 'headword', lang: 'en' }, w.word), h('div', { class: 'pron' }, ipaNodes(w), speakerButton(w))]
+        ? [h('h2', { class: 'headword', lang: 'en', style: '--word-em:' + wordWidthEm(w.word) }, w.word), h('div', { class: 'pron' }, ipaNodes(w), speakerButton(w))]
         : quizType === 'audio2zh'
           ? [
               h('div', { class: 'quiz-prompt-row' },
@@ -3078,7 +3241,23 @@
               showZhNow ? h('p', { class: 'quiz-zh-hint' }, S.plainMeaning(w)) : null
             ];
 
-      stage.replaceChildren(h('div', { class: 'quiz-wrap' }, head,
+      // Keep the four original question types and length choices behind compact controls.
+      const compactChoice = (group, label) => {
+        const buttons = [...group.querySelectorAll('button')];
+        return h('select', { 'aria-label': label, disabled: quizPicked !== null,
+          onchange: e => buttons[e.target.selectedIndex].click() }, buttons.map(btn =>
+            h('option', { selected: btn.getAttribute('aria-pressed') === 'true' }, btn.textContent)));
+      };
+      const controls = h('div', { class: 'desk-only q-head' },
+        compactChoice(head.querySelector('.seg'), '题型'),
+        compactChoice(head.querySelector('.seg.compact'), '题量'),
+        h('progress', { value: quizIdx + 1, max: quizPool.length, 'aria-label': '测试进度' }),
+        h('span', null, '第 ' + (quizIdx + 1) + ' / ' + quizPool.length + ' 题'));
+      const footer = h('div', { class: 'quiz-foot' },
+        h('span', null, icon('keyboard'), quizPicked === null ? '按 1–4 键选择答案' : '按 Enter 键继续'),
+        quizPicked !== null ? h('button', { class: 'btn primary', type: 'button', onclick: advanceQuiz },
+          quizIdx + 1 === quizPool.length ? '查看结果' : '下一题', icon('arrow')) : null);
+      stage.replaceChildren(h('div', { class: 'quiz-wrap question' }, head, controls,
         h('article', { class: 'card' },
           h('div', { class: 'card-progress', 'aria-hidden': 'true' }, h('span', { style: 'width:' + ((quizIdx + 1) / quizPool.length * 100).toFixed(1) + '%' })),
           h('div', { class: 'quiz-body' },
@@ -3108,7 +3287,7 @@
                   }
                 }
               },
-                img ? h('img', { src: img, alt: '配图提示', decoding: 'async' }) : h('span', { class: 'noimg' }, '暂无配图')))))));
+                img ? h('img', { src: img, alt: '配图提示', decoding: 'async' }) : h('span', { class: 'noimg' }, '暂无配图'))))), footer));
     }
 
     // ================= CONTEXT & COLLOCATION CLOZE ENGINE (4-CHOICE & IELTS EXAM GAP-FILL) =================
@@ -3445,7 +3624,7 @@
         S.saveOpts();
         editorDlg.close();
         syncSidebar(); renderStage(); renderRail(); persist();
-        stage.querySelector('.plan-trigger')?.focus({ preventScroll: true });
+        (wideCardMQ.matches ? dailyPlan : stage.querySelector('.plan-trigger'))?.focus({ preventScroll: true });
       } },
         h('div', { class: 'dlg-head' }, h('h2', { id: 'ed-title' }, '学习计划'),
           h('button', { type: 'button', class: 'icon-btn bare', 'aria-label': '关闭', onclick: () => editorDlg.close() }, icon('close'))),
@@ -3520,6 +3699,12 @@
       unbindCardSwipe?.(); unbindCardSwipe = null;
       copyResizeObs?.disconnect(); copyResizeObs = null;
       cardFavBtn = null;
+      if (mode === 'illustrated') {
+        playBtn = autoBtn = null;
+        pictureReader().draw(current(), dir);
+        scheduleDwellActivity(current());
+        return;
+      }
       if (mode === 'quiz') { renderQuiz(); return; }
       if (mode === 'cloze') { renderCloze(); return; }
       const items = list(), total = items.length;
@@ -3690,7 +3875,7 @@
           !maskEn ? h('button', { type: 'button', class: 'copy-mini', 'data-sfx': 'none', 'aria-label': '复制搭配', title: '复制搭配', onclick: () => copyText(collocs.slice(0, 3).map(c => c.en).join('\n'), '已复制搭配', true) }, icon('copy', 'xs')) : null),
         h('ul', { class: 'colloc-list' }, collocs.slice(0, 3).map(c =>
           h('li', null,
-            h('b', { lang: 'en' }, renderMaskedText(c.en, w, maskMode)),
+            h('b', { lang: 'en' }, renderMaskedText(c.en, w, maskMode === 'none' ? 'accent' : maskMode)),
             c.zh ? h('span', { class: 'zh' }, c.zh) : null)))) : null;
 
       // Left Lexicon Headword / Typing Block
@@ -3798,7 +3983,7 @@
             h('span', { class: 'note-card-head' },
               h('span', { class: 'label' }, '我的笔记'),
               h('span', { class: 'edit-inline', 'aria-hidden': 'true' }, icon('edit'))),
-            h('span', { class: 'note-text' }, '写下联想或例句'));
+            h('span', { class: 'note-text' }, '添加笔记'));
 
       const def = S.definitionEn(w);
       const isEasyMastered = mState === 'good' && srsRec?.lastRating === 'easy';
@@ -4001,6 +4186,7 @@
         : null;
 
       stage.replaceChildren(...[briefEl, renderSprintTopBar(), card, peerNav].filter(Boolean));
+      positionProgress();
       if (dir && window.matchMedia('(max-width: 960px)').matches && !isAnyInputTarget(document.activeElement)) {
         // Keep the new headword in view after rating from the bottom of a long card.
         if (stage.getBoundingClientRect().top < 0) window.scrollTo({ top: 0, behavior: 'instant' });
@@ -4036,6 +4222,7 @@
         return;
       }
       if (isInputTarget(e.target)) return;
+      if (mode === 'illustrated') { pictures?.key(e); return; }
       if (mode === 'card' && showSprintSummary) {
         if (e.key === 'Enter' && !e.target.closest('button, a') && !e.repeat) {
           e.preventDefault();
@@ -4164,17 +4351,12 @@
       else if (e.key === 't' || e.key === 'T') { S.sfx('tap'); switchMode(mode === 'typing' ? 'card' : 'typing'); }
       else if (e.key === 'c' || e.key === 'C') { S.sfx('tap'); switchMode(mode === 'cloze' ? 'card' : 'cloze'); }
       else if (e.key === 'q' || e.key === 'Q') { S.sfx('tap'); switchMode(mode === 'quiz' ? 'card' : 'quiz'); }
-      else if (e.key === 'f' || e.key === 'F') { S.sfx('tap'); openTheater(chapter, current()?.id, deck); }
+      else if (e.key === 'f' || e.key === 'F') { S.sfx('tap'); openTheater(chapter, current()?.id, deck, sessionQueue); }
       else if ((e.key === 's' || e.key === 'S') && mode === 'card' && current()) {
         e.preventDefault();
         if (!e.repeat) cardFavBtn?.click();
       }
-      else if ((e.key === 'h' || e.key === 'H') && mode === 'card') {
-        if (!S.opts.hideMeaning && !S.opts.hideWord) S.opts.hideMeaning = true;
-        else if (S.opts.hideMeaning && !S.opts.hideWord) { S.opts.hideMeaning = false; S.opts.hideWord = true; }
-        else { S.opts.hideMeaning = false; S.opts.hideWord = false; }
-        S.saveOpts(); S.sfx((S.opts.hideMeaning || S.opts.hideWord) ? 'toggleOn' : 'toggleOff'); syncTopActions(); syncLayout(); persist(); renderStage();
-      }
+      else if ((e.key === 'h' || e.key === 'H') && mode === 'card') cycleMask();
       else if ((e.key === 'n' || e.key === 'N') && current()) {
         e.preventDefault(); S.sfx('tap');
         const maskNow = mode === 'typing' || (mode === 'card' && S.opts.hideWord);
@@ -4195,6 +4377,7 @@
     if (mode === 'quiz') startQuiz();
     else if (mode === 'cloze') startCloze();
     else { renderStage(); renderRail(true); persist(); }
+    if (soundStudy && current() && !showSprintSummary) listen();
 
     return () => {
       document.removeEventListener('keydown', onKey);
@@ -4213,6 +4396,7 @@
       }
       copyResizeObs?.disconnect(); copyResizeObs = null;
       closeTopMore(false);
+      pictures?.leave();
       unbindCardSwipe?.();
       unsubPlayState();
       cancelStudyTimers?.();
@@ -4237,12 +4421,16 @@
     }
     if (!lookup.chapter) lookup.chapter = S.ls.get(S.POS_KEY, null)?.chapter || S.chapters[0].id;
 
-    function syncLookupUrl() {
+    function lookupParams() {
       const sp = new URLSearchParams();
       sp.set('scope', lookup.scope);
       if (lookup.scope === 'chapter' && lookup.chapter) sp.set('c', lookup.chapter);
       if (lookup.query.trim()) sp.set('q', lookup.query.trim());
       if (lookup.sort !== 'default') sp.set('sort', lookup.sort);
+      return sp;
+    }
+    function syncLookupUrl() {
+      const sp = lookupParams();
       if (lookup.page > 1) sp.set('page', String(lookup.page));
       try { history.replaceState(null, '', '#/lookup?' + sp.toString()); } catch (_) {}
     }
@@ -4250,7 +4438,7 @@
     const crumbTitle = h('h1');
     const countEl = h('span', { class: 'crumb-sub num', role: 'status' });
     const search = h('input', { type: 'search', placeholder: '搜索英文、美式拼写、释义、搭配、例句或笔记…（/）', 'aria-label': '搜索单词', value: lookup.query, autocomplete: 'off', spellcheck: 'false' });
-    onLookupSlash = () => requestAnimationFrame(() => { search.focus(); search.select(); });
+
     const scopeBtns = {};
     const scopeSeg = h('div', { class: 'seg', role: 'group', 'aria-label': '筛选范围' },
       [['chapter', '本章'], ['all', '全书'], ['hard', '生词'], ['leech', '顽固'], ['fav', '收藏'], ['note', '有笔记'], ['custom', '自编释义']].map(([k, label]) =>
@@ -4268,20 +4456,48 @@
     const topPager = h('div', { class: 'lookup-pager-top', hidden: true });
     const listHost = h('div'), pager = h('div', { class: 'pagination' });
 
-    const topbar = h('header', { class: 'topbar two-col' },
-      h('div', { class: 'crumb' }, makeSidebarToggle(), makeHomeBtn(), crumbTitle, countEl),
-      h('div', { class: 'top-actions' }, reviewLink, printSheetLink, thumbBtn, h('div', { class: 'seg', role: 'group', 'aria-label': '遮挡自测' }, hideW, hideM)));
-
-    view.append(
-      topbar,
-      h('div', { class: 'page-pad' },
-        h('div', { class: 'lookup-bar' },
-          h('div', { class: 'searchbox' }, icon('search', 'sm'), search),
-          scopeSeg,
-          h('span', { class: 'spacer' }),
-          topPager,
-          sortSeg),
-        listHost, pager));
+    const listHeading = h('h2');
+    const listCount = h('span', { class: 'num', role: 'status' });
+    const listSort = h('select', { 'aria-label': '词单排序', onchange: () => {
+      lookup.sort = listSort.value; lookup.page = 1; render();
+    } }, Object.entries(sortBtns).map(([value, btn]) => h('option', { value }, value === 'default' ? '按词序' : btn.textContent)));
+    const printList = h('a', { class: 'btn quiet', href: '../vocabulary.html' }, icon('print'), '打印词表');
+    const launch = h('a', { class: 'btn primary' }, '开始学习', icon('arrow'));
+    const listTitle = h('div', { class: 'list-title' }, listHeading, listCount,
+      h('div', { class: 'list-tools' }, printList, listSort, launch));
+    let studyMode = 'card';
+    const listModes = desktop.picker(k => { studyMode = k; refreshLaunch(); });
+    function refreshLaunch() {
+      for (const btn of listModes.children) {
+        btn.setAttribute('aria-pressed', String(studyMode === btn.dataset.kind));
+        btn.disabled = !visibleRows.length;
+      }
+      launch.hidden = !visibleRows.length;
+      if (launch.hidden) return;
+      const practiceList = lookup.query.trim() || lookup.scope === 'all' || lookup.sort !== 'default';
+      const next = practiceList ? '#/study?deck=selection&' + lookupParams() : reviewLink.getAttribute('href');
+      launch.href = next + (studyMode === 'card' ? '' : '&mode=' + studyMode);
+      const label = listModes.querySelector('[aria-pressed=true]').textContent;
+      launch.firstChild.textContent = studyMode === 'card' ? '开始学习' : '开始' + label;
+    }
+    const masks = h('div', { class: 'seg', role: 'group', 'aria-label': '遮挡自测' }, hideW, hideM);
+    const listEye = h('button', { type: 'button', class: 'icon-btn bare desk-only', title: '遮中文、遮英文或全部显示',
+      'aria-label': '切换遮挡', onclick: () => {
+        const off = !lookup.hideMeaning && !lookup.hideWord;
+        lookup.hideWord = !off && !lookup.hideWord;
+        lookup.hideMeaning = off;
+        render();
+      } }, icon('eye'));
+    const topbar = h('header', { class: 'topbar two-col desk-top' },
+      h('div', { class: 'crumb' }, makeSidebarToggle(), makeHomeBtn(),
+        h('h1', { class: 'desk-only' }, '雅思词汇真经'), crumbTitle, countEl),
+      listModes, h('div', { class: 'top-actions' }, reviewLink, printSheetLink, thumbBtn, masks,
+        h('a', { href: '#/mine', class: 'desktop-goal desk-only', title: '查看学习记录' }, progressRing(0,32), h('span')), listEye));
+    const listBar = h('div', { class: 'lookup-bar' }, listTitle,
+      h('div', { class: 'searchbox' }, icon('search', 'sm'), search), scopeSeg,
+      h('span', { class: 'spacer' }), topPager, sortSeg);
+    onLookupSlash = () => requestAnimationFrame(() => { search.focus(); search.select(); });
+    view.append(topbar, h('div', { class: 'page-pad' }, listBar, listHost, pager));
 
     onSidebarChapterPick = id => { lookup.chapter = id; lookup.scope = 'chapter'; lookup.page = 1; render(); };
     let timer;
@@ -4300,31 +4516,6 @@
       if (visibleRows.length) openDetail(visibleRows, 0, { maskWord: lookup.hideWord, maskMeaning: lookup.hideMeaning });
     });
 
-    function filtered() {
-      const q = lookup.query.trim().toLowerCase();
-      let base;
-      if (lookup.scope === 'all') base = S.words;
-      else if (lookup.scope === 'fav') { const f = S.favSet(); base = S.words.filter(w => f.has(w.id)); }
-      else if (lookup.scope === 'hard') base = S.hardWords();
-      else if (lookup.scope === 'leech') base = S.leechWords ? S.leechWords() : [];
-      else if (lookup.scope === 'note') base = S.words.filter(w => S.noteOf(w).trim());
-      else if (lookup.scope === 'custom') { const cs = S.customMeaningIds(); base = S.words.filter(w => cs.has(w.id)); }
-      else base = S.byChapter.get(lookup.chapter);
-      let rows = q ? base.filter(w => S.haystack(w).includes(q)) : [...base];
-      if (lookup.sort === 'az') {
-        rows.sort((a, b) => a.word.localeCompare(b.word));
-      } else if (lookup.sort === 'hard') {
-        const m = S.masteryMap(), score = w => m[w.id] === 'again' ? 0 : m[w.id] === 'vague' ? 1 : m[w.id] === 'good' ? 3 : 2;
-        rows.sort((a, b) => score(a) - score(b));
-      } else if (q) {
-        const rank = w => {
-          const forms = [w.word, ...S.altSpellingsOf(w)].map(word => word.toLowerCase());
-          return forms.includes(q) ? 0 : forms.some(x => x.startsWith(q)) ? 1 : forms.some(x => x.includes(q)) ? 2 : 3;
-        };
-        rows.sort((a, b) => rank(a) - rank(b));
-      }
-      return rows;
-    }
 
     let visibleRows = [];
     function render() {
@@ -4334,6 +4525,12 @@
       hideW.setAttribute('aria-pressed', String(lookup.hideWord));
       hideM.setAttribute('aria-pressed', String(lookup.hideMeaning));
       activeChapterId = lookup.scope === 'chapter' ? lookup.chapter : null;
+      view.dataset.scope = lookup.scope;
+      view.dataset.chapter = lookup.chapter;
+      search.placeholder = desktop.wide.matches ? '在词单中搜索' : '搜索英文、美式拼写、释义、搭配、例句或笔记…（/）';
+      listSort.value = lookup.sort;
+      listEye.setAttribute('aria-pressed', String(lookup.hideWord || lookup.hideMeaning));
+      setIcon(listEye, lookup.hideWord || lookup.hideMeaning ? 'eye-off' : 'eye');
       syncSidebar();
 
       if (lookup.scope === 'chapter' && lookup.chapter) {
@@ -4343,7 +4540,7 @@
       }
 
       const q = lookup.query.trim().toLowerCase();
-      const rows = filtered();
+      const rows = wordsInList(lookup);
       visibleRows = rows;
       const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
       lookup.page = Math.min(lookup.page, pages);
@@ -4364,6 +4561,10 @@
         reviewLink.firstChild.textContent = reviewLabels[lookup.scope];
       }
 
+      printList.href = printSheetLink.href;
+      listHeading.textContent = crumbTitle.textContent;
+      listCount.textContent = fmt(rows.length) + ' 词';
+      refreshLaunch();
       if (!rows.length) {
         topPager.hidden = true;
         listHost.replaceChildren(h('div', { class: 'list empty' },
@@ -4379,10 +4580,12 @@
       const tbody = h('tbody');
       slice.forEach((w, i) => {
         const note = S.noteOf(w).trim(), groups = S.meaningGroups(w), st = m[w.id] || '';
+        const collocation = desktop.wide.matches && S.collocationsOf(w)[0]?.en;
+        const usage = collocation && (!note || (lookup.scope !== 'note' && S.isBundledNote(w) && !q)) ? collocation : note;
         const editM = h('button', { type: 'button', class: 'edit-inline', 'aria-label': maskRowEn ? '编辑当前词释义' : '编辑 ' + w.word + ' 释义', title: '编辑释义',
-          onclick: e => { e.stopPropagation(); openMeaningEditor(w, () => render(), { maskWord: maskRowEn }); } }, icon('edit'));
+          onclick: e => { e.stopPropagation(); openMeaningEditor(w, refreshEdits, { maskWord: maskRowEn }); } }, icon('edit'));
         const editN = h('button', { type: 'button', class: 'edit-inline', 'aria-label': maskRowEn ? '编辑当前词笔记' : '编辑 ' + w.word + ' 笔记', title: note ? '编辑笔记' : '添加笔记',
-          onclick: e => { e.stopPropagation(); openNoteEditor(w, () => render(), { maskWord: maskRowEn }); } }, icon('edit'));
+          onclick: e => { e.stopPropagation(); openNoteEditor(w, refreshEdits, { maskWord: maskRowEn }); } }, icon('edit'));
         const chChip = showChapterChip ? h('button', { type: 'button', class: 'ch-chip', title: '仅查看该章词表',
           onclick: e => { e.stopPropagation(); lookup.chapter = w.chapter; lookup.scope = 'chapter'; lookup.page = 1; render(); } },
           pad2(S.chapterNo.get(w.chapter)) + ' ' + S.chapterName.get(w.chapter)) : null;
@@ -4413,20 +4616,36 @@
           h('td', { class: 'm' }, h('div', { class: 'cell-inline' },
             h('span', { class: 'txt' }, groups.length ? groups.map((g, k) => [k ? '　' : '', g.pos ? h('span', { class: 'pos' }, g.pos) : null, highlight(g.text, q)]) : '—'), editM)),
           h('td', { class: 'note' }, h('div', { class: 'cell-inline' },
-            note ? h('span', { class: 'note-txt' }, highlight(note, q)) : h('span', { style: 'color:var(--faint);font-size:.8rem' }, '—'), editN)),
-          h('td', { class: 'f' }, favButton(w, '', null, { maskWord: maskRowEn })),
+            usage ? h('span', { class: 'note-txt' }, highlight(usage, q))
+              : h('span', { style: 'color:var(--faint);font-size:.8rem' }, '—'), editN)),
+          h('td', { class: 'f' }, favButton(w, '', () => { if (lookup.scope === 'fav') render(); }, { maskWord: maskRowEn })),
           h('td', { class: 'go' }, icon('right', 'sm')));
+        if (desktop.wide.matches) {
+          tr.querySelector('.n').remove();
+          const wordCell = tr.querySelector('.w'), pronunciation = tr.querySelector('.a');
+          pronunciation.append(h('small', { lang: 'en' }, w.ipa || ''));
+          wordCell.after(pronunciation);
+          wordCell.querySelector('small').replaceChildren(...[matchAlt, chChip].filter(Boolean));
+        }
         tbody.append(tr);
       });
       listHost.replaceChildren(h('div', { class: 'list' + (lookup.hideMeaning ? ' mask-m' : '') + (lookup.hideWord ? ' mask-w' : '') },
         h('table', null,
           h('caption', { class: 'sr-only' }, '词汇表'),
-          h('thead', null, h('tr', null,
+          desktop.wide.matches ? h('colgroup', null,
+            S.opts.thumbs ? h('col', { style: 'width:62px' }) : null,
+            h('col', { style: 'width:' + (S.opts.thumbs ? 'calc(29% - 62px)' : '29%') }),
+            h('col', { style: 'width:20%' }), h('col', { style: 'width:22%' }),
+            h('col'), h('col', { style: 'width:40px' }), h('col', { style: 'width:27px' })) : null,
+          h('thead', null, h('tr', null, desktop.wide.matches ? [
+            h('th', { colspan: S.opts.thumbs ? 2 : 1 }, '单词'), h('th', null, '发音'), h('th', null, '中文释义'),
+            h('th', null, '常用搭配 / 笔记'), h('th', { colspan: 2 }, h('span', { class: 'sr-only' }, '操作'))
+          ] : [
             h('th', null, '#'),
             S.opts.thumbs ? h('th', null, '配图') : null,
             h('th', null, h('span', { class: 'sr-only' }, '发音')),
             h('th', null, '单词'), h('th', null, '中文释义'), h('th', null, '笔记'),
-            h('th', null, h('span', { class: 'sr-only' }, '收藏')), h('th', null, h('span', { class: 'sr-only' }, '详情')))),
+            h('th', null, h('span', { class: 'sr-only' }, '收藏')), h('th', null, h('span', { class: 'sr-only' }, '详情'))])),
           tbody)));
 
       const toTop = () => listHost.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -4450,11 +4669,16 @@
         pager.replaceChildren();
       }
     }
+    function refreshEdits() {
+      desktop.refreshNotes();
+      render();
+    }
     render();
-    lookupRender = render;
-    onExternalSync = () => render();
+    lookupRender = mutated => mutated ? refreshEdits() : render();
+    desktop.wide.addEventListener('change', render);
+    onExternalSync = refreshEdits;
     onRatingUndone = () => render();
-    return () => { clearTimeout(timer); lookupRender = null; onLookupSlash = null; };
+    return () => { desktop.wide.removeEventListener('change', render); clearTimeout(timer); lookupRender = null; onLookupSlash = null; };
   };
 
   // ================= DETAIL DIALOG (HISTORY BACK STACK + SEQUENTIAL AUTOSAVE + ANTI-SPOILER) =================
@@ -4759,7 +4983,7 @@
     saveNoteIfDirty(true).finally(() => {
       const mutated = detailMutated;
       detailMutated = false;
-      lookupRender?.();
+      lookupRender?.(mutated);
       onDetailClosed?.(mutated);
     });
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
@@ -4812,7 +5036,7 @@
     editorDlg.showModal();
   }
 
-  routes.mine = () => {
+  routes.mine = (params = {}) => {
     activeChapterId = null;
     syncSidebar();
     const refreshMine = () => route(true);
@@ -4833,6 +5057,7 @@
         navigate: hash => { if (location.hash === hash) route(); else location.hash = hash; },
         refreshMine
       });
+      if (params.settings) requestAnimationFrame(desktop.showSettings);
       return;
     }
     view.append(h('div', { class: 'page-pad' }, h('p', null, '正在读取学习数据…')));
@@ -4962,14 +5187,17 @@
   const themeBtn = document.getElementById('theme');
   function syncThemeBtn() {
     const dark = document.documentElement.dataset.theme === 'dark';
-    document.documentElement.style.background = dark ? '#101714' : '';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101714' : '#f6f5f0');
+    const wide = window.matchMedia('(min-width: 961px)').matches;
+    const themeColor = wide ? (dark ? '#0e1726' : '#dcecff') : (dark ? '#101714' : '#f6f5f0');
+    document.documentElement.style.background = dark ? themeColor : '';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', themeColor);
     document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', dark ? 'black-translucent' : 'default');
     themeBtn.setAttribute('aria-pressed', String(dark));
     themeBtn.setAttribute('aria-label', dark ? '切换日间模式' : '切换夜间模式');
     themeBtn.title = dark ? '切换日间模式' : '切换夜间模式';
   }
   syncThemeBtn();
+  window.matchMedia('(min-width: 961px)').addEventListener('change', syncThemeBtn);
   function toggleTheme() {
     const root = document.documentElement;
     const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -5032,6 +5260,7 @@
       openSpotlight: () => openSpotlight(),
       navigate: hash => { if (location.hash === hash) route(); else location.hash = hash; }
     });
+    desktop = window.CijianDesktop.create({ h, icon, makeSidebarToggle, themeBtn, sfxBtn, view });
     syncSidebar();
     syncStorageBanner();
     route();

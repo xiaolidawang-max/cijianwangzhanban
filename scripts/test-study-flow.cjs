@@ -26,6 +26,9 @@ async function run() {
       window.CijianStore.saveOpts();
     });
     const start = await snapshot();
+    assert.deepEqual(await page.locator('.reading-modes button').allTextContents(), ['精读', '听读', '拼写', '测试']);
+    assert.equal(await page.locator('.desk-tree .entry').count(), 240);
+    await page.setViewportSize({ width: 900, height: 720 });
     const modes = page.locator('.mode-trigger');
     const more = page.locator('.top-more-btn');
     await modes.click();
@@ -36,6 +39,7 @@ async function run() {
     await press('3');
     await press('Escape');
     assert.equal(await page.evaluate(() => document.activeElement.matches('.mode-trigger')), true);
+    await page.setViewportSize({ width: 1280, height: 720 });
     await more.click();
     await press('1');
     await press('ArrowRight');
@@ -155,7 +159,7 @@ async function run() {
     await page.reload();
     await checkTarget('oxygen');
     assert.deepEqual(await snapshot(), expected);
-    await page.locator('.plan-trigger').click();
+    await page.locator('.desktop-goal').click();
     await page.locator('[name="goal"][value="50"]').check();
     await page.locator('.study-plan [type="submit"]').click();
     assert.match(await page.locator('.sprint-today').textContent(), /\/ 50$/);
@@ -171,7 +175,7 @@ async function run() {
     await checkTarget('crust');
     assert.equal((await snapshot()).snap.cleared.length, 0);
     await press('h');
-    await page.locator('.plan-trigger').click();
+    await page.locator('.desktop-goal').click();
     await page.locator('[name="size"][value="15"]').check();
     await page.locator('.study-plan [type="submit"]').click();
     for (let i = 0; i < 15; i++) await press('3');
@@ -197,13 +201,11 @@ async function run() {
     await press('Shift+Tab');
     assert.equal(await page.evaluate(() => document.activeElement.matches('.exam-input')), false);
     await page.locator('.exam-input').fill('draft');
-    await page.locator('.mode-trigger').click();
-    await page.getByRole('button', { name: '拼写听写', exact: true }).click();
+    await page.locator('.reading-modes [data-kind=typing]').click();
     await page.getByRole('button', { name: '盲打听写', exact: true }).click();
     assert.equal(await page.locator('.exam-input').inputValue(), 'draft');
     console.log('PASS  Keyboard navigation and preserved draft in guided and exam typing');
-    await page.locator('.mode-trigger').click();
-    await page.getByRole('button', { name: '词卡精读', exact: true }).click();
+    await page.locator('.reading-modes [data-kind=card]').click();
     await head.waitFor();
     for (const width of [320, 390, 768, 769, 960, 961, 1024, 1201, 1366, 1440]) {
       await page.setViewportSize({ width, height: 800 });
@@ -212,12 +214,15 @@ async function run() {
     }
     console.log('PASS  Layout at 320–1440px');
     await press('s');
-    await page.locator('#nav-fav-link').click();
+    await page.locator('.sources').getByText('词单').click();
+    await page.locator('.smart [data-key=fav]').click();
+    await page.locator('.list-title .primary').click();
     await page.waitForSelector('.card .fav[aria-pressed="true"]');
     await press('s');
     await page.locator('.empty-card').waitFor();
     assert.equal(await page.locator('#nav-fav').textContent(), '');
-    await page.locator('.sch-item').first().click();
+    await page.locator('.sources').getByText('章节').click();
+    await page.locator('.ch-words .entry').first().click();
     await checkTarget('atmosphere');
     assert.equal(await page.locator('.side-nav [aria-current="page"]').getAttribute('data-route'), 'study');
     for (const width of [320, 390, 769, 961, 1366]) {

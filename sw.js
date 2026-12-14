@@ -1,5 +1,5 @@
 /* 词间 · 主应用与独立词表随同一次发布更新，图文和发音按访问缓存。 */
-const SHELL_CACHE = 'cijian-app-shell-v42';
+const SHELL_CACHE = 'cijian-app-shell-v45';
 const MEDIA_CACHE_MAX_ENTRIES = 1200;
 const ROOT = new URL('./', self.location.href);
 
@@ -11,14 +11,21 @@ const CORE_SHELL_URLS = [
   './app/app.css?v=42',
   './app/ui-responsive.css?v=42',
   './app/reading.css?v=42',
+  './app/desktop.css?v=44',
+  './app/desktop.js?v=45',
+  './app/illustrated.css?v=45',
+  './app/illustrated-data.js?v=45',
+  './app/illustrated.js?v=45',
+  './app/morning.svg',
+  './app/desktop-icon.svg',
   './app/ui-cockpit.css?v=42',
   './app/updates.js?v=42',
-  './app/store.js?v=42',
+  './app/store.js?v=44',
   './app/learning-engine.js?v=42',
   './app/ui-spotlight.js?v=42',
-  './app/ui-cockpit.js?v=42',
+  './app/ui-cockpit.js?v=44',
   './app/ui-touch-a11y.js?v=42',
-  './app/app.js?v=42',
+  './app/app.js?v=45',
   './app/personal-edits.js?v=42',
   './app/lexicon-data.json?v=42',
   './app/zh-audio-manifest.js?v=42',

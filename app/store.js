@@ -203,7 +203,7 @@
 
   const DEFAULT_OPTS = Object.freeze({
     zh: true, autoSpeak: 'en', gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
-    sidebar: true, rail: false, thumbs: false, dailyGoal: 30,
+    sidebar: true, rail: false, thumbs: typeof matchMedia === 'function' && matchMedia('(min-width: 961px)').matches, dailyGoal: 30,
     hideWord: false, hideMeaning: false, sfx: true, sfxStyle: 'topre', sfxVolume: 0.75,
     typingStyle: 'guided', clozeStyle: 'choice', sprintSize: 20,
     theaterChapters: []
