@@ -1971,6 +1971,7 @@
     }
     const onAudioLayout = () => {
       placeAudioControls(stage.querySelector('.card'));
+      placeQuizFeedback();
       positionProgress();
       const heading = stage.querySelector('.headword-row #headword');
       if (heading) heading.style.setProperty('--word-em', wordWidthEm(heading.textContent));
@@ -2393,7 +2394,9 @@
         : 'w=' + encodeURIComponent(w.id)) + modeSuffix();
       // Only this tab remembers the open picture group. A due deck must not replace it.
       const studyLink = document.querySelector('[data-mnav="study"]');
-      if (studyLink) studyLink.setAttribute('href', mode === 'illustrated' ? '#/study?' + q : '#/study');
+      const resume = mode === 'illustrated' ? '#/study?' + q : '#/study';
+      if (studyLink) studyLink.setAttribute('href', resume);
+      desktop.chapterLink(resume);
       try { history.replaceState(null, '', '#/study?' + q); } catch (_) {}
     }
 
@@ -3201,6 +3204,22 @@
       }
     }
 
+    // On desktop, keep both choices and the explanation beside one another.
+    // Reuse the image and controls when the browser crosses the layout breakpoint.
+    function placeQuizFeedback() {
+      const body = stage.querySelector('.question .quiz-body');
+      const feedback = body?.querySelector('.contrast-card');
+      if (!feedback) return;
+      const picture = body.querySelector('.art-frame');
+      if (wideCardMQ.matches) {
+        body.append(feedback);
+        feedback.querySelector('.is-target').append(picture);
+      } else {
+        body.append(picture);
+        body.querySelector('.quiz-left').append(feedback);
+      }
+    }
+
     function renderQuiz() {
       if (!quizPool.length) {
         stage.replaceChildren(h('div', { class: 'empty-card' },
@@ -3339,6 +3358,7 @@
                 }
               },
                 img ? h('img', { src: img, alt: '配图提示', decoding: 'async' }) : h('span', { class: 'noimg' }, '暂无配图'))))), footer));
+      if (wrongBar && wideCardMQ.matches) placeQuizFeedback();
     }
 
     // ================= CONTEXT & COLLOCATION CLOZE ENGINE (4-CHOICE & IELTS EXAM GAP-FILL) =================
@@ -4105,7 +4125,8 @@
         mode === 'typing' ? h('div', { class: 'typing-example-head' }, h('b', null, '双语例句'),
           h('button', { type: 'button', class: 'btn quiet typing-return', onclick: () => {
             focusActiveTypingControl();
-            headBlock.scrollIntoView({ block: 'start', behavior: 'instant' });
+            if (wideCardMQ.matches) copyMain.scrollTo({ top: 0, behavior: 'instant' });
+            else headBlock.scrollIntoView({ block: 'start', behavior: 'instant' });
           } }, '回到拼写 ↑')) : null,
         examples.slice(0, 2).map(ex => h('blockquote', { class: 'example' },
           h('p', { class: 'en', lang: 'en' }, renderMaskedText(ex.en, w, maskMode)),

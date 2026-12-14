@@ -301,8 +301,21 @@
     const nextSprint = curSprint === 0 ? 15 : curSprint === 15 ? 20 : curSprint === 20 ? 30 : 0;
     const canUndo = typeof S.canUndoRating === 'function' && S.canUndoRating();
 
+    const pictures = window.CijianIllustratedData;
+    const canShowPictures = matchMedia('(min-width:961px)').matches && pictures?.groups?.length &&
+      window.CijianIllustrated?.hasChapter(pictures.chapter);
     const cmds = [
       { id: 'mode-card', name: '词卡精读模式', sub: '一词一画、高频搭配、双语例句与熟悉度标记', keys: 'card study 词卡 精读 学习 首页 home', ic: 'book', run: () => navigateTo('#/study?mode=card' + chParam) },
+      ...(canShowPictures ? [{
+        id: 'mode-illustrated', name: '第一章图解词卡',
+        sub: '自然地理 · ' + pictures.groups.length + ' 组配图、发音和例句',
+        keys: '图解 图解词卡 看图猜词 第一章图解 图片词卡 illustrated', ic: 'image',
+        run: () => {
+          const id = savedPos?.chapter === pictures.chapter && S.byId.get(savedPos.id)?.chapter === pictures.chapter
+            ? savedPos.id : pictures.groups[0].cards.find(c => c.id).id;
+          navigateTo('#/study?w=' + encodeURIComponent(id) + '&mode=illustrated');
+        }
+      }] : []),
       { id: 'mode-cloze', name: '语境挖空训练（Cloze）', sub: '结合真题搭配与双语例句进行语境填空回忆', keys: 'cloze blank 挖空 语境 填空 例句 c', ic: 'cloze', run: () => navigateTo('#/study?mode=cloze' + chParam) },
       { id: 'mode-typing', name: '拼写听写训练', sub: '支持跟打导学、机考盲打与字符级拼写病因诊断', keys: 'typing dictation 拼写 听写 打字 盲打 t', ic: 'keyboard', run: () => navigateTo('#/study?mode=typing' + chParam) },
       { id: 'mode-quiz', name: '四选一词汇速测', sub: '同章同词性智能干扰项与错题对比辨析', keys: 'quiz test 四选一 测验 速测 选择题 q', ic: 'quiz', run: () => navigateTo('#/study?mode=quiz' + chParam) },
@@ -824,7 +837,10 @@
           const idx = Math.max(0, list.findIndex(x => x.id === w.id));
           hooks.openDetailWord(w, list, idx);
         } else {
-          navigateTo('#/study?w=' + encodeURIComponent(w.id));
+          const keepPictures = matchMedia('(min-width:961px)').matches &&
+            document.querySelector('.workspace[data-mode="illustrated"] .pic-page') &&
+            window.CijianIllustrated?.hasChapter(w.chapter);
+          navigateTo('#/study?w=' + encodeURIComponent(w.id) + (keepPictures ? '&mode=illustrated' : ''));
         }
       }
     }

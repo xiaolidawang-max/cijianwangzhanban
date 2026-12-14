@@ -455,3 +455,78 @@ dialog.pic-dialog { width:min(796px,94vw); max-height:91dvh; border:none; paddin
   .pic-page .pic-art-wrap .pic-zoom { width:34px; height:34px; top:5px; right:5px; }
   .pic-page .pic-art-wrap .pic-sequence { top:7px; left:6px; padding:0 6px; height:22px; }
 }
+
+.pic-pager .pic-center { display:contents; }
+.pic-pager .pic-row-jump { display:none; }
+/* Fit a complete desktop row between the chapter header and group controls. */
+@media screen and (min-width:961px) {
+  .pic-page {
+    --width-limit:min(292px,calc((100cqi - 3 * var(--gap)) / 4));
+    --slot:min(var(--width-limit),max(192px,calc(100dvh - 451px)));
+    --cap:185px;
+  }
+  .pic-page .pic-grid {
+    width:calc(100% + 24px); padding:13px 12px; margin-block:-13px;
+    max-height:calc(var(--slot) + var(--cap) + 26px);
+    overflow:auto; scrollbar-width:none; scroll-snap-type:y mandatory; scroll-padding-block:13px;
+  }
+  .pic-page .pic-card { scroll-snap-align:start; }
+  .pic-page .pic-grid:is([data-count="5"],[data-count="6"]) {
+    max-width:calc(3 * var(--slot) + 2 * var(--gap) + 25px);
+  }
+  .pic-page .pic-grid[data-count="4"] { max-width:none; }
+  .pic-page .pic-pager { position:static; background:none; }
+  .pic-pager .pic-center { display:flex; align-items:center; justify-content:center; gap:8px; }
+  .pic-page .pic-row-jump:not([hidden]) {
+    display:inline-flex; gap:5px; align-items:center; justify-content:center;
+    min-height:36px; padding:0 12px; font-size:13px; font-weight:580; white-space:nowrap;
+    background:var(--paper); color:var(--accent-2); border:1px solid var(--line); border-radius:24px;
+  }
+  .pic-page .pic-row-jump:hover { background:var(--soft); border-color:var(--accent); }
+  .pic-page .pic-row-jump .i { width:16px; height:16px; }
+  .pic-page .pic-row-jump[data-up] .i { transform:rotate(180deg); }
+  .pic-index .pic-link:focus-visible { outline-offset:-2px; background:var(--soft); }
+  @container picture-stage (max-width:899px) {
+    .pic-page { --width-limit:min(292px,calc((100cqi - 2 * var(--gap)) / 3)); }
+    .pic-page .pic-grid[data-count="4"] { max-width:calc(2 * var(--slot) + var(--gap) + 25px); }
+    .pic-page .pic-header { grid-template-columns:minmax(0,1fr) minmax(0,39cqi) minmax(0,1fr); gap:5px; }
+    .pic-header .pic-title { grid-column:2; grid-row:1; max-width:100%; }
+    .pic-header .pic-tools { grid-column:3; grid-row:1; }
+    .pic-page .pic-title h2 { font-size:23px; }
+    .pic-page .pic-title p { margin-top:3px; }
+    .pic-page .pic-pager:has(.pic-row-jump:not([hidden])) progress { display:none; }
+  }
+  @media (max-height:855px) {
+    .workspace[data-mode=illustrated] .study-stage { padding-top:14px; }
+    .pic-page { gap:clamp(12px,2.3dvh,19px); }
+    .pic-page .pic-pager { padding:9px 0 11px; }
+  }
+  @media (max-height:690px) {
+    .workspace[data-mode=illustrated] .study-stage { padding-top:7px; }
+    .pic-page { --slot:min(var(--width-limit),max(183px,calc(100dvh - 401px))); --cap:164px; --picture-pad:10px; gap:12px; }
+    .pic-page .pic-header .pic-title h2 { font-size:22px; }
+    .pic-page .pic-header .pic-title p { margin-top:2px; font-size:13px; line-height:1.4; }
+    .pic-page .pic-caption,.pic-page .pic-question { padding:6px 3px 0; }
+    .pic-page .pic-head { min-height:33px; }
+    .pic-page .pic-head .pic-name { font-size:min(26px,calc((100cqi - 42px) / var(--pic-em))); }
+    .pic-page .pic-caption .pic-phonetic { font-size:14px; line-height:1.4; margin-top:1px; }
+    .pic-page .pic-caption .pic-definition { margin:2px 0 4px; min-height:33px; }
+    .pic-page .pic-caption .pic-cue { font-size:12.5px; line-height:1.4; padding-top:5px; }
+    .pic-page .pic-back .pic-usage { margin-block:7px; }
+    .pic-page .pic-back .pic-usage h4:not(:first-child) { margin-top:7px; }
+    .pic-page .pic-pager { padding:5px 0 8px; }
+  }
+  @media (max-height:575px) {
+    .workspace[data-mode=illustrated] { --topbar-h:58px; }
+    .workspace[data-mode=illustrated] .study-stage { padding-top:0; }
+    .pic-page { gap:9px; }
+    .pic-page .pic-pager { margin-top:-4px; padding:2px 0; }
+    .pic-pager :is(.pic-prev,.pic-next) span { height:36px; width:36px; }
+  }
+  @media (max-height:530px) {
+    .pic-page .pic-pager {
+      position:sticky; bottom:4px; border-radius:24px;
+      background:color-mix(in srgb,var(--paper) 92%,transparent); backdrop-filter:blur(12px);
+    }
+  }
+}

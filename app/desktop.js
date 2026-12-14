@@ -68,7 +68,7 @@
       const label = tree.querySelectorAll('.ch-label')[S.chapterNo.get(id) - 1];
       if (!label) return;
       const panel = h('div', { class: 'ch-words' }, S.byChapter.get(id).map((word, i) =>
-        h('a', { class: 'entry', href: '#/study?w=' + encodeURIComponent(word.id), 'data-word': word.id,
+        h('a', { class: 'entry', href: '#/study?w=' + encodeURIComponent(word.id), 'data-word': word.id, title: word.word,
           onclick: e => {
             if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return;
             if (reader?.select(word, i)) e.preventDefault();
@@ -186,6 +186,7 @@
         }, icon(glyph), name)));
     }
     return { wide, sync, picker, showSettings,
+      chapterLink(href) { tabs.firstElementChild.setAttribute('href', href); },
       setReader(value) { reader = value; if (!reader) section = ''; },
       refreshNotes
     };

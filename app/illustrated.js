@@ -58,7 +58,8 @@
 
   function create({ stage, h, icon, favButton, wordWidthEm, playWord, toast, swipe,
     openLightbox, openDetail, select, note, switchMode }) {
-    let group = -1, active, guessing = false, unbind, picker, root, playlist;
+    let group = -1, active, guessing = false, unbind, picker, root, playlist, rowObserver;
+    const wide = matchMedia('(min-width:961px)');
     let run = 0, playing = null, playingGroup = false, aheadTimer;
     function prepareNext(index, direction) {
       clearTimeout(aheadTimer);
@@ -91,7 +92,7 @@
     }
     // Phones show a vertical stack. Follow the card being read once scrolling settles.
     // Wide rows, the directory and group playback keep their explicit selection.
-    let settleTimer;
+    let settleTimer, rowTimer;
     const singleColumn = () => stage.clientWidth < 507 && matchMedia('(max-width: 960px)').matches;
     function readingBounds() {
       const top = Math.max(0, document.querySelector('.study-top')?.getBoundingClientRect().bottom || 0);
@@ -102,6 +103,7 @@
     }
     function followVisible() {
       clearTimeout(settleTimer);
+      if (wide.matches) { followRow(); return; }
       if (!singleColumn() || !root?.isConnected || playingGroup || playing || document.hidden ||
           document.querySelector('dialog[open]')) return;
       const { top, bottom } = readingBounds();
@@ -118,9 +120,61 @@
       clearTimeout(settleTimer);
       if (singleColumn() && !playingGroup) settleTimer = setTimeout(followVisible, 145);
     }
+    // Large groups can fill a second row on laptops. Keep the page controls stationary.
+    function syncRows() {
+      if (!root?.isConnected) return;
+      const grid = root.querySelector('.pic-grid');
+      const jump = root.querySelector('.pic-row-jump');
+      if (!jump) return;
+      jump.hidden = !wide.matches || grid.scrollHeight <= grid.clientHeight + 8;
+      if (jump.hidden) return;
+      const up = grid.scrollTop > (grid.scrollHeight - grid.clientHeight) / 2;
+      const items = [...grid.children];
+      const first = items.filter(el => el.offsetTop === items[0].offsetTop).length;
+      const label = (up ? '上排 ' : '下排 ') + (up ? first : items.length - first) + ' 张';
+      if (jump.title === label) return;
+      jump.title = label;
+      jump.setAttribute('aria-label', '查看' + label + '词卡');
+      jump.toggleAttribute('data-up', up);
+      jump.replaceChildren(label, icon('down', 'sm'));
+    }
+    function followRow() {
+      clearTimeout(rowTimer);
+      if (!wide.matches || !root?.isConnected || playingGroup || playing || document.hidden ||
+          document.querySelector('dialog[open]')) return;
+      const grid = root.querySelector('.pic-grid');
+      if (grid.scrollHeight <= grid.clientHeight + 8) return;
+      const start = grid.firstElementChild.offsetTop + grid.scrollTop;
+      const visible = node => node && Math.abs(node.offsetTop - start) < grid.clientHeight / 2;
+      if (visible(nodes.get(active))) return;
+      const row = [...nodes].find(([c, node]) => visible(node) && word(c));
+      if (row) focusCard(row[0], true);
+    }
+    function onRowScroll() {
+      syncRows();
+      clearTimeout(rowTimer);
+      if (wide.matches && !playingGroup) rowTimer = setTimeout(followRow, 130);
+    }
+    function moveRow(up) {
+      stop();
+      const grid = root.querySelector('.pic-grid');
+      const first = grid.firstElementChild;
+      const next = up ? first : [...grid.children].find(n => n.offsetTop > first.offsetTop);
+      if (!next) return;
+      grid.scrollTop = up ? 0 : grid.scrollHeight;
+      const item = [...nodes].find(([, n]) => n === next);
+      if (item) focusCard(item[0], true);
+      syncRows();
+    }
     function keepVisible(c) {
       const node = nodes.get(c);
       if (!node || !node.isConnected) return;
+      const grid = node.parentElement;
+      if (wide.matches && grid.scrollHeight > grid.clientHeight + 8) {
+        grid.scrollTop = node.offsetTop - grid.firstElementChild.offsetTop;
+        syncRows();
+        if (grid.getBoundingClientRect().bottom <= innerHeight + 1) return;
+      }
       const box = node.getBoundingClientRect();
       const { top, bottom } = readingBounds();
       if (box.top >= top - 2 && box.bottom <= bottom + 2) return;
@@ -352,6 +406,11 @@
         oninput: () => showTopic(category, input.value),
         onkeydown: e => {
           if (e.isComposing) return;
+          if (wide.matches && e.key === 'ArrowDown' && rows.querySelector('.pic-link')) {
+            e.preventDefault();
+            rows.querySelector('.pic-link').focus();
+            return;
+          }
           if (e.key === 'Enter' && input.value.trim()) { e.preventDefault(); rows.querySelector('.pic-link')?.click(); }
           if (e.key === 'Escape' && input.value) {
             e.preventDefault();
@@ -420,7 +479,15 @@
       document.body.append(dialog);
       dialog.showModal();
       const currentTopic = topics.children[groups[group].topic];
-      currentTopic.focus({ preventScroll: true });
+      (wide.matches ? input : currentTopic).focus({ preventScroll: true });
+      rows.addEventListener('keydown', e => {
+        if (!wide.matches || e.isComposing || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+        const row = e.target.closest('.pic-link');
+        if (!row) return;
+        e.preventDefault();
+        const next = e.key === 'ArrowUp' ? row.previousElementSibling || input : row.nextElementSibling;
+        next?.focus();
+      });
       currentTopic.scrollIntoView({ inline: 'center', block: 'nearest' });
       rows.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
     }
@@ -475,9 +542,25 @@
         index.focus({ preventScroll: true });
       });
       halt.hidden = true;
-      return h('nav', { class: 'pic-pager', 'aria-label': '切换词组' }, prev, index, halt, next);
+      const rowJump = button('row-jump', '查看下一排词卡', () => moveRow(rowJump.hasAttribute('data-up')));
+      rowJump.hidden = true;
+      return h('nav', { class: 'pic-pager', 'aria-label': '切换词组' }, prev,
+        h('div', { class: 'pic-center' }, index, halt, rowJump), next);
     }
 
+    function onBackdrop(e) {
+      if (!root?.isConnected) return;
+      const background = wide.matches ? '.study-stage, .pic-page, .pic-grid, .pic-pager, .pic-header, .pic-center'
+        : '.pic-page, .pic-grid';
+      if (!e.target.matches(background)) return;
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && root.contains(selection.anchorNode)) return;
+      const currentCard = active;
+      for (const [item, node] of nodes) {
+        if (node.classList.contains('is-back')) flip(item, false);
+      }
+      if (active !== currentCard) focusCard(currentCard, true);
+    }
     function draw(w, dir) {
       const idx = byWord.get(w?.id) ?? 0;
       if (idx === group && root?.isConnected && !dir && root.classList.contains('is-guessing') === guessing) {
@@ -507,16 +590,23 @@
             h('h2', { id: 'pic-title' }, g.name), h('p', null, g.hint)),
           h('div', { class: 'pic-tools' }, guess, playlist)),
         grid, pager());
-      root.addEventListener('click', e => {
-        if (e.target !== grid && e.target !== root) return;
-        for (const [item, node] of nodes) if (node.classList.contains('is-back')) flip(item, false);
-      });
+      stage.addEventListener('click', onBackdrop);
       root.dataset.direction = dir || 'next';
+      rowObserver?.disconnect();
+      clearTimeout(rowTimer);
       stage.replaceChildren(root);
+      if (g.cards.length > 3) {
+        grid.addEventListener('scroll', onRowScroll, { passive: true });
+        if (window.ResizeObserver) {
+          rowObserver = new ResizeObserver(syncRows);
+          rowObserver.observe(grid);
+        }
+        syncRows();
+      }
       window.addEventListener('scroll', onScroll, { passive: true });
       syncPlayback();
       unbind = swipe?.(grid, { onPrev: () => goTo(group - 1), onNext: () => goTo(group + 1) });
-      if (!dir && active !== g.cards[0] && matchMedia('(max-width: 960px)').matches) {
+      if (!dir && active !== g.cards[0]) {
         const currentRoot = root;
         requestAnimationFrame(() => { if (currentRoot === root && currentRoot.isConnected) keepVisible(active); });
       }
@@ -533,6 +623,10 @@
       const entry = word(active);
       if (k === 'arrowleft' || k === 'arrowright') goTo(group + (k === 'arrowleft' ? -1 : 1));
       else if (e.repeat) return;
+      else if (wide.matches && (k === 'arrowup' || k === 'arrowdown') &&
+               !root.querySelector('.pic-row-jump').hidden && !e.target.closest('.pic-back')) {
+        moveRow(k === 'arrowup');
+      }
       else if (k === 'enter') flip(active);
       else if (k === 'h') toggleGuess();
       else if (k === ' ') entry ? listen(active) : toast('这张补充卡暂无词间录音');
@@ -544,6 +638,9 @@
       e.preventDefault();
     }
     function leave() {
+      stage.removeEventListener('click', onBackdrop);
+      clearTimeout(rowTimer);
+      rowObserver?.disconnect();
       clearTimeout(settleTimer);
       window.removeEventListener('scroll', onScroll);
       clearTimeout(aheadTimer);
