@@ -852,6 +852,8 @@
     }
 
     const inPictures = () => !!document.querySelector('.workspace[data-mode="illustrated"] .pic-page');
+    const inListening = () => !!document.querySelector('.workspace.audio-study[data-mode="card"]');
+    const keepMode = () => inPictures() ? '&mode=illustrated' : inListening() ? '&mode=listen' : '';
     const rowPreviews = () => matchMedia('(max-width:960px)').matches || inContextPage();
     function previewResult(it, idx) {
       if (typeof hooks.openDetailWord !== 'function') return pick(it);
@@ -881,7 +883,7 @@
       }
       if (item.kind === 'chapter') {
         close();
-        navigateTo('#/study?c=' + encodeURIComponent(item.c.id) + (inPictures() ? '&mode=illustrated' : ''));
+        navigateTo('#/study?c=' + encodeURIComponent(item.c.id) + keepMode());
         return;
       }
       if (item.kind === 'word') {
@@ -893,8 +895,8 @@
           const idx = Math.max(0, list.findIndex(x => x.id === w.id));
           hooks.openDetailWord(w, list, idx);
         } else {
-          const keepPictures = inPictures() && window.CijianIllustrated?.hasChapter(w.chapter);
-          navigateTo('#/study?w=' + encodeURIComponent(w.id) + (keepPictures ? '&mode=illustrated' : ''));
+          const mode = inPictures() && !window.CijianIllustrated?.hasChapter(w.chapter) ? '' : keepMode();
+          navigateTo('#/study?w=' + encodeURIComponent(w.id) + mode);
         }
       }
     }
@@ -1056,7 +1058,7 @@
             h('span', { class: 'sp-tag' }, S.chapterName.get(w.chapter)),
             h('button', { type: 'button', class: 'sp2-alt-action', tabindex: '-1',
               title: rowPreviews() ? '直接进入学习' : '保留搜索结果，查看详情' },
-              rowPreviews() ? (inPictures() ? '图解' : '精读') : '详情'))
+              rowPreviews() ? (inPictures() ? '图解' : inListening() ? '听读' : '精读') : '详情'))
         );
       }));
 

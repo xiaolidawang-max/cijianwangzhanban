@@ -167,6 +167,35 @@ async function run() {
       await stopped();
       assert.equal(await today(), 1);
       console.log('PASS  Paused English or bilingual audio, theater handoff and counting once');
+
+      // A word can be heard without grading it. A pause stays on the same word.
+      await page.evaluate(() => window.eventsToPlay.push('pause'));
+      await page.locator('.reading-modes [data-kind=listen]').click();
+      await stopped();
+      assert.equal(await page.locator('.sprint-bar progress').getAttribute('value'), '2');
+      assert.equal(await page.locator('a.entry[aria-current] b').textContent(), 'hydrosphere');
+      await auto.click();
+      assert.match(await auto.textContent(), /暂停连播/);
+      assert.match(await page.locator('button.play').textContent(), /重听/);
+      await auto.click();
+      await stopped();
+      assert.match(await auto.textContent(), /继续连播/);
+      await word('hydrosphere');
+      await auto.click();
+      await page.locator('.sound-settings').click();
+      await stopped();
+      const sample = page.locator('.test-sound');
+      await page.evaluate(() => window.eventsToPlay.push('ended'));
+      await sample.click();
+      await stopped();
+      assert.equal(await today(), 1);
+      await page.locator('.resume-sound').click();
+      await page.waitForFunction(() => window.CijianStore.isPlaying);
+      await auto.click();
+      await stopped();
+      await page.locator('.reading-modes [data-kind=card]').click();
+      assert.equal(await page.locator('.sprint-bar progress').getAttribute('value'), '0');
+      console.log('PASS  Listening position, pause, settings preview and ungraded progress');
     });
     assert.deepEqual(errors, []);
   } finally {

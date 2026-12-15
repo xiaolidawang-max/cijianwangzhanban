@@ -97,11 +97,24 @@ async function phone(browser, width, height) {
   await betweenBars('.exam-input');
   await page.keyboard.type('s');
   assert.equal(await at('.exam-input').inputValue(), 'atmos');
+  const state = () => page.evaluate(() => JSON.stringify([CijianStore.masteryMap(), CijianStore.todayCount()]));
+  const beforeEmpty = await state();
+  await at('.exam-input').fill('');
+  await page.keyboard.press('Enter');
+  assert.equal(await state(), beforeEmpty, 'empty answer must not count as a mistake');
+  await at('.exam-input').fill('atmo');
+  await page.keyboard.press('F2');
+  await at('.typing-clue').waitFor();
+  assert.equal(await at('.exam-input').inputValue(), 'atmo');
+  assert.equal(await at('.typing-clue b').innerText(), 'a');
+  assert.equal(await state(), beforeEmpty);
   await tap('.typing-mode-bar button:first-child');
   const id = await page.evaluate(() => CijianStore.words.find(w => w.word === 'photosynthesis').id);
   await open('typing', id);
   await page.locator('.typing-slots .ch').nth(13).waitFor();
   await tap('.typing-meta .btn');
+  assert.equal(await page.locator('.typing-slots .ch.hint').count(), 1, 'a hint must not reveal the complete word');
+  assert.match(await at('.typing-meta').innerText(), /看答案/);
   assert.ok(await at('.typing-slots').evaluate(n => n.scrollWidth <= n.clientWidth + 1));
 
   await open('quiz');
@@ -116,6 +129,7 @@ async function phone(browser, width, height) {
       }));
     assert.ok(fit, 'Question type ' + i + ' overflows at ' + width);
     if (i === 1) {
+      assert.match(await at('.quiz-body .art-frame img').getAttribute('src'), /illustrations\//);
       const picture = await at('.quiz-body .art-frame').boundingBox();
       const choices = await at('.quiz-opts').boundingBox();
       assert.ok(picture.y + picture.height <= choices.y);
