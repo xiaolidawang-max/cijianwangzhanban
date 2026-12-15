@@ -4,8 +4,9 @@
   const S = window.CijianStore;
   const wide = matchMedia('(min-width: 961px)');
   const modes = [
-    ['card', '精读', 'book'], ['illustrated', '图解', 'image'], ['listen', '听读', 'headphones'],
-    ['typing', '拼写', 'keyboard'], ['quiz', '测试', 'test']
+    ['card', '精读', 'book'], ['illustrated', '图解', 'image'],
+    ['listen', '听读', 'headphones', '换词时自动朗读'], ['typing', '拼写', 'keyboard', '跟打或听写'],
+    ['cloze', '填空', 'cloze', '补全例句或搭配'], ['quiz', '测试', 'test', '选词、辨义或辨音']
   ];
   const review = [['due', '今日到期', 'spark'], ['hard', '生词本', 'bookmark'], ['leech', '顽固错词', 'flame']];
   const lists = [['all', '全部单词', 'list'], ...review.slice(1),
@@ -185,7 +186,7 @@
           type: 'button', 'data-kind': id, 'aria-pressed': 'false', onclick: () => onPick(id)
         }, icon(glyph), name)));
     }
-    return { wide, sync, picker, showSettings,
+    return { wide, modes, sync, picker, showSettings,
       chapterLink(href) { tabs.firstElementChild.setAttribute('href', href); },
       setReader(value) { reader = value; if (!reader) section = ''; },
       refreshNotes

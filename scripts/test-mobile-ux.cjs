@@ -45,10 +45,10 @@ async function phone(browser, width, height) {
   assert.equal(await page.evaluate(() => CijianStore.isPlaying), false);
   await page.locator('.pic-card').nth(1).evaluate(n => n.scrollIntoView({ block: 'center' }));
   await page.waitForFunction(() => location.hash.includes('ielts-00002'));
-  await tap('.mode-shortcut');
+  await tap('.reading-modes [data-kind=card]');
   await at('#headword').waitFor();
   assert.equal(await at('#headword').textContent(), 'hydrosphere');
-  await tap('.mode-shortcut');
+  await tap('.reading-modes [data-kind=illustrated]');
   await at('.pic-page').waitFor();
   await tap('.pic-next');
   await at('.pic-page[data-group="2"]').waitFor();
@@ -59,6 +59,25 @@ async function phone(browser, width, height) {
   await at('.pic-page[data-group="2"]').waitFor();
   assert.equal(page.url(), groupUrl);
 
+  await open('listen');
+  await tap('.mode-trigger');
+  assert.equal(await at('.mode-menu [aria-pressed=true]').getAttribute('data-pick'), 'listen');
+  assert.equal(await page.locator('.mode-menu .i-check:visible').count(), 1);
+  await page.keyboard.press('Escape');
+  await tap('.reading-modes [data-kind=card]');
+  assert.ok(!page.url().includes('mode=listen'));
+  assert.equal(await at('.reading-modes [data-kind=card]').getAttribute('aria-pressed'), 'true');
+
+  // Reopening the home page must restore the comparison, not its dictionary anchor.
+  await page.goto(url + '#/study?w=ielts-00023&mode=illustrated&pic=241');
+  await at('.pic-card.is-current[data-art="241"]').waitFor();
+  await page.goto(url);
+  await at('.pic-card.is-current[data-art="241"]').waitFor();
+  await tap('.pic-header [data-order=book]');
+  await page.goto(url + '#/study?w=seasonal&mode=illustrated&pic=368');
+  await at('.pic-card.is-current[data-art="368"]').waitFor();
+  await page.goto(url);
+  await at('.pic-card.is-current[data-art="368"]').waitFor();
   await open('typing');
   await tap('.typing-slots');
   await page.keyboard.type('at');

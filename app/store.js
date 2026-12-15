@@ -1891,6 +1891,10 @@
     if (data.pos && typeof data.pos === 'object' && !Array.isArray(data.pos) && data.pos.chapter && byChapter.has(data.pos.chapter)) {
       const cleanPos = { chapter: data.pos.chapter };
       if (typeof data.pos.id === 'string' && byId.has(data.pos.id)) cleanPos.id = data.pos.id;
+      if (cleanPos.id && (data.pos.mode === 'illustrated' || data.pos.pic)) {
+        cleanPos.mode = 'illustrated';
+        if (typeof data.pos.pic === 'string' && /^\d{1,5}$/.test(data.pos.pic)) cleanPos.pic = data.pos.pic;
+      }
       ls.set(POS_KEY, cleanPos);
     }
     if (data.theme === 'dark' || data.theme === 'light') {

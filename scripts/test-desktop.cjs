@@ -59,8 +59,8 @@ async function run() {
     await find('.eye-mask').click();
     assert.equal(await words.count(), 240);
     await find('.headword-row .fav').click();
-    await find('.top-more-btn').click();
-    await find('.cloze-link').click();
+    await pick('cloze');
+    assert.equal(await find('.reading-modes [data-kind=cloze]').getAttribute('aria-pressed'), 'true');
     await find('[data-mode=cloze] .quiz-wrap').waitFor();
     await pick('quiz');
     await find('.question .quiz-opt').first().waitFor();

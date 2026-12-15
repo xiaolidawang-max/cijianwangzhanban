@@ -102,12 +102,13 @@
   .sched b { font-size:14px; font-weight:470; margin-left:auto; }
   /* Shared glass navigation and study surface */
   .workspace .topbar.study-top, .workspace .topbar.desk-top { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
+  .workspace .topbar.study-top { grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr); column-gap:14px; }
   .workspace .topbar .crumb { gap:9px; }
   .workspace .crumb .crumb-no { padding:0; background:none; font:500 15px var(--sans); color:var(--ink-2); letter-spacing:0; text-transform:none; }
   .workspace .crumb .crumb-sep { width:16px; color:var(--muted); }
   .workspace .crumb h1 { color:var(--ink); font-weight:620; font-size:18px; letter-spacing:.015em; }
   .workspace .reading-modes { display:flex; padding:4px; border-radius:16px; background:var(--glass); border:1px solid var(--edge); box-shadow:0 3px 15px #13234208; backdrop-filter:blur(14px); }
-  .reading-modes button { display:flex; justify-content:center; align-items:center; gap:8px; width:clamp(76px,7vw,98px); height:38px; border-radius:12px; color:var(--ink-2); font-size:15px; font-weight:500; }
+  .reading-modes button { display:flex; justify-content:center; align-items:center; gap:8px; width:clamp(68px,6.2vw,88px); height:38px; border-radius:12px; color:var(--ink-2); font-size:15px; font-weight:500; }
   .reading-modes button .i { width:20px; height:20px; stroke-width:1.7; }
   .reading-modes button[aria-pressed=true] { background:var(--paper); color:var(--accent); font-weight:640; box-shadow:0 3px 10px #3656831f,0 0 1px #12407b44; }
   .reading-modes button:hover, .desktop-goal:hover { color:var(--accent-2); }
@@ -501,4 +502,9 @@
     .question .contrast-foot, .question .contrast-grid, .question .quiz-body > .contrast-card { gap:7px; }
     .question .contrast-foot { font-size:13px; }
   }
+}
+
+@media screen and (min-width:961px) and (max-width:1240px) {
+  .workspace .study-top.topbar .reading-modes button[data-kind] { width:clamp(49px,5.18vw,64px); padding-inline:3px; gap:4px; }
+  .workspace .study-top.topbar .reading-modes button[data-kind] .i { display:none; }
 }

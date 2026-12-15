@@ -228,7 +228,14 @@ dialog.pic-dialog {
   flex:none; min-height:43px; padding:0 10px; white-space:nowrap;
 }
 .pic-chapter small { margin-left:auto; font-size:12px; }
-.pic-chapter small.has-art { color:var(--accent-2); font-weight:560; }
+.pic-chapter small { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.pic-chapter[aria-pressed=true] small { color:var(--accent-2); }
+.pic-index .pic-clear-query {
+  display:block; margin:8px auto 0; padding:10px 14px; min-height:42px;
+  border-radius:12px; background:var(--soft); color:var(--accent-2); font:600 14px var(--sans);
+}
+.pic-index .is-searching .pic-link .pic-index-no { flex:0 0 38px; text-align:center; white-space:nowrap; }
+
 .pic-topic span,.pic-index-no { font:500 12px var(--sans); color:var(--muted); font-variant-numeric:tabular-nums; }
 .pic-index .pic-link { display:flex; align-items:center; padding:9px; gap:13px; width:100%; min-width:0; flex:none; }
 .pic-link .pic-tile { background-color:var(--paper-2); width:46px; height:46px; border-radius:8px; flex:none; }
@@ -332,14 +339,14 @@ dialog.pic-dialog {
   .pic-pager progress { display:none; }
 }
 @media screen and (min-width:961px) {
-  .workspace .study-top .reading-modes:has([data-kind=illustrated]:not([hidden])) button { width:clamp(75px,6.32vw,94px); }
+  .workspace .study-top .reading-modes:has([data-kind=illustrated]:not([hidden])) button { width:clamp(72px,5.66vw,90px); }
   .workspace[data-mode=illustrated] .study-split { min-height:0; }
   @media (max-width:1300px) {
-    .workspace .study-top .reading-modes:has([data-kind=illustrated]:not([hidden])) button { width:71px; gap:5px; padding-inline:3px; font-size:14px; }
+    .workspace .study-top .reading-modes:has([data-kind=illustrated]:not([hidden])) button { width:67px; gap:5px; padding-inline:3px; font-size:14px; }
     .workspace .study-top:has(.reading-modes [data-kind=illustrated]:not([hidden])) .top-actions { gap:4px; }
   }
   @media (max-width:1150px) {
-    .workspace .study-top .reading-modes:has([data-kind=illustrated]:not([hidden])) button { width:66px; gap:4px; }
+    .workspace .study-top .reading-modes:has([data-kind=illustrated]:not([hidden])) button { width:59px; gap:4px; }
     .workspace .study-top:has(.reading-modes [data-kind=illustrated]:not([hidden])) :is(.desktop-goal .num,.crumb-no,.crumb-sep) { display:none; }
   }
   @media (max-width:1020px) {
@@ -497,7 +504,6 @@ dialog.pic-dialog {
   .pic-page :is(.pic-fav,.pic-sound)::before { content:""; position:absolute; inset:-3px; }
   .pic-page .pic-zoom::before { content:""; position:absolute; inset:-3px; }
   .pic-page .pic-zoom { z-index:2; }
-  .workspace[data-mode=card] .study-top .mode-shortcut:not([hidden]) + .mode-picker { order:-1; }
 }
 @media (max-width:506px) and (max-height:751px) {
   .pic-page { --slot:min(310px,100cqi); --picture-pad:10px; }
@@ -533,12 +539,6 @@ dialog.pic-dialog {
   .pic-page .pic-back .pic-usage p { line-height:1.43; }
   .pic-page .pic-back .pic-usage p[lang=en] { font-size:14px; }
   .pic-page .pic-back .pic-usage h4:not(:first-child) { margin-top:6px; }
-}
-@media (max-width:350px) {
-  .workspace .study-top .mode-menu { width:min(12rem,calc(100vw - 146px)); }
-}
-@media (max-width:960px) {
-  .reading-focus .workspace .study-top .top-actions .mode-shortcut:not([hidden]) { display:none; }
 }
 @media (max-width:768px) {
   body:has(.workspace[data-mode=illustrated]) #toast {

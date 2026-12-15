@@ -89,6 +89,31 @@ const { chromium } = require('playwright');
     await lookup('3673');
     assert.equal(await active(), 'incidentally');
     assert.ok(await find('.pic-next').isDisabled());
+    await click('.book-index-trigger');
+    assert.equal(await find('.pic-chapter').count(), 22);
+    assert.equal(await find('.pic-chapter small').first().textContent(), '242 张');
+    const query = async q => {
+      await find('.pic-search input').fill(q);
+      return find('.pic-link b').allTextContents();
+    };
+    for (const layout of ['book', 'group']) {
+      await query('');
+      await order('.pic-index', layout);
+      for (const [q, expected] of [['color', 'colour'], ['labor', 'labour'], ['short day', 'short-day'],
+          ['005', 'oxide'], ['＃６１５', 'education'], ['No. 615', 'education'], ['114.5', 'tropics']]) {
+        assert.equal((await query(q))[0].split(' · ')[0], expected);
+      }
+      const both = (await query('check')).map(t => t.split(' · ')[0]);
+      assert.deepEqual(both.slice(0, 2), ['check', 'cheque']);
+      await query('imaginary');
+      assert.equal(await find('.pic-link .pic-index-no').first().textContent(), '3525');
+    }
+    assert.ok((await find('.pic-tile').first().getAttribute('data-src')).includes('/ch21/3525.webp'));
+    await query('xyznotaword');
+    await click('.pic-clear-query');
+    assert.equal(await find('.pic-search input').inputValue(), '');
+    await click('.pic-close');
+    assert.equal(await active(), 'incidentally');
     assert.deepEqual(errors, []);
     console.log('PASS group and printed order, chapter starts, numbering, bookmarks and practice cards');
   } finally {

@@ -1631,7 +1631,7 @@
     });
   }
 
-  // ================= STUDY (4 IELTS MODES: CARD / CLOZE / TYPING / QUIZ + MICRO-SPRINT) =================
+  // ================= STUDY (READING, PRACTICE AND MICRO-SPRINTS) =================
   const SPRINT_SS_KEY = 'cijian.sprint.v1';
 
   // Ctrl+Z also works from the word list and statistics, where no card view is mounted.
@@ -1699,6 +1699,9 @@
       ? (S.byId.get(rawW) || S.words.find(x => x.word.toLowerCase() === rawW.toLowerCase() || (S.altSpellingsOf?.(x) || []).some(a => a.toLowerCase() === rawW.toLowerCase())))
       : null;
     const saved = S.ls.get(S.POS_KEY, null);
+    // Only a plain entry resumes illustrated reading. Explicit links and review decks win.
+    if (!Object.keys(params).length && (saved?.mode === 'illustrated' || saved?.pic)
+        && S.byId.get(saved.id)?.chapter === saved.chapter) mode = 'illustrated';
     if (!deck) {
       if (startWord) { chapter = startWord.chapter; index = Math.max(0, (S.byChapter.get(chapter) || []).indexOf(startWord)); }
       else if (params.c && S.byChapter.has(params.c)) {
@@ -1926,23 +1929,21 @@
     const crumbNo = h('span', { class: 'crumb-no num' });
     const crumbTitle = h('h1');
     const crumbEn = h('span', { class: 'crumb-en' });
+    const compactModes = matchMedia('(max-width:599px)');
     const modeBtns = {};
-    const modes = [
-      ['card', '词卡精读', 'book'], ['illustrated', '图解词卡', 'image'], ['cloze', '语境挖空', 'cloze'],
-      ['typing', '拼写听写', 'keyboard'], ['quiz', '四选一速测', 'quiz']
-    ];
-    const modePanel = h('div', { class: 'reader-popup mode-menu', id: 'study-modes', role: 'group', 'aria-label': '学习模式', hidden: true },
-      modes.map(([k, label, symbol]) => (modeBtns[k] = h('button', {
-        type: 'button', 'aria-pressed': String(mode === k), onclick: () => {
-          closeTopMore();
-          if (mode !== k) switchMode(k);
-          else if (mode === 'typing') focusActiveTypingControl();
-        }
-      }, icon(symbol, 'sm'), label, icon('check', 'sm i-check')))));
-    const quickMode = h('button', { type: 'button', class: 'mode-shortcut', hidden: true,
-      onclick: () => switchMode(mode === 'illustrated' ? 'card' : 'illustrated') });
+    function chooseMode(k) {
+      closeTopMore();
+      if (k === 'listen' && soundStudy) { listen(); return; }
+      if (k === 'typing' && mode === k) { focusActiveTypingControl(); return; }
+      if (k !== mode || soundStudy) switchMode(k);
+    }
+    const modePanel = h('div', { class: 'reader-popup mode-menu', id: 'study-modes',
+      role: 'group', 'aria-label': '练习模式', hidden: true },
+      desktop.modes.filter(([, , , hint]) => hint).map(([k, label, symbol, hint]) => (modeBtns[k] = h('button', {
+        type: 'button', 'data-pick': k, 'aria-pressed': 'false', onclick: () => chooseMode(k)
+      }, icon(symbol, 'sm'), h('span', null, label, h('small', null, hint)), icon('check', 'sm i-check')))));
     const modeTrigger = h('button', {
-      type: 'button', class: 'mode-trigger btn quiet', title: '切换学习模式',
+      type: 'button', class: 'mode-trigger btn quiet', title: '听读、拼写、填空和测试',
       'aria-expanded': 'false', 'aria-controls': modePanel.id,
       onclick: () => toggleTools(modeTrigger, modePanel)
     });
@@ -2002,6 +2003,7 @@
       shellEl.classList.toggle('reading-focus', on);
       railToggle.hidden = on || mode !== 'card' || !list().length;
       focusBtn.setAttribute('aria-pressed', String(on));
+      if (!on && !desktop.wide.matches) topMoreBtn.focus({ preventScroll: true });
       focusLabel.textContent = on ? '退出专注' : '专注阅读';
       focusBtn.title = on ? '退出专注（Esc）' : '专注阅读（Z）';
       syncShellSidebar();
@@ -2031,9 +2033,11 @@
     const markBtn = h('button', { type: 'button', class: 'btn quiet', 'aria-haspopup': 'dialog',
       onclick: openRatingPicker }, icon('check'), '标记熟悉度');
     const topSecondary = h('div', { id: 'top-secondary', class: 'reader-popup', role: 'group', 'aria-label': '学习工具', hidden: true },
-      h('button', { class: 'btn quiet desk-only cloze-link', type: 'button', onclick: () => switchMode('cloze') },
-        icon('cloze'), '语境挖空', h('kbd', null, 'C')),
-      theaterBtn, railToggle, markBtn, shuffleBtn, blurWBtn, blurMBtn, shortcutsBtn);
+      theaterBtn, h('button', { class: 'btn quiet focus-menu', type: 'button', onclick: () => {
+        setReadingFocus(true);
+        focusBtn.focus({ preventScroll: true });
+      } }, icon('focus'), '专注阅读'),
+      railToggle, markBtn, shuffleBtn, blurWBtn, blurMBtn, shortcutsBtn);
     const topMoreBtn = h('button', {
       type: 'button', class: 'icon-btn bare top-more-btn', 'aria-label': '更多学习工具', title: '更多学习工具',
       'aria-expanded': 'false', 'aria-controls': topSecondary.id,
@@ -2087,14 +2091,12 @@
     document.addEventListener('pointerdown', onOutsideTools, true);
     document.addEventListener('focusin', onOutsideTools, true);
     window.addEventListener('keydown', onToolsKey, true);
+    const closeOnResize = () => closeTopMore(false);
+    compactModes.addEventListener('change', closeOnResize);
+    desktop.wide.addEventListener('change', closeOnResize);
 
     const studyHomeBtn = makeHomeBtn();
-    const modeStrip = desktop.picker(k => {
-      if (k === 'listen' && soundStudy) { listen(); return; }
-      if (k === 'card' && mode === k && !soundStudy) return;
-      if (k === 'typing' && mode === k) { focusActiveTypingControl(); return; }
-      if (k !== mode || soundStudy) switchMode(k);
-    }, true);
+    const modeStrip = desktop.picker(chooseMode, true);
     const eye = h('button', { type: 'button', class: 'icon-btn bare desk-only eye-mask',
       'aria-label': '切换遮挡', title: '遮中文、遮英文或全部显示（H）', onclick: cycleMask }, icon('eye'));
     const dailyPlan = h('button', {
@@ -2108,7 +2110,6 @@
       h('div', { class: 'crumb' }, makeSidebarToggle(), studyHomeBtn, crumbNo, icon('right', 'desk-only crumb-sep'), crumbTitle, crumbEn),
       modeStrip,
       h('div', { class: 'top-actions' },
-        quickMode,
         h('div', { class: 'mode-picker' }, modeTrigger, modePanel),
         dailyPlan, eye, focusBtn, topMoreBtn, topSecondary));
 
@@ -2163,11 +2164,14 @@
     function syncTopActions() {
       view.dataset.mode = mode;
       const empty = list().length === 0;
-      for (const [k, b] of Object.entries(modeBtns)) { b.setAttribute('aria-pressed', String(mode === k)); b.disabled = empty; }
-      const showPictures = !!canIllustrate();
-      modeBtns.illustrated.hidden = !showPictures;
-      modeStrip.querySelector('[data-kind=illustrated]').hidden = !showPictures;
       const chosen = soundStudy ? 'listen' : mode;
+      for (const [k, b] of Object.entries(modeBtns)) {
+        b.setAttribute('aria-pressed', String(chosen === k));
+        b.disabled = empty;
+      }
+      const showPictures = !!canIllustrate();
+      modeStrip.hidden = empty;
+      modeStrip.querySelector('[data-kind=illustrated]').hidden = !showPictures;
       view.classList.toggle('audio-study', soundStudy);
       for (const b of modeStrip.children) {
         b.setAttribute('aria-pressed', String(chosen === b.dataset.kind));
@@ -2177,19 +2181,17 @@
       eye.hidden = mode !== 'card' || empty;
       eye.setAttribute('aria-pressed', String(Boolean(hidden)));
       setIcon(eye, hidden ? 'eye-off' : 'eye');
-      topSecondary.querySelector('.cloze-link').setAttribute('aria-pressed', String(mode === 'cloze'));
+      topSecondary.querySelector('.focus-menu').hidden = mode !== 'card' || empty;
       desktop.sync();
       blurWBtn.setAttribute('aria-pressed', String(S.opts.hideWord));
       blurMBtn.setAttribute('aria-pressed', String(S.opts.hideMeaning));
       blurWBtn.disabled = blurMBtn.disabled = theaterBtn.disabled = shuffleBtn.disabled = railToggle.disabled = topMoreBtn.disabled = empty;
       blurWBtn.hidden = blurMBtn.hidden = mode !== 'card' || empty;
-      const [, label, symbol] = modes.find(item => item[0] === mode);
-      modeTrigger.setAttribute('aria-label', '切换学习模式，当前' + label);
-      const picture = mode === 'illustrated';
-      quickMode.hidden = !showPictures || empty || soundStudy || (!picture && mode !== 'card');
-      quickMode.setAttribute('aria-label', picture ? '回到词卡精读' : '打开图解词卡');
-      quickMode.replaceChildren(icon(picture ? 'book' : 'image', 'sm'), picture ? '精读' : '图解');
-      modeTrigger.replaceChildren(icon(symbol, 'sm'), h('span', null, quickMode.hidden ? label : (picture ? '图解' : '精读')), icon('down', 'sm i-down'));
+      const label = desktop.modes.find(item => item[0] === chosen)[1];
+      const practicing = !!modeBtns[chosen];
+      modeTrigger.setAttribute('aria-label', '切换练习，当前' + label);
+      modeTrigger.classList.toggle('active', practicing);
+      modeTrigger.replaceChildren(h('span', null, practicing ? label : '练习'), icon('down', 'sm i-down'));
       modeTrigger.hidden = empty;
       if (focused && (mode !== 'card' || empty)) setReadingFocus(false);
       focusBtn.hidden = mode !== 'card' || empty;
@@ -2284,11 +2286,12 @@
     }
 
     let bookDialog;
-    function openCardDirectory() {
+    function openCardDirectory(event) {
+      if (mode === 'illustrated') { pictureReader().directory(true); return; }
       if (bookDialog?.open || mode !== 'card' || soundStudy || deck || customDrillPool) return;
       stopAuto(); cancelStudyTimers(); closeTopMore();
       const dialog = bookDialog = window.CijianIllustrated.openDirectory({
-        h, icon, chapter, currentId: current()?.id,
+        h, icon, chapter, currentId: current()?.id, chaptersFirst: !!event,
         selectChapter: (id, i, selection) => {
           if (chapter === id && !selection.card) jumpToWord(i);
           else selectChapter(id, i, selection);
@@ -2320,9 +2323,9 @@
       } else if (deck === 'custom') {
         crumbNo.textContent = '复习'; crumbTitle.textContent = '自编释义'; crumbEn.textContent = `${n} 词`; activeChapterId = null;
       } else {
-        crumbNo.textContent = desktop.wide.matches ? '第 ' + pad2(S.chapterNo.get(chapter)) + ' 章' : 'Chapter ' + pad2(S.chapterNo.get(chapter));
+        crumbNo.textContent = '第 ' + pad2(S.chapterNo.get(chapter)) + ' 章';
         const name = S.chapterName.get(chapter);
-        if (mode === 'card' && !soundStudy && window.CijianIllustrated?.openDirectory) {
+        if ((mode === 'illustrated' || (mode === 'card' && !soundStudy)) && window.CijianIllustrated?.openDirectory) {
           crumbTitle.replaceChildren(h('button', {
             type: 'button', class: 'book-index-trigger', 'aria-haspopup': 'dialog',
             title: '打开全书目录', 'aria-label': name + '，打开全书目录', onclick: openCardDirectory
@@ -2422,14 +2425,17 @@
       if (deck || customDrillPool) return;
       previousExtra = extra || null;
       // The dictionary anchor and the optional practice card are deliberately separate.
-      S.ls.set(S.POS_KEY, extra ? { chapter, id: w.id, pic: extra } : { chapter, id: w.id });
+      const pos = { chapter, id: w.id };
+      if (mode === 'illustrated') pos.mode = mode;
+      if (extra) pos.pic = extra;
+      S.ls.set(S.POS_KEY, pos);
       const chList = S.byChapter.get(chapter) || [];
       const realIdx = Math.max(0, chList.findIndex(x => x.id === w.id));
       const hideSlug = mode === 'typing' || mode === 'cloze' || (mode === 'card' && S.opts.hideWord);
       const q = (hideSlug
         ? 'c=' + encodeURIComponent(chapter) + '&i=' + realIdx
         : 'w=' + encodeURIComponent(w.id)) + modeSuffix() + (extra ? '&pic=' + encodeURIComponent(extra) : '');
-      // Only this tab remembers the open picture group. A due deck must not replace it.
+      // Keep this tab's current card while opening a review list or another tool.
       const studyLink = document.querySelector('[data-mnav="study"]');
       const resume = mode === 'illustrated' ? '#/study?' + q : '#/study';
       if (studyLink) studyLink.setAttribute('href', resume);
@@ -3865,7 +3871,7 @@
           h('p', null, desc),
           h('div', { class: 'empty-acts' },
             hardCount ? h('a', { class: 'btn primary', href: '#/study?deck=hard' }, `复习生词本（${hardCount}）`, icon('arrow', 'sm'))
-              : h('a', { class: 'btn primary', href: lastPos?.id ? '#/study?w=' + encodeURIComponent(lastPos.id) : '#/study?c=' + S.chapters[0].id }, lastPos?.id ? '继续上次学习' : '去学习第 1 章', icon('arrow', 'sm')),
+              : h('a', { class: 'btn primary', href: lastPos?.id ? '#/study' : '#/study?c=' + S.chapters[0].id }, lastPos?.id ? '继续上次学习' : '去学习第 1 章', icon('arrow', 'sm')),
             h('a', { class: 'btn', href: '#/lookup?scope=all' }, '浏览全书词表'))));
         return;
       }
@@ -4559,6 +4565,8 @@
       document.removeEventListener('pointerdown', onOutsideTools, true);
       document.removeEventListener('focusin', onOutsideTools, true);
       window.removeEventListener('keydown', onToolsKey, true);
+      compactModes.removeEventListener('change', closeOnResize);
+      desktop.wide.removeEventListener('change', closeOnResize);
       narrowRailMQ.removeEventListener('change', onRailMQChange);
       wideCardMQ.removeEventListener('change', onAudioLayout);
       window.removeEventListener('pagehide', onStudyPageHide);
