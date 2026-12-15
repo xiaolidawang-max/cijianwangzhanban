@@ -5,7 +5,7 @@ const { resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const assert = require('node:assert/strict');
 (async () => {
-  const browser = await chromium.launch({ channel: process.env.CIJIAN_BROWSER || undefined });
+  const browser = await chromium.launch({ channel: process.env.CIJIAN_BROWSER || undefined, args: ['--mute-audio'] });
   try {
     const page = await browser.newPage({ offline:true, viewport:{width:1366,height:768}, reducedMotion:'reduce' });
     const errors = [];
@@ -23,7 +23,7 @@ const assert = require('node:assert/strict');
         return play.apply(this,args);
       };
     });
-    await page.goto(pathToFileURL(process.argv[2] || resolve(__dirname,'../index.html')).href);
+    await page.goto(pathToFileURL(process.argv[2] || resolve(__dirname,'../app/index.html')).href);
     await find('#headword').waitFor();
     await page.evaluate(() => {
       const S = window.CijianStore;
@@ -66,7 +66,8 @@ const assert = require('node:assert/strict');
     await find('.pic-link').nth(3).click();
     await group(12);
     assert.deepEqual(await size(),standard);
-    assert.equal(await find('.pic-front .pic-sound').count(),1);
+    assert.equal(await find('.pic-front .pic-sound').count(),await find('.pic-card').count());
+    assert.equal(await find('.pic-example-audio').count(),await find('.pic-card').count());
     assert.equal(await find('.pic-extra').first().textContent(),'补充');
     await page.keyboard.press('ArrowLeft');
     await group(11);
@@ -87,12 +88,16 @@ const assert = require('node:assert/strict');
     assert.deepEqual(await size(),standard);
     await page.waitForTimeout(550);
     assert.equal(await page.evaluate(()=>CijianStore.isPlaying),false);
-    await find('.ch-label').nth(1).click();
+    await find('.ch-label').nth(4).click();
     await click('.entry');
+    await find('.pic-page').waitFor();
+    assert.ok(await find('.reading-modes [data-kind=illustrated]').count());
+    assert.ok((await find('.pic-front .pic-name').allTextContents()).includes('education'));
+    await mode('card');
     await find('#headword').waitFor();
-    assert.equal(await find('.reading-modes [data-kind=illustrated]').isVisible(),false);
+    assert.equal(await find('#headword').textContent(),'education');
     assert.deepEqual(errors,[]);
-    console.log('PASS chapter-only navigation, real MP3, interruption, equal cards, flip, reveal, bookmarks, restore');
+    console.log('PASS illustrated and regular chapter navigation, real MP3, interruption, equal cards, flip, reveal, bookmarks, restore');
   } finally { await browser.close(); }
 })().catch(err=>{ console.error(err);process.exitCode=1; });
 

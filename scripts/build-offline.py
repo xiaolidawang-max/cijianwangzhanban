@@ -51,6 +51,7 @@ INLINE_FONT_ALLOWLIST = {"inter-latin.woff2", "inter-italic-latin.woff2", "cijia
 # Clean runtime files included in the distributable offline ZIP
 ZIP_ROOT_FILES = [
     "index.html",
+    "gallery.html",
     "vocabulary.html",
     "vocabulary.css",
     "vocabulary.js",
@@ -88,6 +89,12 @@ ZIP_EXCLUDED_APP_PATHS = {
     "app/web-lexicon-3.json",
     "app/illustrations/picture-preview.webp",
     "app/illustrations/study-preview.webp",
+    "app/illustrations/plants-picture-preview.webp",
+    "app/illustrations/plants-study-preview.webp",
+    "app/illustrations/ch03-picture-preview.webp",
+    "app/illustrations/ch03-study-preview.webp",
+    "app/illustrations/ch04-picture-preview.webp",
+    "app/illustrations/ch04-study-preview.webp",
     "app/phrases.json",
     "app/image-versions.json",
     "app/fonts/inter-latin-ext.woff2",

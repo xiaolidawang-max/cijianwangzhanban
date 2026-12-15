@@ -1706,6 +1706,10 @@
         const chList = S.byChapter.get(chapter) || [];
         const pi = Number.parseInt(params.i, 10);
         if (Number.isFinite(pi) && pi >= 0 && pi < chList.length) index = pi;
+        else if (mode === 'illustrated') {
+          const first = window.CijianIllustrated?.firstId(chapter);
+          if (first) index = Math.max(0, chList.findIndex(w => w.id === first));
+        }
       }
       else if (saved && S.byChapter.has(saved.chapter)) {
         chapter = saved.chapter;
@@ -1729,14 +1733,21 @@
     let customDrillPool = null;
     const canIllustrate = () => !deck && !customDrillPool && window.CijianIllustrated?.hasChapter(chapter);
     if (mode === 'illustrated' && !canIllustrate()) mode = 'card';
-    let pictures = null;
-    function pictureReader() {
+    let pictures = null, previousExtra = null;
+    let resumeExtra = mode === 'illustrated' && !deck
+      ? (startWord ? params.pic : !params.c ? saved?.pic : undefined) : undefined;
+    function pictureReader(initial) {
+      if (pictures && pictures.chapter !== chapter) {
+        pictures.leave();
+        pictures = null;
+      }
       if (!pictures) pictures = window.CijianIllustrated.create({
+        chapter, initial, selectChapter, restoreArt: resumeExtra,
         stage, h, icon, favButton, wordWidthEm, playWord: playWordCompat, toast,
         swipe: TA()?.bindSwipe, openLightbox, openDetail,
-        select(word, passive) {
+        select(word, passive, extra) {
           if (mode !== 'illustrated') return;
-          if (word && current() !== word) {
+          if (word && (current() !== word || previousExtra !== extra)) {
             syncIndexToWord(word);
             persist(!passive);
           }
@@ -1746,6 +1757,7 @@
         note: w => openNoteEditor(w, () => {}),
         switchMode
       });
+      resumeExtra = undefined;
       return pictures;
     }
 
@@ -2133,8 +2145,9 @@
     desktop.setReader({
       current, deck: () => deck, selection: () => params.scope, mask: () => mode === 'illustrated' ? !!pictures?.guessing : mode !== 'card' || S.opts.hideWord || Boolean(customDrillPool),
       select: (word, i) => {
-        if (mode === 'illustrated' && word.chapter === chapter) {
-          pictureReader().jump(word);
+        if (mode === 'illustrated' && window.CijianIllustrated?.hasChapter(word.chapter)) {
+          if (word.chapter === chapter) pictureReader().jump(word);
+          else selectChapter(word.chapter, i);
           return true;
         }
         if (mode !== 'card' || deck || customDrillPool) return false;
@@ -2217,6 +2230,7 @@
       if (returningFromPictures) {
         pictures?.followVisible();
         pictures?.leave();
+        pictures = null;
         // Follow an explicitly selected word without discarding previous ratings or retries.
         if (sprintSession && current() && sprintSession.current()?.word?.id !== current().id) {
           sprintSession.jumpToWord(current().id, list());
@@ -2269,6 +2283,20 @@
       }
     }
 
+    let bookDialog;
+    function openCardDirectory() {
+      if (bookDialog?.open || mode !== 'card' || soundStudy || deck || customDrillPool) return;
+      stopAuto(); cancelStudyTimers(); closeTopMore();
+      const dialog = bookDialog = window.CijianIllustrated.openDirectory({
+        h, icon, chapter, currentId: current()?.id,
+        selectChapter: (id, i, selection) => {
+          if (chapter === id && !selection.card) jumpToWord(i);
+          else selectChapter(id, i, selection);
+        }
+      });
+      dialog.addEventListener('close', () => { if (bookDialog === dialog) bookDialog = null; }, { once: true });
+    }
+
     function renderCrumb() {
       const n = list().length;
       if (customDrillPool) {
@@ -2293,7 +2321,13 @@
         crumbNo.textContent = '复习'; crumbTitle.textContent = '自编释义'; crumbEn.textContent = `${n} 词`; activeChapterId = null;
       } else {
         crumbNo.textContent = desktop.wide.matches ? '第 ' + pad2(S.chapterNo.get(chapter)) + ' 章' : 'Chapter ' + pad2(S.chapterNo.get(chapter));
-        crumbTitle.textContent = S.chapterName.get(chapter);
+        const name = S.chapterName.get(chapter);
+        if (mode === 'card' && !soundStudy && window.CijianIllustrated?.openDirectory) {
+          crumbTitle.replaceChildren(h('button', {
+            type: 'button', class: 'book-index-trigger', 'aria-haspopup': 'dialog',
+            title: '打开全书目录', 'aria-label': name + '，打开全书目录', onclick: openCardDirectory
+          }, h('span', null, name), icon('down', 'sm')));
+        } else crumbTitle.textContent = name;
         crumbEn.textContent = S.chapterEn.get(chapter);
         activeChapterId = chapter;
       }
@@ -2383,15 +2417,18 @@
     function persist(markSeen = true) {
       const w = current();
       if (!w) return;
-      if (markSeen) S.markSeenWord(w);
+      const extra = mode === 'illustrated' ? pictures?.supplement : null;
+      if (markSeen && !extra) S.markSeenWord(w);
       if (deck || customDrillPool) return;
-      S.ls.set(S.POS_KEY, { chapter, id: w.id });
+      previousExtra = extra || null;
+      // The dictionary anchor and the optional practice card are deliberately separate.
+      S.ls.set(S.POS_KEY, extra ? { chapter, id: w.id, pic: extra } : { chapter, id: w.id });
       const chList = S.byChapter.get(chapter) || [];
       const realIdx = Math.max(0, chList.findIndex(x => x.id === w.id));
       const hideSlug = mode === 'typing' || mode === 'cloze' || (mode === 'card' && S.opts.hideWord);
       const q = (hideSlug
         ? 'c=' + encodeURIComponent(chapter) + '&i=' + realIdx
-        : 'w=' + encodeURIComponent(w.id)) + modeSuffix();
+        : 'w=' + encodeURIComponent(w.id)) + modeSuffix() + (extra ? '&pic=' + encodeURIComponent(extra) : '');
       // Only this tab remembers the open picture group. A due deck must not replace it.
       const studyLink = document.querySelector('[data-mnav="study"]');
       const resume = mode === 'illustrated' ? '#/study?' + q : '#/study';
@@ -2407,13 +2444,23 @@
       setListening(S.isPlaying);
       syncAuto();
     }
-    function selectChapter(id, initialIndex = 0) {
-      if (!deck && !customDrillPool && id === chapter) return;
+    function selectChapter(id, initialIndex = 0, pictureChoice) {
+      if (!deck && !customDrillPool && id === chapter && !pictureChoice?.card) return;
+      if (pictureChoice?.card && window.CijianIllustrated?.hasChapter(id)) mode = 'illustrated';
       stopAuto(); cancelStudyTimers(); closeTopMore();
       deck = ''; sessionQueue = null; sessionCleared = 0; customDrillPool = null;
       updateNavigation('study', {});
       TA()?.syncRoute?.({ navKey: 'study' });
-      if (mode === 'illustrated') { pictures?.leave(); mode = 'card'; }
+      if (mode === 'illustrated') {
+        pictures?.leave();
+        pictures = null;
+        if (!window.CijianIllustrated?.hasChapter(id)) mode = 'card';
+        else if (arguments.length < 2) {
+          // A chapter header starts its reading order. A specific word keeps its own group.
+          const first = window.CijianIllustrated.firstId(id);
+          initialIndex = Math.max(0, (S.byChapter.get(id) || []).findIndex(w => w.id === first));
+        }
+      }
       chapter = id; index = initialIndex; resetTypingWord();
       sessionOk = 0; sessionWrong = 0; wordsDone = 0; firstTryCleanWords = 0; streakOk = 0; typingMisses = [];
       clearSprintSnapshot();
@@ -2421,7 +2468,17 @@
       syncTopActions(); syncLayout(); renderCrumb();
       if (mode === 'quiz') startQuiz();
       else if (mode === 'cloze') startCloze();
-      else { renderStage('next'); renderRail(true); persist(); }
+      else {
+        if (pictureChoice?.card && mode === 'illustrated') pictureReader(pictureChoice);
+        renderStage('next');
+        renderRail(true);
+        // A supplementary card uses its group's anchor only for restoring the group.
+        persist(!pictureChoice?.card || (!!pictureChoice.card.id && !pictureChoice.guessing));
+        if (pictureChoice) {
+          stage.scrollTop = 0;
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        }
+      }
     }
     onSidebarChapterPick = selectChapter;
     onTheaterClosed = () => {
@@ -4485,7 +4542,16 @@
     syncTopActions(); syncLayout(); renderCrumb();
     if (mode === 'quiz') startQuiz();
     else if (mode === 'cloze') startCloze();
-    else { renderStage(); renderRail(true); persist(); }
+    else {
+      renderStage();
+      renderRail(true);
+      // The dedicated catalog launcher opens at the last position, without counting a new word.
+      if (params.directory === '1' && !deck && !soundStudy && window.CijianIllustrated?.openDirectory) {
+        if (mode === 'illustrated') pictureReader().directory();
+        else if (mode === 'card') openCardDirectory();
+        else persist();
+      } else persist();
+    }
     if (soundStudy && current() && !showSprintSummary) listen();
 
     return () => {
@@ -4506,6 +4572,7 @@
       copyResizeObs?.disconnect(); copyResizeObs = null;
       closeTopMore(false);
       pictures?.leave();
+      if (bookDialog?.open) bookDialog.close();
       unbindCardSwipe?.();
       unsubPlayState();
       cancelStudyTimers?.();

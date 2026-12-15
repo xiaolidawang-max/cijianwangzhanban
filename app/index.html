@@ -33,7 +33,16 @@
         try {
           var q = new URLSearchParams(location.hash.split('?')[1] || '');
           var last = JSON.parse(localStorage.getItem('cijian.app.pos.v1') || 'null');
+          var bookOrder = localStorage.getItem('cijian.picture.order.v1') === '"book"';
           var first = q.get('w') || (q.has('c') ? null : last && last.id);
+          if (location.hash.indexOf('#/study') === 0 && !q.has('deck') && q.get('mode') === 'illustrated' &&
+              (first === 'seed' || (!bookOrder && !first && q.get('c') === 'plants' && !q.has('i')))) {
+            add({ rel: 'preload', as: 'image', fetchpriority: 'high', href: './illustrations/cards/plants/01.webp?v=51' });
+          }
+          if (location.hash.indexOf('#/study') === 0 && q.get('mode') === 'illustrated' &&
+              !bookOrder && !q.has('deck') && !first && !q.has('i') && ['ch03', 'ch04'].includes(q.get('c'))) {
+            add({ rel: 'preload', as: 'image', fetchpriority: 'high', href: './illustrations/cards/' + q.get('c') + '/01.webp?v=52' });
+          }
           var start = (!location.hash || location.hash.indexOf('#/study') === 0) &&
             !q.has('deck') && (!q.has('c') || q.get('c') === 'geography') && !Number(q.get('i'));
           if (start && (!first || /^(ielts-00001|atmosphere)$/i.test(first))) {
@@ -71,7 +80,7 @@
   <link rel="stylesheet" href="./ui-responsive.css?v=42">
   <link rel="stylesheet" href="./reading.css?v=49">
   <link rel="stylesheet" href="./desktop.css?v=50">
-  <link rel="stylesheet" href="./illustrated.css?v=50">
+  <link rel="stylesheet" href="./illustrated.css?v=57">
   <script defer src="./updates.js?v=47"></script>
   <script defer src="../v30/assets/chapter-review.js?v=42"></script>
   <script defer src="../v30/assets/export-personal-meanings.js?v=42"></script>
@@ -85,9 +94,13 @@
   <script defer src="./ui-spotlight.js?v=50"></script>
   <script defer src="./ui-cockpit.js?v=44"></script>
   <script defer src="./desktop.js?v=50"></script>
-  <script defer src="./illustrated-data.js?v=45"></script>
-  <script defer src="./illustrated.js?v=50"></script>
-  <script defer src="./app.js?v=50"></script>
+  <script defer src="./illustrated-data.js?v=55"></script>
+  <script defer src="./illustrated-plants.js?v=55"></script>
+  <script defer src="./illustrated-ch03.js?v=55"></script>
+  <script defer src="./illustrated-ch04.js?v=55"></script>
+  <script defer src="./illustrated-book.js?v=56"></script>
+  <script defer src="./illustrated.js?v=57"></script>
+  <script defer src="./app.js?v=55"></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
