@@ -125,6 +125,11 @@ async function run() {
     await page.locator('#toast .toast-action').click();
     await checkTarget('atmosphere');
     assert.deepEqual(await snapshot(), ungraded);
+    assert.match(await page.locator('#toast').textContent(), /atmosphere/);
+    await press('h'); await press('h');
+    await page.waitForFunction(() => document.querySelector('#sr-live')?.textContent.includes('已撤销上次'));
+    assert.doesNotMatch(await page.locator('#toast').textContent(), /atmosphere/);
+    await press('h');
     await more.click();
     await page.locator('.focus-menu').click();
     assert.equal(await page.locator('.mobile-tabbar').isVisible(), false);

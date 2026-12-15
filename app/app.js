@@ -151,7 +151,16 @@
   function setIcon(btn, name) { btn?.querySelector('use')?.setAttribute('href', '#i-' + name); }
   function eqBars() { return h('span', { class: 'eq', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')); }
 
-  let toastTimer;
+  let toastTimer, coveredMessage = '';
+  // Remove the answer from pending feedback without moving focus or
+  // shortening the time available for Undo. Update the live region as well.
+  function coverFeedback() {
+    if (!coveredMessage) return;
+    const msg = coveredMessage;
+    coveredMessage = '';
+    (toastEl.querySelector('.toast-msg') || toastEl).textContent = msg;
+    if (!toastEl.hidden) TA()?.announce?.(msg);
+  }
   function hideToast() {
     clearTimeout(toastTimer);
     try { if (typeof toastEl.hidePopover === 'function' && toastEl.matches(':popover-open')) toastEl.hidePopover(); } catch (_) {}
@@ -159,6 +168,7 @@
     toastEl.classList.remove('has-action');
   }
   function toast(message, actionOpts = null) {
+    coveredMessage = actionOpts?.covered && actionOpts.covered !== message ? actionOpts.covered : '';
     const hasAction = Boolean(actionOpts && typeof actionOpts.onClick === 'function' && actionOpts.label);
     if (hasAction) {
       const actBtn = h('button', {
@@ -262,7 +272,7 @@
         }
       } catch (_) { ok = false; }
     }
-    if (ok) { S.sfx('star'); toast(hideValue ? label : label + '：' + str); }
+    if (ok) { S.sfx('star'); toast(hideValue || S.opts.hideWord ? label : label + '：' + str, { covered: label }); }
     else { S.sfx('error'); toast('复制失败，请手动选中复制'); }
   }
 
@@ -516,7 +526,7 @@
       btn.title = now ? '取消收藏' : '收藏';
       setIcon(btn, now ? 'star-fill' : 'star');
       syncSidebar();
-      toast(now ? (maskWord ? '已收藏当前词' : '已收藏 ' + w.word) : '已取消收藏');
+      toast(now ? (maskWord ? '已收藏当前词' : '已收藏 ' + w.word) : '已取消收藏', { covered: now ? '已收藏当前词' : '' });
       onToggle?.(now);
     });
     return btn;
@@ -1091,18 +1101,22 @@
     syncSidebar();
     const wObj = (undone.word && typeof undone.word === 'object') ? undone.word : S.byId.get(undone.id);
     const wordText = wObj?.word || (typeof undone.word === 'string' ? undone.word : '');
-    const label = wordText && !theaterDlg.open && !S.opts.hideWord && !['typing', 'cloze', 'quiz'].includes(view.dataset.mode) ? `已撤销「${wordText}」的熟悉度标记` : '已撤销上次熟悉度标记';
+    const covered = '已撤销上次熟悉度标记';
+    const concealed = S.opts.hideWord || theaterDlg.open || (detailDlg.open && ctx.maskWord) ||
+      (view.dataset.route === 'lookup' && lookup.hideWord) || ['typing', 'cloze', 'quiz'].includes(view.dataset.mode) ||
+      !!view.querySelector('.pic-page.is-guessing');
+    const label = wordText && !concealed ? '已撤销「' + wordText + '」的熟悉度标记' : covered;
     onRatingUndone?.(undone);
     if (detailDlg.open) renderDetail();
     if (theaterDlg.open) theaterRefreshFn?.();
-    toast(label);
+    toast(label, { covered });
     return true;
   }
-  function showRatingToast(msg, canUndo = false) {
-    if (canUndo && typeof S.canUndoRating === 'function' && S.canUndoRating()) {
-      toast(msg, { label: '撤销', onClick: performUndoRating, durationMs: 4200 });
+  function showRatingToast(msg, canUndo = false, covered = '') {
+    if (canUndo && S.canUndoRating?.()) {
+      toast(msg, { label: '撤销', onClick: performUndoRating, durationMs: 4200, covered });
     } else {
-      toast(msg);
+      toast(msg, { covered });
     }
   }
 
@@ -1363,12 +1377,13 @@
       }
       S.sfx(on ? 'star' : 'unstar');
       syncSidebar();
-      toast(on ? (blurW ? '已收藏当前词' : '已收藏 ' + w.word) : '已取消收藏');
+      toast(on ? (blurW ? '已收藏当前词' : '已收藏 ' + w.word) : '已取消收藏', { covered: on ? '已收藏当前词' : '' });
       syncTheaterAfterDeckMutation(prevId);
     }
 
     let unbindSwipe = null;
     function render() {
+      if (blurW) coverFeedback();
       unbindSwipe?.(); unbindSwipe = null;
       const list = queue();
       if (idx >= list.length) idx = Math.max(0, list.length - 1);
@@ -1773,6 +1788,7 @@
         swipe: TA()?.bindSwipe, openLightbox, openDetail,
         select(word, passive, extra) {
           if (mode !== 'illustrated') return;
+          if (pictures?.guessing) coverFeedback();
           if (word && (current() !== word || previousExtra !== extra || previousGuess !== !!pictures?.guessing)) {
             syncIndexToWord(word);
             persist(!passive);
@@ -2188,6 +2204,7 @@
 
     function syncTopActions() {
       view.dataset.mode = mode;
+      if (mode === 'card' ? S.opts.hideWord : mode !== 'illustrated' || pictures?.guessing) coverFeedback();
       const empty = list().length === 0;
       const chosen = soundStudy ? 'listen' : mode;
       for (const [k, b] of Object.entries(modeBtns)) {
@@ -2798,7 +2815,8 @@
             : intervalLabel;
         const extra = goalReached ? ' · 达成今日目标' : becameLeech ? ' · 已加入顽固错词'
           : curedLeech ? ' · 已移出顽固错词' : '';
-        showRatingToast(name + grade + ' · ' + timing + extra, canUndo);
+        const feedback = grade + ' · ' + timing + extra;
+        showRatingToast(name + feedback, canUndo, feedback);
       };
 
       // Micro-Sprint session intra-batch closed-loop handling in Card mode
@@ -4916,6 +4934,7 @@
       for (const [k, b] of Object.entries(scopeBtns)) b.setAttribute('aria-pressed', String(lookup.scope === k));
       for (const [k, b] of Object.entries(sortBtns)) b.setAttribute('aria-pressed', String(lookup.sort === k));
       thumbBtn.setAttribute('aria-pressed', String(S.opts.thumbs));
+      if (lookup.hideWord) coverFeedback();
       hideW.setAttribute('aria-pressed', String(lookup.hideWord));
       hideM.setAttribute('aria-pressed', String(lookup.hideMeaning));
       activeChapterId = lookup.scope === 'chapter' ? lookup.chapter : null;
