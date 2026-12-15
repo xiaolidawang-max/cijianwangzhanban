@@ -490,7 +490,16 @@ dialog.pic-dialog {
 }
 .pic-back { cursor:pointer; }
 .pic-back:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
-.pic-back .pic-back-actions { justify-content:flex-end; }
+.pic-back .pic-back-actions { justify-content:space-between; gap:4px; }
+.pic-page .pic-back-actions button { min-height:36px; white-space:nowrap; }
+.pic-page .pic-back-actions .pic-return { color:var(--ink-2); }
+@container (max-width:194px) {
+  .pic-page .pic-back-actions button { gap:2px; font-size:12.5px; }
+  .pic-page .pic-back-actions :is(.pic-return,.pic-detail) .i { display:none; }
+}
+@container (max-width:147px) {
+  .pic-page .pic-back-actions button .i { display:none; }
+}
 .pic-pager .pic-stop-group:not([hidden]) {
   display:inline-flex; gap:7px; align-items:center; justify-content:center; min-height:42px;
   color:var(--on-primary); background:var(--primary); font:600 14px/1.3 var(--sans);
@@ -696,9 +705,15 @@ dialog.pic-dialog {
   .pic-page[data-order=book] .pic-pager .pic-next::after { content:"下一页"; }
   .pic-page[data-order=book] .pic-pager .pic-prev::after { content:"上一页"; }
 }
+.pic-guess-mini { display:none; }
 @container picture-stage (max-width:383px) {
-  .pic-page .pic-header .pic-guess { width:var(--control); min-width:var(--control); padding:0; gap:0; font-size:0; }
-  .pic-page .pic-header .pic-guess .i { display:block; width:17px; height:17px; }
+  .pic-page .pic-header .pic-guess { min-width:var(--control); padding:0 7px; gap:0; font-size:13px; }
+  .pic-page .pic-header .pic-guess :is(.i,.pic-guess-label) { display:none; }
+  .pic-guess-mini { display:inline; }
+}
+@container picture-stage (min-width:350px) and (max-width:383px) {
+  .pic-page .pic-header .pic-guess[aria-pressed=true] .pic-guess-label { display:inline; }
+  .pic-page .pic-header .pic-guess[aria-pressed=true] .pic-guess-mini { display:none; }
   .pic-page .pic-header .pic-order button { padding-inline:6px; }
 }
 @container picture-stage (max-width:318px) {

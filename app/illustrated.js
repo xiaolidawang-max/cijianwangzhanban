@@ -723,8 +723,10 @@
           if (line) {
             const reading = current && playingExample;
             line.setAttribute('aria-pressed', String(reading));
-            line.title = line.ariaLabel = reading ? '停止例句' : '朗读例句（合成语音）';
-            line.replaceChildren(icon(reading ? 'stop' : 'speaker', 'sm'), reading ? '停止' : '听例句');
+            const complete = guessing && hideAnswers(c.sentence) !== c.sentence;
+            line.title = line.ariaLabel = reading ? '停止例句' : complete
+              ? '朗读完整例句，包含待猜单词（合成语音）' : '朗读例句（合成语音）';
+            line.replaceChildren(icon(reading ? 'stop' : 'speaker', 'sm'), reading ? '停止' : complete ? '听原句' : '听例句');
           }
           node.classList.toggle('is-playing', current);
           for (const b of node.querySelectorAll('.pic-sound')) {
@@ -785,12 +787,49 @@
         if (hadFocus) node.querySelector(showing ? '.pic-back' : '.pic-art').focus({ preventScroll: true });
         S.sfx('flip');
       }
+      // One card's clue or example can contain the answer to another card.
+      // Keep the original book content intact, including for the next visit.
+      function hideAnswers(text) {
+        if (!guessing || !text) return text;
+        for (const other of groups[group].cards.filter(masked)) {
+          const escaped = other.w.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
+          text = text.replace(new RegExp('(^|[^a-zÀ-ž])' + escaped + '(?=$|[^a-zÀ-ž])', 'gi'), '$1____');
+        }
+        return text;
+      }
+      function clue(c) {
+        const safe = hideAnswers(c.question);
+        // A second blank would leave no way to tell which word is being asked for.
+        return safe === c.question ? safe : safe.split('\n')[0];
+      }
+      function usage(c) {
+        const remaining = guessing ? groups[group].cards.filter(masked).length : 0;
+        const pending = c.compare && remaining > 0;
+        return h('div', { class: 'pic-usage' },
+          h('h4', null, '搭配'), h('p', { lang: 'en' }, hideAnswers(c.pair)), h('p', null, c.pairCN),
+          h('h4', null, '例句'), h('p', { lang: 'en' }, hideAnswers(c.sentence)), h('p', null, c.zh),
+          h('h4', null, c.compare ? '同组对照' : '记忆提示'),
+          h('p', null, pending ? '再猜 ' + remaining + ' 张，查看对照。' : hideAnswers(c.short)),
+          !pending && c.compare ? h('div', { class: 'pic-peers' }, c.compare.map(([label, cn]) =>
+            h('span', null, h('b', { lang: 'en' }, label), cn))) : null);
+      }
       function reveal(c) {
         revealed.add(c);
         const old = nodes.get(c);
         const hadFocus = old.contains(document.activeElement);
         const node = card(c);
         old.replaceWith(node);
+        for (const [other, tile] of nodes) {
+          if (other === c) continue;
+          if (masked(other)) tile.querySelector('.pic-question p').textContent = clue(other);
+          else {
+            const previous = tile.querySelector('.pic-usage');
+            const scroll = previous.scrollTop;
+            const next = usage(other);
+            previous.replaceWith(next);
+            next.scrollTop = scroll;
+          }
+        }
         focusCard(c);
         if (singleColumn()) keepVisible(c);
         syncPlayback();
@@ -830,7 +869,7 @@
         focusCard(c);
         const entry = { ...word(c), word: c.w, imageUrl: source(c), imageZoomUrl: null };
         const thumb = nodes.get(c)?.querySelector('.pic-art img');
-        openLightbox(entry, { pureImage: masked(c), picture: c,
+        openLightbox(entry, { pureImage: masked(c), picture: masked(c) ? { ...c, question: clue(c) } : c,
           preview: thumb?.naturalWidth > thumb?.naturalHeight ? thumb : null });
       }
 
@@ -886,7 +925,7 @@
         const ipa = fullIpa.split(' · ')[0].replace(/^(?:[a-z]+\.(?:\/[a-z]+\.)*)\s+/, '');
         const face = hidden
           ? h('div', { class: 'pic-question' },
-              h('p', null, c.question), action('reveal', '显示答案', () => reveal(c), icon('eye'), '显示答案'),
+              h('p', null, clue(c)), action('reveal', '显示答案', () => reveal(c), icon('eye'), '显示答案'),
               canHear(c) ? action('sound', '听发音', () => listen(c), icon('speaker', 'sm')) : null)
           : h('div', { class: 'pic-caption' },
               head(c),
@@ -904,20 +943,18 @@
             flip(c, false);
           },
           onkeydown: e => {
-            if (e.target !== e.currentTarget || !['Enter', ' ', 'Escape'].includes(e.key)) return;
+            if (e.key === 'Escape') {
+              if (playing || playingGroup) return;
+            } else if (e.target !== e.currentTarget || !['Enter', ' '].includes(e.key)) return;
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) flip(c, false);
           } }, head(c),
-          h('div', { class: 'pic-usage' },
-            h('h4', null, '搭配'), h('p', { lang: 'en' }, c.pair), h('p', null, c.pairCN),
-            h('h4', null, '例句'), h('p', { lang: 'en' }, c.sentence), h('p', null, c.zh),
-            h('h4', null, c.compare ? '同组对照' : '记忆提示'), h('p', null, c.short),
-            c.compare ? h('div', { class: 'pic-peers' }, c.compare.map(([label, cn]) =>
-              h('span', null, h('b', { lang: 'en' }, label), cn))) : null),
+          usage(c),
           h('div', { class: 'pic-back-actions' },
+            action('return', '翻回图片', () => flip(c, false), icon('loop', 'sm'), '翻回'),
             action('example-audio', '朗读例句（合成语音）', () => listen(c, true), icon('speaker', 'sm'), '听例句'),
-            w ? button('detail', '打开词间词条', () => details(c), '词条详情', icon('right', 'sm')) : h('small', { class: 'pic-extra' }, '补充')));
+            w ? button('detail', '打开词间词条', () => details(c), '词条', icon('right', 'sm')) : h('small', { class: 'pic-extra' }, '补充')));
         const n = h('article', { class: 'pic-card', 'data-art': c.art, 'aria-label': hidden ? '待揭晓的词卡' : c.w },
           h('div', { class: 'pic-rotate' }, h('section', { class: 'pic-front' }, art, face), back));
         nodes.set(c, n);
@@ -1094,7 +1131,9 @@
         chapter.title = (order === 'book' ? '原书顺序' : topic) + ' · ' + g.name + ' · 打开全书目录';
         const browse = h('div', { class: 'pic-browse' }, chapter, sequence.pages ? orderPicker(h, order, changeOrder) : null);
         const guessLabel = guessing ? '退出猜词' : '看图猜词';
-        const guess = button('guess', guessLabel + '（H）', toggleGuess, icon(guessing ? 'eye-off' : 'eye', 'sm'), guessLabel);
+        const guess = button('guess', guessLabel + '（H）', toggleGuess, icon(guessing ? 'eye-off' : 'eye', 'sm'),
+          h('span', { class: 'pic-guess-label' }, guessLabel),
+          h('span', { class: 'pic-guess-mini' }, guessing ? '看词' : '猜词'));
         guess.setAttribute('aria-pressed', String(guessing));
         playlist = action('listen', order === 'book' ? '听本页' : '听这组', () => listen(), icon('play', 'sm'), order === 'book' ? '听本页' : '听这组');
         const grid = h('div', { class: 'pic-grid', 'data-count': g.cards.length }, g.cards.map(card));

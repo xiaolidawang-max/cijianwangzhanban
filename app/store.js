@@ -2415,8 +2415,11 @@
       }
     } catch (_) {}
   };
-  window.addEventListener('pointerdown', unlockSfxUntilRunning, { passive: true, capture: true });
-  window.addEventListener('keydown', unlockSfxUntilRunning, { passive: true, capture: true });
+  // The gallery shares favorites without loading the study player's sound bank.
+  if (!window.document?.currentScript?.hasAttribute('data-storage-only')) {
+    window.addEventListener('pointerdown', unlockSfxUntilRunning, { passive: true, capture: true });
+    window.addEventListener('keydown', unlockSfxUntilRunning, { passive: true, capture: true });
+  }
 
   async function previewSfx(style = opts.sfxStyle) {
     try {
