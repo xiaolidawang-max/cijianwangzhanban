@@ -1,5 +1,5 @@
 /* 词间 · 主应用与独立词表随同一次发布更新，图文和发音按访问缓存。 */
-const SHELL_CACHE = 'cijian-app-shell-v61';
+const SHELL_CACHE = 'cijian-app-shell-v62';
 const MEDIA_CACHE_MAX_ENTRIES = 1200;
 const ROOT = new URL('./', self.location.href);
 
@@ -13,23 +13,23 @@ const CORE_SHELL_URLS = [
   './app/reading.css?v=61',
   './app/desktop.css?v=58',
   './app/desktop.js?v=58',
-  './app/illustrated.css?v=59',
+  './app/illustrated.css?v=62',
   './app/illustrated-data.js?v=55',
   './app/illustrated-plants.js?v=55',
   './app/illustrated-ch03.js?v=55',
   './app/illustrated-ch04.js?v=55',
   './app/illustrated-book.js?v=56',
-  './app/illustrated.js?v=60',
+  './app/illustrated.js?v=62',
   './app/morning.svg',
   './app/desktop-icon.svg',
-  './app/ui-cockpit.css?v=60',
+  './app/ui-cockpit.css?v=62',
   './app/updates.js?v=47',
-  './app/store.js?v=59',
+  './app/store.js?v=62',
   './app/learning-engine.js?v=42',
   './app/ui-spotlight.js?v=61',
-  './app/ui-cockpit.js?v=44',
+  './app/ui-cockpit.js?v=62',
   './app/ui-touch-a11y.js?v=42',
-  './app/app.js?v=61',
+  './app/app.js?v=62',
   './app/personal-edits.js?v=42',
   './app/web-lexicon-1.json?v=47',
   './app/web-lexicon-2.json?v=47',
@@ -51,6 +51,7 @@ const CORE_SHELL_URLS = [
   './v30/assets/chinese-audio.js?v=42',
   './v30/assets/icon-192.png',
   './v30/assets/icon-512.png',
+  './gallery.html',
   './vocabulary.html',
   './vocabulary.css?v=42',
   './vocabulary.js?v=42',

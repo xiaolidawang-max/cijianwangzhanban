@@ -83,6 +83,8 @@ async function run() {
     await press('Escape');
     assert.deepEqual(await prefs(), beforeFocus);
     assert.equal(await rail.isVisible(), true);
+    // The navigation rail and grid finish their transitions on separate paints.
+    await page.locator('.sidebar').waitFor({ state: 'visible', timeout: 1000 });
     assert.equal(await page.locator('.sidebar').isVisible(), true);
     await press(']');
     await page.setViewportSize({ width: 640, height: 360 });

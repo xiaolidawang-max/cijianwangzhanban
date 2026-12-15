@@ -7,7 +7,7 @@
 
   let forecastSpan = 14;
   let chapterSort = 'order';
-  let exportScope = 'hard';
+  let exportScope = '';
   let activeForecastRO = null;
   const expandedSections = new Set();
   window.addEventListener('hashchange', () => {
@@ -379,9 +379,21 @@
     const todayN = S.todayCount();
     const chapterId = cur?.chapter || S.chapters[0].id;
     const chapterHref = '#/study?c=' + encodeURIComponent(chapterId);
-    const resumeHref = cur ? '#/study?w=' + encodeURIComponent(cur.id) : chapterHref;
-    const isNew = !dueCount && !gradedTotal && !totalActiveDays && seen <= 1;
-    const firstGroup = Number(S.opts.sprintSize || 0);
+    const pictures = window.CijianIllustrated;
+    const resumePictures = !!(cur && cur.chapter === saved.chapter && (saved.mode === 'illustrated' || saved.pic)
+      && pictures?.hasChapter(cur.chapter));
+    const extra = resumePictures && pictures.supplementFor?.(cur, saved.pic);
+    const guessing = resumePictures && saved.guess === true;
+    const lastTitle = guessing ? '看图猜词' : extra?.w || cur?.word;
+    const cardHref = cur ? '#/study?w=' + encodeURIComponent(cur.id) : chapterHref;
+    const targetHref = guessing ? chapterHref + '&i=' + S.byChapter.get(chapterId).indexOf(cur) + '&guess=1' : cardHref;
+    const resumeHref = resumePictures ? targetHref + '&mode=illustrated' + (extra ? '&pic=' + encodeURIComponent(extra.art) : '') : cardHref;
+    const isNew = !cur && !dueCount && !gradedTotal && !totalActiveDays && seen <= 1;
+    const leadText = () => dueCount ? '先复习 ' + fmt(dueCount) + ' 个词'
+      : isNew ? (S.opts.sprintSize ? '从第一组开始' : '从第一词开始')
+      : S.chapterName.get(chapterId);
+    const headline = h('h2', null, leadText());
+    const resumeLabel = isNew ? '开始学习' : guessing ? '继续猜词' : resumePictures ? '继续图解' : '继续学习';
     const startSprint = () => nav(resumeHref);
     // Keep disclosures independent, including after a refresh from another tab.
     const fold = (id, glyph, title, hint, ...content) => h('details', {
@@ -437,8 +449,9 @@
       dailyProgress.setAttribute('stroke-dasharray', Math.min(100, todayN / goal * 100) + ' 100');
       dailyDial.setAttribute('aria-label', '今天已学 ' + todayN + ' 词，目标 ' + goal + ' 词，调整目标');
       goalLabel.textContent = '目标 ' + goal + ' 词';
-      goalSummary.textContent = '每日 ' + goal + ' 词';
-      goalHint.textContent = todayN >= goal ? '已完成今日目标' : '距今日目标还差 ' + (goal - todayN) + ' 词';
+      goalSummary.textContent = '每日 ' + goal + ' 词 · ' + (S.opts.sprintSize ? S.opts.sprintSize + ' 词一组' : '自由浏览');
+      headline.textContent = leadText();
+      goalHint.textContent = todayN >= goal ? '已完成今日目标' : '今天还差 ' + (goal - todayN) + ' 词';
       eta.textContent = unseenCount ? '每天看 ' + goal + ' 个新词，约 ' + Math.ceil(unseenCount / goal) + ' 天看完全书' : '已浏览全书';
       selectHmIndex(selectedHmIdx);
     }
@@ -448,14 +461,14 @@
       h('div', { class: 'ck-cover' },
         h('div', { class: 'ck-lead-copy' },
           h('div', { class: 'ck-edition' }, icon('book', 'sm'), '雅思词汇真经', h('span', null, S.chapters.length + ' 章 · ' + fmt(S.words.length) + ' 词')),
-          h('h2', null, dueCount ? '先复习 ' + fmt(dueCount) + ' 个词' : isNew ? (firstGroup ? '从 ' + firstGroup + ' 个单词开始' : '从第一张词卡开始') : '接着学「' + S.chapterName.get(chapterId) + '」'),
+          headline,
           h('p', null, isNew
-            ? '读完词卡，标记熟悉程度。词间会据此安排下次复习。'
-            : [cur ? h('span', null, '上次学到 ', h('b', { lang: 'en' }, cur.word)) : null, goalHint]),
+            ? '给学过的词做自评，词间会安排下次复习。'
+            : [guessing ? h('span', null, '正在看图猜词') : cur ? h('span', null, '上次学到 ', h('b', { lang: 'en' }, lastTitle)) : null, goalHint]),
           h('div', { class: 'ck-lead-actions' },
             isNew ? h('button', { type: 'button', class: 'btn', onclick: startSprint }, '开始学习', icon('arrow', 'sm'))
-              : h('a', { class: 'btn', href: dueCount ? '#/study?deck=due' : resumeHref }, dueCount ? '开始复习' : '继续学习', icon('arrow', 'sm')),
-            dueCount ? h('a', { class: 'btn', href: resumeHref }, '继续学习')
+              : h('a', { class: 'btn', href: dueCount ? '#/study?deck=due' : resumeHref }, dueCount ? '开始复习' : resumeLabel, icon('arrow', 'sm')),
+            dueCount ? h('a', { class: 'btn', href: resumeHref }, resumeLabel)
               : h('a', { class: 'btn', href: chapterHref + '&mode=quiz' }, '做 10 题速测'))),
         dailyDial));
 
@@ -549,7 +562,7 @@
           h('div', { class: 'ck-fc-empty' },
             h('b', null, '还没有复习安排'),
             h('p', null, '在词卡上标记熟悉程度，这里就会显示每天需要复习多少词。'),
-            h('a', { class: 'ck-text-link', href: resumeHref }, '去标记词卡', icon('arrow', 'sm')))
+            h('a', { class: 'ck-text-link', href: cardHref }, '去标记词卡', icon('arrow', 'sm')))
         );
         return;
       }
@@ -837,6 +850,7 @@
             h('span', null, `掌握 ${r.goodN} 词（${pct}）` + (r.hardN ? ` · 生词 ${r.hardN}` : '')),
             h('span', { class: 'ck-ch-acts' },
               h('a', { class: 'ck-ch-mini', href: chHref }, '精读'),
+              pictures?.hasChapter(r.c.id) ? h('a', { class: 'ck-ch-mini', href: chHref + '&mode=illustrated' }, '图解') : null,
               h('a', { class: 'ck-ch-mini', href: chHref + '&mode=quiz' }, '速测')))
         );
       }));
@@ -876,17 +890,6 @@
       return grp;
     };
 
-    const zhSwitch = h('input', {
-      type: 'checkbox',
-      checked: S.opts.zh,
-      'aria-label': '试听时朗读中文释义',
-      onchange: e => {
-        S.opts.zh = e.target.checked;
-        S.saveOpts();
-        S.sfx(S.opts.zh ? 'toggleOn' : 'toggleOff');
-        toast(S.opts.zh ? '已开启中文朗读' : '已关闭中文朗读');
-      }
-    });
     const sfxSwitch = h('input', {
       type: 'checkbox',
       'data-sfx-switch': '1',
@@ -904,15 +907,36 @@
     const goals = [...new Set([15, 30, 50, 100, S.opts.dailyGoal])].sort((a, b) => a - b);
     const settingsPanel = h('section', { class: 'panel span-2 ck-options', 'aria-label': '学习偏好' },
       h('div', { class: 'settings' },
-        h('div', { class: 'setting' }, h('span', null, '每日学习目标', h('small', null, '同一学习日内，重复学习同一个词只计一次')), segOf(goals.map(n => [n, n + ' 词']), S.opts.dailyGoal, v => { S.opts.dailyGoal = v; updateGoal(); })),
-        h('div', { class: 'setting' }, h('span', null, '切词自动朗读', h('small', null, '切到下一词时自动播放发音')), segOf([['off', '关'], ['en', '读英文'], ['both', '读中英']], S.opts.autoSpeak ?? 'en', v => { S.opts.autoSpeak = v; })),
-        h('label', { class: 'setting', 'data-sfx': 'none' }, h('span', null, '试听时朗读中文', h('small', null, '先读英文，再读中文释义')), h('span', { class: 'switch' }, zhSwitch)),
-        h('label', { class: 'setting', 'data-sfx': 'none' }, h('span', null, '点击与按键音效', h('small', null, '开启后可以选择音色和音量')), h('span', { class: 'switch' }, sfxSwitch)),
-        h('div', { class: 'setting' }, h('span', null, '交互音色', h('small', null, '点击即试听')), segOf(S.SFX_STYLES.map(s => [s.id, s.name, s.desc]), S.opts.sfxStyle || 'topre', v => { S.opts.sfxStyle = v; S.opts.sfx = true; syncSfxBtn(); S.previewSfx(v); }, true)),
-        h('div', { class: 'setting' }, h('span', null, '交互音效音量'), segOf([[0.25, '25%'], [0.5, '50%'], [0.75, '75%'], [1, '100%']], typeof S.opts.sfxVolume === 'number' ? S.opts.sfxVolume : 0.75, v => { S.opts.sfxVolume = v; S.opts.sfx = true; syncSfxBtn(); S.previewSfx(S.opts.sfxStyle); }, true)),
-        h('div', { class: 'setting' }, h('span', null, '默认朗读语速'), segOf([[0.75, '0.75×'], [1, '1.0×'], [1.25, '1.25×'], [1.5, '1.5×']], S.opts.rate, v => { S.opts.rate = v; })),
-        h('div', { class: 'setting' }, h('span', null, '发音与词表体例', h('small', null, '采用美式音标与美音朗读，词头以英式拼写为主。'))))
+        option('每日目标', '同词每天计一次，凌晨 4 点更新。', goals.map(n => [n, n + ' 词']), S.opts.dailyGoal, v => {
+          S.opts.dailyGoal = v; updateGoal();
+        }),
+        option('每组词数', '用于精读和听读，保留已学进度。', [[15, '15 词'], [20, '20 词'], [30, '30 词'], [0, '自由浏览']], S.opts.sprintSize, v => {
+          S.opts.sprintSize = v; updateGoal();
+        }),
+        option('朗读顺序', '与词卡的播放设置同步。', [['en', '仅英文'], ['en-zh', '英 → 中'], ['zh-en', '中 → 英']],
+          !S.opts.zh ? 'en' : S.opts.zhFirst ? 'zh-en' : 'en-zh', v => {
+            S.opts.zh = v !== 'en';
+            if (S.opts.zh) S.opts.zhFirst = v === 'zh-en';
+          }),
+        option('精读换词时', '', [['off', '关闭'], ['en', '英文'], ['both', '双语']], S.opts.autoSpeak ?? 'en', v => { S.opts.autoSpeak = v; }),
+        option('朗读语速', '', [[0.75, '0.75×'], [1, '1×'], [1.25, '1.25×'], [1.5, '1.5×']], S.opts.rate, v => { S.opts.rate = v; }),
+        h('label', { class: 'setting', 'data-sfx': 'none' }, h('span', null, '点击与按键音效', h('small', null, '不影响单词发音。')), h('span', { class: 'switch' }, sfxSwitch)),
+        option('按键音色', '点按试听', S.SFX_STYLES.map(s => [s.id, s.name, s.desc]), S.opts.sfxStyle || 'topre', v => {
+          S.opts.sfxStyle = v; syncSfxBtn(); S.previewSfx(v);
+        }, true),
+        option('按键音量', '', [[0.25, '25%'], [0.5, '50%'], [0.75, '75%'], [1, '100%']], S.opts.sfxVolume ?? 0.75, v => {
+          S.opts.sfxVolume = v; S.previewSfx(S.opts.sfxStyle);
+        }, true),
+        h('p', { class: 'ck-audio-note' }, '美式音标和发音，词头以英式拼写为主。'))
     );
+
+    function option(label, help, items, value, change, sound = false) {
+      const controls = segOf(items, value, change, sound);
+      controls.setAttribute('role', 'group');
+      controls.setAttribute('aria-label', label);
+      return h('div', { class: 'setting' + (sound ? ' ck-sfx-more' : '') },
+        h('span', null, label, help ? h('small', null, help) : null), controls);
+    }
 
     // ---- 7. Favorites Quick Manager ----
     const favoritesPanel = (() => {
@@ -975,7 +999,7 @@
       if (!raw || !Number.isFinite(dt.getTime())) {
         backupSummary.textContent = '尚未备份';
         replaceKids(backupStatusHost,
-          h('span', { class: 'ck-backup-status is-stale' }, '还没有导出过备份')
+          h('span', { class: 'ck-backup-status is-stale' }, '尚未备份')
         );
         return;
       }
@@ -1035,8 +1059,7 @@
         if (f) await handleBackupFile(f);
       }
     },
-      h('span', null, '将 ', h('b', null, 'cijian-backup-*.json'), ' 拖到这里，预览后确认导入。'),
-      h('button', { type: 'button', class: 'btn quiet', style: 'height:28px;font-size:.76rem', onclick: () => fileInput.click() }, icon('upload', 'xs'), '选择备份文件…')
+      h('span', null, '也可以拖入 JSON 备份文件，预览后确认导入。')
     );
 
     const EXPORT_SCOPES = [
@@ -1050,17 +1073,23 @@
     const scopeBarHost = h('div', { class: 'ck-scope-export-bar' });
 
     function renderScopedExportBar() {
-      const selCount = countScopeWords(S, exportScope);
+      const counts = new Map(EXPORT_SCOPES.map(([key]) => [key, countScopeWords(S, key)]));
+      if (!exportScope) exportScope = EXPORT_SCOPES.find(([key]) => counts.get(key))?.[0] || 'all';
+      const selCount = counts.get(exportScope);
       replaceKids(scopeBarHost,
         h('div', { class: 'ck-scope-pills', role: 'group', 'aria-label': '选择 Anki 与 Markdown 导出范围' },
-          h('span', { style: 'font-size:.78rem;font-weight:600;color:var(--ink-2);margin-right:.2rem' }, '按范围导出：'),
+          h('span', { style: 'font-size:.78rem;font-weight:600;color:var(--ink-2);margin-right:.2rem' }, '导出词表'),
           h('div', { class: 'seg compact' }, EXPORT_SCOPES.map(([k, lbl]) =>
             h('button', {
               type: 'button',
               class: 'num',
               'aria-pressed': String(exportScope === k),
-              onclick: () => { exportScope = k; renderScopedExportBar(); }
-            }, `${lbl} (${fmt(countScopeWords(S, k))})`)
+              onclick: () => {
+                exportScope = k;
+                renderScopedExportBar();
+                scopeBarHost.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+              }
+            }, `${lbl} (${fmt(counts.get(k))})`)
           ))),
         h('div', { style: 'display:flex;align-items:center;gap:.42rem;flex-wrap:wrap' },
           h('button', {
@@ -1086,7 +1115,7 @@
     const exportPanel = h('section', { class: 'panel span-2 ck-export-cabin' },
       h('div', { class: 'ck-export-top' },
         h('div', null,
-          h('p', { style: 'margin:.18rem 0 0;color:var(--muted);font-size:.83rem' }, '进度与笔记保存在当前浏览器。换设备或清理浏览器数据前，请先导出 JSON 备份。'),
+          h('p', { style: 'margin:.18rem 0 0;color:var(--muted);font-size:.83rem' }, '学习记录只存在当前浏览器。换设备或清理数据前，请先保存 JSON 备份。'),
           backupStatusHost),
         h('div', { class: 'backup-actions' },
           h('button', {
@@ -1096,9 +1125,9 @@
               S.exportAllBackup();
               S.ls.set(LAST_BACKUP_KEY, new Date().toISOString());
               renderBackupBadge();
-              toast('已导出全量 JSON 备份');
+              toast('已导出 JSON 备份');
             }
-          }, icon('download', 'sm'), '导出全部备份'),
+          }, icon('download', 'sm'), '导出备份'),
           h('button', {
             type: 'button',
             class: 'btn',
@@ -1108,9 +1137,10 @@
           h('a', {
             class: 'btn',
             href: '../vocabulary.html',
-            title: '打开单页极简印刷级离线词表（支持 A4 双栏默写印刷与双语跟读）'
+            title: '打开可打印的 A4 词表'
           }, icon('print', 'sm'), '打印词表'))),
       dropzoneEl,
+      h('p', { class: 'ck-import-note' }, '导入前可以预览，确认后才会合并记录。'),
       scopeBarHost
     );
 
@@ -1163,9 +1193,18 @@
       const stat = (name, num, unit) => h('div', null, name, h('p', null, h('b', null, fmt(num)), ' ' + unit));
       const range = span > 30 ? start + ' 至 ' + todayDateKey : format(start) + ' – ' + format(todayDateKey);
       trend.replaceChildren(
-        h('div', { class: 'd-title' }, h('h2', null, '学习记录'), h('span', null, range)),
+        h('div', { class: 'd-title' }, h('h2', null, '学习记录'), h('span', { title: '每天凌晨 4 点起算新的学习日' }, range)),
         h('div', { class: 'd-stat' }, stat('累计学习', total, '词次'), stat('学习天数', active.length, '天'), stat('当前连续学习', curStreak, '天')),
-        chart);
+        total ? chart : h('div', { class: 'ck-start-reading' },
+          h('div', { class: 'ck-first-art', 'aria-hidden': 'true' },
+            ['glacier', 'vegetation', 'mammal'].map(name => {
+              const word = S.words.find(w => w.word === name);
+              return word && h('img', { alt: '', loading: 'lazy', src: S.mediaUrl(pictures?.pictureFor(word) || word.imageUrl) });
+            })),
+          h('div', null, h('b', null, keys.length ? '这段时间还没有学习记录' : cur ? '听读或自评后，进度会显示在这里' : '选一章，开始看图记单词'),
+            h('p', null, '同一个词每天只计一次，凌晨 4 点更新。'),
+            h('a', { href: '#/study?mode=illustrated&directory=1' }, '打开全书目录', icon('arrow', 'sm')))));
+
     }
 
     drawTrend(7);
@@ -1185,18 +1224,32 @@
         svgEl('svg', { viewBox: '0 0 180 180', 'aria-hidden': 'true', fill: 'none', 'stroke-width': 13 },
           svgEl('circle', { cx: 90, cy: 90, r: 79, stroke: 'var(--paper-3)' }), goalArc),
         h('div', null, h('b', null, fmt(todayN)), goalValue)),
-      h('a', { class: 'p-go', href: resumeHref }, isNew ? '开始学习' : '继续学习', icon('arrow')));
+      !isNew && lastTitle ? h('p', { class: 'ck-continue', title: lastTitle },
+        h('span', null, S.chapterName.get(chapterId)), h('b', { lang: guessing ? 'zh' : 'en' }, lastTitle)) : null,
+      h('a', { class: 'p-go', href: resumeHref }, resumeLabel, icon('arrow')));
+    // Show the current chapter first. Other studied chapters are ordered by
+    // coverage, not by an inferred time that isn't stored in progress data.
+    const currentNo = S.chapters.findIndex(c => c.id === chapterId);
+    const nearby = S.chapters.map((c, index) => ({
+      c, index, n: S.seenCount(p, c.id), entries: S.byChapter.get(c.id)
+    })).sort((a, b) => Number(b.c.id === chapterId) - Number(a.c.id === chapterId)
+      || b.n / b.entries.length - a.n / a.entries.length
+      || Math.abs(a.index - currentNo) - Math.abs(b.index - currentNo) || b.index - a.index);
+
     const overview = h('section', { class: 'study-overview' },
       h('div', { class: 'd-wrap' }, trend, today),
       h('div', { class: 'd-chapter' },
         h('div', { class: 'd-title' }, h('h2', null, '章节进度'),
           h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(matrixPanel) }, '全部 ' + S.chapters.length + ' 章', icon('right'))),
-        S.chapters.slice(0, 3).map((c, i) => {
-          const entries = S.byChapter.get(c.id), n = S.seenCount(p, c.id);
-          const picture = entries.find(w => w.word === ['glacier', 'vegetation', 'mammal'][i]) || entries[0];
-          return h('a', { class: 'track', href: '#/study?c=' + encodeURIComponent(c.id) },
-            h('img', { src: S.mediaUrl(picture.imageUrl), loading: 'lazy', alt: '' }),
-            h('small', null, String(i + 1).padStart(2, '0')), h('b', null, c.name),
+        nearby.slice(0, 3).map(({ c, index, n, entries }) => {
+          const here = c.id === chapterId && !!cur;
+          const featured = ['glacier', 'vegetation', 'mammal'][index];
+          const picture = here ? cur : (featured && entries.find(w => w.word === featured)) || entries[0];
+          const thumb = here && extra ? './illustrations/' + c.id + '/' + extra.art + '.webp' : pictures?.pictureFor(picture) || picture.imageUrl;
+          const href = here ? resumeHref : '#/study?c=' + encodeURIComponent(c.id) + (resumePictures ? '&mode=illustrated' : '');
+          return h('a', { class: 'track', href },
+            h('img', { src: S.mediaUrl(thumb), loading: 'lazy', alt: '' }),
+            h('small', null, S.pad2(index + 1)), h('b', null, c.name),
             h('div', { class: 'met' }, h('div', { style: 'width:' + 100 * n / entries.length + '%' })),
             h('strong', null, n, h('span', null, ' / ' + entries.length + ' 词')), icon('right'));
         })));
@@ -1211,12 +1264,11 @@
           sideToggleEl,
           homeBtnEl,
           h('h1', null, '我的数据'),
-          h('span', { class: 'crumb-sub num' }, todayDateKey.replaceAll('-', ' / '))),
+          h('span', { class: 'crumb-sub num' }, '学习日 ' + todayDateKey.slice(5).replace('-', '/'))),
         rangePicker,
         h('div', { class: 'top-actions' },
-          h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(settingsPanel), 'aria-label': '学习偏好', 'aria-controls': 'ck-settings' }, icon('sliders', 'sm'), h('span', null, '学习偏好')),
-          h('button', { type: 'button', class: 'btn quiet', onclick: () => jumpTo(exportPanel), 'aria-label': '备份与导出', 'aria-controls': 'ck-backup' }, icon('download', 'sm'), h('span', null, '备份与导出')),
-          h('a', { class: 'btn quiet', href: '../vocabulary.html', 'aria-label': '打印词表' }, icon('print', 'sm'), h('span', null, '打印词表')),
+          h('button', { type: 'button', class: 'btn quiet desk-only', onclick: () => jumpTo(exportPanel), 'aria-label': '备份与导出', 'aria-controls': 'ck-backup' },
+            icon('download', 'sm'), h('span', null, '备份与导出')),
           h('button', {
             type: 'button',
             class: 'btn',

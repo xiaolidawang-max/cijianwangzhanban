@@ -501,3 +501,92 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
   #spotlight .sp2-scope-pill { font-size: 12px; }
   #spotlight .sp-foot { display: none; }
 }
+
+/* One phone shortcut. The labeled folds below provide settings and backup. */
+.workspace[data-route=mine] .desk-top .top-actions > .btn {
+  width: auto; min-height: 40px; padding-inline: 11px; flex: none;
+  white-space: nowrap; font-size: .84rem; color: var(--ink-2);
+}
+.workspace[data-route=mine] .desk-top .top-actions > .btn span { display: inline; }
+.workspace[data-route=mine] .desk-top .top-actions > .btn .i { width: 17px; height: 17px; }
+.ck-options .settings:has([data-sfx-switch]:not(:checked)) .ck-sfx-more { display: none; }
+.ck-options .setting span small { font-size: .78rem; color: var(--muted); margin-top: .12rem; }
+.ck-options .setting > span:first-child { font-weight: 530; }
+.ck-options .setting > span small { font-weight: 400; }
+.ck-options .settings .seg button { min-height: 36px; font-size: .8rem; min-width: 42px; }
+.ck-audio-note, .ck-import-note { color: var(--muted); font-size: .8rem; line-height: 1.6; margin: 0; }
+.ck-audio-note { padding-top: .82rem; }
+.ck-import-note { display: none; }
+.ck-export-cabin .backup-actions .btn, .ck-scope-export-bar .btn { min-height: 40px; }
+.ck-fold .ck-ch-meta { flex-wrap: wrap; row-gap: .45rem; }
+.ck-fold .ck-ch-acts { margin-left: auto; }
+.ck-fold .ck-ch-acts .ck-ch-mini { padding-inline: .58rem; }
+.ck-fold .ck-ch-acts .ck-ch-mini[href*="mode=illustrated"] { color: var(--accent-2); background: var(--soft); }
+@media (max-width: 960px) {
+  .workspace[data-route=mine] .desk-top .top-actions > .btn { background: var(--paper); }
+  .ck-export-cabin .ck-import-note { display: block; }
+  .ck-export-cabin .ck-dropzone { display: none; }
+  .ck-fold .ck-ch-acts .ck-ch-mini { min-height: 40px; }
+  .ck-options .settings .seg button { min-height: 39px; }
+}
+@media (max-width: 540px) {
+  .ck-options .settings .setting:not(label) { display: grid; grid-template-columns: minmax(0,1fr); gap: .56rem; }
+  .ck-options .seg button { flex: 1; }
+  .ck-options .settings .seg.compact button { padding-inline: 4px; }
+  .ck-options .setting span small { margin: 0; }
+  .ck-options .settings .setting { padding-block: .8rem; }
+  .ck-export-cabin .backup-actions { width: 100%; gap: 6px; }
+  .ck-export-cabin .backup-actions .btn { flex: 1; padding-inline: 5px; font-size: .8rem; }
+  .ck-export-cabin .ck-scope-pills .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .ck-export-cabin .ck-scope-pills button { font-size: .73rem; min-width: 0; padding: 0 .12rem; }
+  .ck-export-cabin .ck-scope-export-bar { padding: .72rem; }
+  .ck-export-cabin .ck-scope-export-bar .btn { padding-inline: .55rem; }
+}
+@media (max-width: 374px) {
+  .ck-export-cabin .backup-actions .btn .i { display: none; }
+  .ck-export-cabin .ck-scope-pills .seg { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ck-fold .ck-ch-acts .ck-ch-mini { padding-inline: .46rem; }
+  .ck-fold .ck-ch-meta { font-size: .73rem; }
+  .ck-options .settings .seg button { font-size: .74rem; }
+  .workspace[data-route=mine] .desk-top .top-actions > .btn { padding-inline: 7px; font-size: .79rem; }
+}
+@media (min-width: 961px) {
+  .study-overview .ck-start-reading {
+    min-height: 158px; border-radius: var(--r); background: var(--paper-2); margin-top: 20px;
+    display: flex; align-items: center; gap: clamp(16px, 2.6vw, 46px);
+    padding: 18px clamp(16px, 2vw, 32px);
+  }
+  .ck-start-reading b { font-size: 1.02rem; font-weight: 620; }
+  .ck-start-reading p { margin: .42rem 0 .35rem; color: var(--muted); font-size: .82rem; }
+  .ck-start-reading a { display: inline-flex; align-items: center; gap: .36rem; min-height: 38px; color: var(--accent-2); font-size: .9rem; font-weight: 600; text-decoration: none; }
+  .ck-start-reading a:hover { text-decoration: underline; }
+  .ck-first-art { display: grid; grid-template-columns: 1fr; place-items: center; margin-inline: 3%; }
+  .ck-first-art img {
+    grid-area: 1/1; width: clamp(60px, 6vw, 96px); aspect-ratio: 1; object-fit: cover;
+    border: 3px solid var(--paper); border-radius: .82rem; box-shadow: 0 3px 15px #12263126;
+  }
+  .ck-first-art img:first-child { transform: translateX(-28%) rotate(-11deg); }
+  .ck-first-art img:nth-child(2) { transform: translateX(28%) rotate(11deg); }
+  .study-overview .d-today:has(.ck-continue) .dial { margin-bottom: 15px; }
+  .study-overview .d-today .p-go { flex-shrink: 0; }
+  .ck-continue { display: flex; max-width: 100%; min-width: 0; color: var(--muted); align-items: baseline; gap: 10px; margin: 0 0 12px; font-size: .84rem; }
+  .ck-continue span { flex: none; }
+  .ck-continue b { color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+  .study-overview .d-today { min-width: 0; }
+}
+@media (min-width: 961px) and (max-width: 1180px) {
+  .workspace[data-route=mine] .desk-top .top-actions { gap: 0; }
+  .workspace[data-route=mine] .desk-top .top-actions > .btn { padding-inline: 7px; font-size: 13px; }
+  .workspace[data-route=mine] .desk-top .top-actions > .btn .i { display: none; }
+  .study-overview .ck-start-reading { min-height: 136px; padding: 12px 14px; gap: 19px; }
+  .ck-start-reading b { font-size: .91rem; }
+  .ck-start-reading p { font-size: .78rem; }
+  .ck-first-art img { width: 54px; }
+  .ck-continue span { display: none; }
+  .study-overview .d-today:has(.ck-continue) .dial { width: min(79%, 161px); margin: 16px 0 10px; }
+}
+
+.backup-position {
+  margin: .6rem 0 0; padding: .7rem .8rem; color: var(--ink-2); background: var(--soft);
+  line-height: 1.65; font-size: .86rem; border-radius: 10px; overflow-wrap: anywhere;
+}

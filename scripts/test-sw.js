@@ -61,7 +61,8 @@ test('both pages can start offline from the GitHub Pages subdirectory', async ()
     ['index.html#/lookup', 'index.html'],
     ['app/?foo=1#/mine', 'app/index.html'],
     ['app/index.html#/study?deck=due', 'app/index.html'],
-    ['vocabulary.html?chapter=plants', 'vocabulary.html']
+    ['vocabulary.html?chapter=plants', 'vocabulary.html'],
+    ['gallery.html?source=directory#view=all&page=2', 'gallery.html']
   ]) {
     assert.equal(await (await sw.get(request)).text(), url(file));
   }
@@ -72,7 +73,7 @@ test('both pages can start offline from the GitHub Pages subdirectory', async ()
   for (const key of sw.files) {
     assert.ok(fs.existsSync(path.join(root, key.slice(scope.length).split('?')[0])), key);
   }
-  for (const page of ['index.html', 'app/index.html', 'vocabulary.html']) {
+  for (const page of ['index.html', 'app/index.html', 'vocabulary.html', 'gallery.html']) {
     const refs = read(page).matchAll(/['"]([^'"\s]+\.(?:js|css|json|woff2|webmanifest)(?:\?v=\d+)?)['"]/g);
     for (const [, ref] of refs) {
       if (ref.includes('fonts-inline.css')) continue; // file:// only

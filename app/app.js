@@ -728,6 +728,20 @@
   let lbWord = null;
   // Older study plates can include a printed headword. Keep the same unlabelled
   // picture from initial paint through zoom whenever the learner is recalling it.
+  function missingArt(event) {
+    const im = event.currentTarget;
+    if (!im.isConnected || !window.CijianIllustrated?.retryPicture) return;
+    const frame = im.closest('.art');
+    if (!frame) return;
+    const src = im.src;
+    frame.classList.remove('has-preview');
+    const retry = window.CijianIllustrated.retryPicture(h, icon, () => {
+      frame.prepend(im);
+      im.src = src;
+    });
+    im.replaceWith(retry);
+  }
+
   function practiceArt(w, conceal = true) {
     const imageUrl = conceal && window.CijianIllustrated?.pictureFor?.(w);
     return imageUrl ? { ...w, imageUrl, imageZoomUrl: null } : w;
@@ -1745,9 +1759,9 @@
     let customDrillPool = null;
     const canIllustrate = () => !deck && !customDrillPool && window.CijianIllustrated?.hasChapter(chapter);
     if (mode === 'illustrated' && !canIllustrate()) mode = 'card';
-    let pictures = null, previousExtra = null;
+    let pictures = null, previousExtra = null, previousGuess = false;
     let resumeExtra = mode === 'illustrated' && !deck
-      ? (startWord ? params.pic : !params.c ? saved?.pic : undefined) : undefined;
+      ? (startWord || (params.c && params.guess === '1') ? params.pic : !params.c ? saved?.pic : undefined) : undefined;
     function pictureReader(initial) {
       if (pictures && pictures.chapter !== chapter) {
         pictures.leave();
@@ -1759,7 +1773,7 @@
         swipe: TA()?.bindSwipe, openLightbox, openDetail,
         select(word, passive, extra) {
           if (mode !== 'illustrated') return;
-          if (word && (current() !== word || previousExtra !== extra)) {
+          if (word && (current() !== word || previousExtra !== extra || previousGuess !== !!pictures?.guessing)) {
             syncIndexToWord(word);
             persist(!passive);
           }
@@ -2445,20 +2459,23 @@
       const w = current();
       if (!w) return;
       const extra = mode === 'illustrated' ? pictures?.supplement : null;
-      if (markSeen && !extra) S.markSeenWord(w);
+      const guessing = mode === 'illustrated' && !!pictures?.guessing;
+      if (markSeen && !extra && (!guessing || pictures.canCount(w))) S.markSeenWord(w);
       if (deck || customDrillPool) return;
       previousExtra = extra || null;
+      previousGuess = guessing;
       // The dictionary anchor and the optional practice card are deliberately separate.
       const pos = { chapter, id: w.id };
       if (mode === 'illustrated') pos.mode = mode;
       if (extra) pos.pic = extra;
+      if (guessing) pos.guess = true;
       S.ls.set(S.POS_KEY, pos);
       const chList = S.byChapter.get(chapter) || [];
       const realIdx = Math.max(0, chList.findIndex(x => x.id === w.id));
-      const hideSlug = mode === 'typing' || mode === 'cloze' || (mode === 'card' && S.opts.hideWord);
+      const hideSlug = guessing || mode === 'typing' || mode === 'cloze' || (mode === 'card' && S.opts.hideWord);
       const q = (hideSlug
         ? 'c=' + encodeURIComponent(chapter) + '&i=' + realIdx
-        : 'w=' + encodeURIComponent(w.id)) + modeSuffix() + (extra ? '&pic=' + encodeURIComponent(extra) : '');
+        : 'w=' + encodeURIComponent(w.id)) + modeSuffix() + (guessing ? '&guess=1' : '') + (extra ? '&pic=' + encodeURIComponent(extra) : '');
       // Keep this tab's current card while opening a review list or another tool.
       const studyLink = document.querySelector('[data-mnav="study"]');
       const resume = mode === 'illustrated' ? '#/study?' + q : '#/study';
@@ -2493,6 +2510,8 @@
         }
       }
       chapter = id; index = initialIndex; resetTypingWord();
+      // Render the chapter tree with the destination's mask from the first paint.
+      if (pictureChoice?.card && mode === 'illustrated') pictureReader(pictureChoice);
       sessionOk = 0; sessionWrong = 0; wordsDone = 0; firstTryCleanWords = 0; streakOk = 0; typingMisses = [];
       clearSprintSnapshot();
       rebuildSprint();
@@ -2500,7 +2519,6 @@
       if (mode === 'quiz') startQuiz();
       else if (mode === 'cloze') startCloze();
       else {
-        if (pictureChoice?.card && mode === 'illustrated') pictureReader(pictureChoice);
         renderStage('next');
         renderRail(true);
         // A supplementary card uses its group's anchor only for restoring the group.
@@ -2925,7 +2943,7 @@
           recordCardActivity(w);
         } else if (!auto && !S.isPlaying && S.lastAudioError && S.lastAudioError !== 'PAUSED') {
           if (S.lastAudioError === 'NotAllowedError') playbackBlocked(w, false);
-          else toast('录音暂时无法播放');
+          else toast(navigator.onLine === false ? '录音未缓存，请联网后播放' : '录音暂时无法播放');
         }
       } catch (_) {
         if (!auto) setListening(false);
@@ -2951,7 +2969,7 @@
               // The old clip may have yielded to a different player. Do not stop its replacement.
               stopAuto(false);
               if (S.lastAudioError === 'NotAllowedError') playbackBlocked(w, true);
-              else if (S.lastAudioError && S.lastAudioError !== 'PAUSED') toast('录音暂时无法播放，连播已暂停');
+              else if (S.lastAudioError && S.lastAudioError !== 'PAUSED') toast(navigator.onLine === false ? '录音未缓存，连播已暂停' : '录音暂时无法播放，连播已暂停');
               return;
             }
             if (r < reps - 1) await sleep(350);
@@ -3527,7 +3545,7 @@
                   }
                 }
               },
-                img ? h('img', { src: img, alt: '配图提示', decoding: 'async' }) : h('span', { class: 'noimg' }, '暂无配图'))))), footer));
+                img ? h('img', { src: img, alt: '配图提示', decoding: 'async', onerror: missingArt }) : h('span', { class: 'noimg' }, '暂无配图'))))), footer));
       if (wrongBar && wideCardMQ.matches) placeQuizFeedback();
     }
 
@@ -3805,7 +3823,7 @@
                 class: 'art', tabindex: '0', role: 'button', 'aria-label': '放大查看配图',
                 onclick: () => openLightbox(picture, { pureImage: !answered }),
                 onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openLightbox(picture, { pureImage: !answered }); } }
-              }, img ? h('img', { src: img, alt: '语境插画提示', decoding: 'async' }) : h('span', { class: 'noimg' }, '暂无配图')))))));
+              }, img ? h('img', { src: img, alt: '语境插画提示', decoding: 'async', onerror: missingArt }) : h('span', { class: 'noimg' }, '暂无配图')))))));
       if (!answered && clozeStyle === 'fill') {
         const field = clozeInputEl;
         requestAnimationFrame(() => field?.focus({ preventScroll: true }));
@@ -4175,16 +4193,7 @@
             e.currentTarget.classList.remove('loading');
             art.classList.remove('has-preview');
           },
-          onerror: () => {
-            if (!art.isConnected) return;
-            const retry = h('button', { type: 'button', class: 'pic-retry', onclick: e => {
-              e.stopPropagation();
-              retry.remove();
-              art.prepend(im);
-              im.src = img;
-            } }, icon('loop', 'sm'), '重新加载配图');
-            im.replaceWith(retry);
-          },
+          onerror: missingArt,
           src: img
         });
         if (!im.complete || !im.naturalWidth) {
@@ -4739,6 +4748,11 @@
 
     if (mode === 'card' && !deck && !customDrillPool && S.opts.sprintSize > 0) {
       if (!tryRestoreSprint()) rebuildSprint();
+    }
+    // A reload or an explicit return to a guessing card must not reveal it.
+    // An ordinary deep link still opens the requested word with its answer.
+    if (mode === 'illustrated' && (params.guess === '1' || (!Object.keys(params).length && saved?.guess === true))) {
+      pictureReader({ guessing: true });
     }
     syncTopActions(); syncLayout(); renderCrumb();
     if (mode === 'quiz') startQuiz();
@@ -5400,15 +5414,24 @@
   // ================= MINE COCKPIT DASHBOARD =================
   function openBackupConfirm(parsed, onImported) {
     const { data, summary } = parsed;
+    const resume = S.byId.get(data.pos?.id);
+    const chapter = resume && resume.chapter === data.pos.chapter && S.chapterName.get(resume.chapter);
+    const extra = chapter && window.CijianIllustrated?.supplementFor?.(resume, data.pos.pic);
+    const guessing = data.pos?.mode === 'illustrated' && data.pos.guess === true;
+    const mode = guessing ? '看图猜词' : extra || data.pos?.mode === 'illustrated' ? '图解' : '精读';
+    const prefs = !!data.opts && typeof data.opts === 'object' && !Array.isArray(data.opts);
     let importing = false;
     let confirmBtn = null;
     editorDlg.replaceChildren(
       h('div', { class: 'dlg-head' },
-        h('div', null, h('p', { class: 'eyebrow' }, 'Backup Preview'), h('h2', { id: 'ed-title' }, '确认合并导入备份')),
+        h('h2', { id: 'ed-title' }, '预览备份'),
         h('button', { type: 'button', class: 'icon-btn bare', 'aria-label': '关闭', onclick: () => { if (!importing) editorDlg.close(); } }, icon('close'))),
       h('div', { class: 'ed-body' },
         h('p', { style: 'margin:0;font-size:.88rem;color:var(--ink-2);line-height:1.6' },
-          (summary.exportedAt ? `备份导出日期：${summary.exportedAt}。` : '') + '将按更新时间合并学习记录、笔记和释义。'),
+          (summary.exportedAt ? `导出于 ${summary.exportedAt}。` : '') + '确认后将按更新时间合并学习记录、笔记和释义。'),
+        chapter || prefs ? h('p', { class: 'backup-position' },
+          chapter ? ['恢复到', mode, '「', chapter, '」', guessing ? null : h('b', { lang: 'en' }, extra?.w || resume.word), '。'] : null,
+          prefs ? '学习偏好也会按这份备份恢复。' : null) : null,
         h('div', { class: 'stats', style: 'grid-template-columns:repeat(4,1fr)' },
           h('div', { class: 'stat' }, h('b', { class: 'num' }, String(summary.notes)), h('span', null, '笔记')),
           h('div', { class: 'stat' }, h('b', { class: 'num' }, String(summary.meanings)), h('span', null, '自编释义')),

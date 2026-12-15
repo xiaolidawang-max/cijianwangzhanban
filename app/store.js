@@ -201,6 +201,13 @@
   }
   const todayKey = (offsetDays = 0) => studyDayKey(Date.now(), offsetDays);
 
+  // Files have a wall-clock date. Only study activity uses the 04:00 cutoff.
+  function fileDate(value = Date.now()) {
+    if (typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value)) return value;
+    const d = new Date(value);
+    return Number.isFinite(d.getTime()) ? [d.getFullYear(), pad2(d.getMonth() + 1), pad2(d.getDate())].join('-') : '';
+  }
+
   const DEFAULT_OPTS = Object.freeze({
     zh: true, autoSpeak: 'en', gap: 0.6, rate: 1, repeats: 1, zhFirst: false,
     sidebar: true, rail: false, thumbs: typeof matchMedia === 'function' && matchMedia('(min-width: 961px)').matches, dailyGoal: 30,
@@ -1645,7 +1652,7 @@
       actWords: ls.get(ACT_WORDS_KEY, {}),
       opts: sanitizeOpts(opts, byChapter.size ? byChapter : null)
     };
-    downloadFile('cijian-backup-' + todayKey(0) + '.json', JSON.stringify(payload, null, 2), 'application/json');
+    downloadFile('cijian-backup-' + fileDate(payload.exportedAt) + '.json', JSON.stringify(payload, null, 2), 'application/json');
   }
 
   async function parseBackupFile(file) {
@@ -1676,7 +1683,7 @@
       favorites: Array.isArray(data.favorites) ? data.favorites.filter(validId).length : 0,
       mastery: data.mastery && typeof data.mastery === 'object' && !Array.isArray(data.mastery)
         ? Object.keys(data.mastery).filter(validId).length : 0,
-      exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt.slice(0, 10) : ''
+      exportedAt: typeof data.exportedAt === 'string' && data.exportedAt ? fileDate(data.exportedAt) : ''
     };
     return { data, summary };
   }
@@ -1893,6 +1900,7 @@
       if (typeof data.pos.id === 'string' && byId.has(data.pos.id)) cleanPos.id = data.pos.id;
       if (cleanPos.id && (data.pos.mode === 'illustrated' || data.pos.pic)) {
         cleanPos.mode = 'illustrated';
+        if (data.pos.guess === true) cleanPos.guess = true;
         if (typeof data.pos.pic === 'string' && /^\d{1,5}$/.test(data.pos.pic)) cleanPos.pic = data.pos.pic;
       }
       ls.set(POS_KEY, cleanPos);
@@ -1959,7 +1967,7 @@
     const allowSet = new Set(pickExportWords(scope).map(w => w.id));
     if (!allowSet.size) return 0;
     const scopeTitles = { all: '全书词汇精要', due: '今日到期复习清单', hard: '生词本', leech: '顽固高频错词本', fav: '收藏词汇', note: '个人笔记汇编', custom: '自编释义词汇', default: '个人笔记与生词本' };
-    const dateStr = todayKey(0);
+    const dateStr = fileDate();
     let total = 0;
     const lines = [`# 词间 · ${scopeTitles[scope] || scopeTitles.default}`, '', `导出日期：${dateStr}`, ''];
     for (const c of chapters) {
@@ -2041,7 +2049,7 @@
     const suffix = scope && scope !== 'default' ? '-' + scope : '';
     const content = '\uFEFF' + rows.join('\r\n');
     if (exportOpts?.returnContent) return { count: picked.length, content };
-    downloadFile('cijian-anki' + suffix + '-' + todayKey(0) + '.csv', content, 'text/csv;charset=utf-8');
+    downloadFile('cijian-anki' + suffix + '-' + fileDate() + '.csv', content, 'text/csv;charset=utf-8');
     return picked.length;
   }
   function exportAnkiCsv() { return exportScopedAnkiCsv('default'); }

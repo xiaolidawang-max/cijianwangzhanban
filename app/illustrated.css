@@ -764,3 +764,23 @@ dialog.pic-dialog {
 @container picture-stage (max-width:335px) {
   .pic-page .pic-pager .pic-progress { font-size:12px; }
 }
+
+/* Keep the frame stable while a missing picture is waiting for the network. */
+.pic-art-wrap:has(.pic-retry) .pic-zoom, .art:has(.pic-retry) .art-zoom-badge { display: none; }
+.pic-art-wrap:has(.pic-retry) .pic-art, .art:has(.pic-retry) {
+  background: radial-gradient(ellipse at 55% 24%, var(--paper) 0%, transparent 65%),
+    linear-gradient(160deg, var(--paper-2), var(--soft));
+}
+:is(.pic-art-wrap,.art) .pic-retry { max-width: calc(100% - 8px); }
+:is(.pic-art-wrap,.art) .pic-retry.is-offline {
+  width: max-content; min-height: 50px; border-radius: 12px; box-shadow: none;
+  background: transparent; border-color: transparent; flex-direction: column;
+  gap: 7px; padding: 4px 2px; font-size: clamp(12px, 3.4vw, 16px); line-height: 1.3;
+}
+.pic-retry.is-offline svg.i { width: 28px; height: 28px; opacity: .78; stroke-width: 1.5; }
+.pic-retry.is-offline small { font-size: .8em; color: var(--muted); font-weight: 400; }
+.pic-index .pic-page-row .pic-index-no { width: auto; min-width: 3.5em; white-space: nowrap; }
+@media (max-width: 600px) {
+  .workspace .card .plate-col .art .pic-retry { white-space: normal; font-size: 12px; line-height: 1.3; padding: 4px; }
+  .workspace .card .plate-col .pic-retry.is-offline svg.i { width: 20px; height: 20px; }
+}

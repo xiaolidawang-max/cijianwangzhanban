@@ -4,6 +4,47 @@
   'use strict';
   const S = window.CijianStore;
   const pad = i => String(i + 1).padStart(2, '0');
+
+  // Only retry pictures still mounted on this page. A network change must
+  // never move the cursor, reveal a word, submit a draft or start audio.
+  const retries = new WeakMap();
+  const offline = () => location.protocol !== 'file:' && navigator.onLine === false;
+  function retryPicture(h, icon, load) {
+    const waiting = offline();
+    const label = waiting ? '配图未缓存，联网后自动加载，也可以点此重试' : '重新加载配图';
+    const button = h('button', { class: 'pic-retry' + (waiting ? ' is-offline' : ''),
+      type: 'button', title: label, 'aria-label': label, 'data-sfx': 'none',
+      onclick: event => { event.stopPropagation(); retry(); },
+      onkeydown: event => event.stopPropagation()
+    }, icon(waiting ? 'image' : 'loop', 'sm'),
+      waiting ? [h('span', null, '配图未缓存'), h('small', null, '联网后自动加载')] : '重新加载配图');
+    function retry() {
+      if (!button.isConnected) return;
+      const focus = document.activeElement === button;
+      const parent = button.closest('.pic-art-wrap, .art');
+      retries.delete(button);
+      button.remove();
+      load();
+      if (focus) (parent?.querySelector('.pic-art') || parent)?.focus({ preventScroll: true });
+    }
+    retries.set(button, retry);
+    return button;
+  }
+  let networkEpoch = 0;
+  function reconnect() {
+    if (offline()) return;
+    // A worker may regain network access a little after the page. Retry only
+    // failed frames for a bounded time. In-flight and loaded images have no button.
+    const epoch = ++networkEpoch;
+    for (const delay of [60, 480, 1650]) setTimeout(() => {
+      if (epoch !== networkEpoch || offline()) return;
+      document.querySelectorAll('.pic-retry').forEach(button => retries.get(button)?.());
+    }, delay);
+  }
+  window.addEventListener('offline', () => { networkEpoch++; });
+  window.addEventListener('online', reconnect);
+  window.addEventListener('pageshow', event => { if (event.persisted) reconnect(); });
+
   const word = c => c?.id && S.byId.get(c.id);
   const pictureButton = h => (cls, label, action, ...kids) => h('button', {
     class: 'pic-' + cls, type: 'button', 'aria-label': label, title: label, onclick: action
@@ -60,7 +101,7 @@
 
   // Both reading modes use the course order and the same ID-based jump targets.
   function openDirectory({ h, icon, chapter, currentId, group = -1, guessing = false, selectChapter, openGroup,
-    currentCard, initialOrder = preferredOrder(), onOrder, chaptersFirst = false }) {
+    currentCard, initialOrder = preferredOrder(), onOrder, chaptersFirst = false, jumpFirst = false }) {
     let order = initialOrder;
     const button = pictureButton(h);
     const wide = matchMedia('(min-width:961px)');
@@ -169,7 +210,7 @@
       if (!dialog.open) return;
       if (!compact.matches) bookList.children[selected.n]?.scrollIntoView({ block: 'nearest' });
       topics.querySelector('[aria-pressed=true]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
-      rows.querySelector('[aria-current]')?.scrollIntoView({ block: order === 'book' ? 'center' : 'nearest' });
+      rows.querySelector('[aria-current]')?.scrollIntoView({ block: jumpFirst || order === 'book' ? 'center' : 'nearest' });
     }
     function browse(b) {
       selected = b;
@@ -237,6 +278,29 @@
       if (selectedCard) go.setAttribute('aria-current', 'true');
       return go;
     }
+    // The progress control indexes the local pages. The topic menu still
+    // browses themes, and the header is the book-wide chapter switcher.
+    function setTargetOrder(next) {
+      if (order === next) return;
+      order = next;
+      S.ls.set(ORDER_KEY, order);
+      onOrder?.(order);
+    }
+    function pageRow(b, i) {
+      const sequence = b.pictures.sequence, page = sequence.pages[i], first = page.cards[0];
+      const here = b.id === chapter && (currentCard ? page.cards.includes(currentCard) : page.cards.some(c => c.id === currentId));
+      const line = guessing ? page.name : page.cards.map(c => c.w).join(' · ');
+      const go = button('link', b.name + ' 第 ' + (i + 1) + ' 页，' + page.name, () => {
+        setTargetOrder('book');
+        chooseGroup(b, sequence.original.get(first), first);
+      }, h('span', { class: 'pic-index-no' }, pad(i) + ' 页'),
+        h('span', { class: 'pic-index-label' }, h('b', null, line), h('small', null, guessing ? b.label : page.name + ' · ' + page.hint)),
+        icon(here ? 'check' : 'right', 'sm'));
+      go.classList.add('pic-book-row', 'pic-page-row');
+      go.dataset.page = String(i + 1);
+      if (here) go.setAttribute('aria-current', 'true');
+      return go;
+    }
     function groupRow(b, i, match, searching) {
       const { data: info, version: imageVersion } = b.pictures;
       const g = info.groups[i];
@@ -254,7 +318,11 @@
         tile.style.backgroundPosition = (i % 10 * 100 / 9) + '% ' + (Math.floor(i / 10) * 100 / Math.max(1, lines - 1)) + '%';
       }
       const go = button('link', b.name + ' 第 ' + (i + 1) + ' 组 ' + g.name + (match ? ' ' + match.w : ''),
-        () => chooseGroup(b, i, match), h('span', { class: 'pic-index-no' }, match ? bookLabel(match) : pad(i) + (searching ? ' 组' : '')), tile,
+        () => {
+          // An explicit group request should land on that group even from book order.
+          if (!match) setTargetOrder('group');
+          chooseGroup(b, i, match);
+        }, h('span', { class: 'pic-index-no' }, match ? bookLabel(match) : pad(i) + (searching ? ' 组' : '')), tile,
         h('span', { class: 'pic-index-label' }, h('b', null, match ? match.w + ' · ' + match.cn : g.name),
           searching ? h('small', null, b.label + ' · ' + (match ? g.name : info.topics[g.topic])) :
             guessing ? null : h('small', null, g.cards.map(c => c.w).join(' · ')),
@@ -290,7 +358,7 @@
       // refer to a group in the selected chapter when browsing by topic.
       const numbered = q.replace(/^(?:no\.?|#|词号|编号)(\d+)$/, '$1词')
         .replace(/^(\d+)\.5$/, '$1附');
-      const number = /^(?:第)?0*(\d+)(组|词|附)?$/.exec(numbered);
+      const number = /^(?:第)?0*(\d+)(组|页|词|附)?$/.exec(numbered);
       const byChapter = /^(?:第)?0*(\d+)章$/.exec(q);
       const numeral = n => {
         const digits = '〇一二三四五六七八九';
@@ -317,6 +385,11 @@
           const label = number[2];
           const n = Number(number[1]);
           const padded = /^0\d{2,}$/.test(q);
+          const asPage = label === '页' || (!label && !padded && order === 'book' && jumpFirst);
+          if (asPage && b.id === selected.id && b.pictures?.sequence.pages?.[n - 1]) {
+            add(b, 0, () => pageRow(b, n - 1));
+          }
+          if (label === '页') continue;
           const asGroup = label === '组' || (!label && !padded && order === 'group');
           if (asGroup && b.id === selected.id) {
             if (b.pictures?.data.groups[n - 1]) add(b, 0, () => groupRow(b, n - 1, null, true));
@@ -327,7 +400,7 @@
           if (label !== '组') {
             const match = b.pictures?.sequence.cards?.find(c =>
               (label === '附' ? c.afterNo : c.bookNo) === n);
-            if (match) add(b, asGroup ? 1 : 0, () => bookRow(b, match, true));
+            if (match) add(b, asGroup || asPage ? 1 : 0, () => bookRow(b, match, true));
           }
           continue;
         }
@@ -367,11 +440,11 @@
       hits.sort((a, b) => a.score - b.score);
       status.textContent = hits.length + ' 项';
       if (!hits.length) {
-        rows.append(h('p', { class: 'pic-empty' }, guessing ? '猜词时可搜章节、主题和组名。' :
-          '没有找到匹配项。可输入「第5章」「第2组」或「615」。',
+        rows.append(h('p', { class: 'pic-empty' }, guessing ? '猜词时可搜章节、主题、组号、页码和词号。' :
+          '未找到匹配项。试试「第5章」「第2组」「第10页」或「615」。',
           button('clear-query', '清空搜索，返回目录', () => {
             input.value = ''; render(); align();
-            (compact.matches ? switcher : input).focus({ preventScroll: true });
+            (compact.matches && !jumpFirst ? switcher : input).focus({ preventScroll: true });
           }, '返回目录')));
         return;
       }
@@ -400,6 +473,12 @@
       input.placeholder = listing
         ? guessing ? '搜词号、章节或主题' : '搜词号、单词、释义或章节'
         : guessing ? '搜词号、章节、主题或组名' : '搜单词、释义、词号、组名或章节';
+      if (jumpFirst && pictures) {
+        const label = listing ? '页码' : '组号';
+        dialog.querySelector('#pic-index-title').textContent = listing ? '跳到指定页' : '跳到指定组';
+        input.placeholder = '输入' + label + ' 1–' + (listing ? pictures.sequence.pages.length : pictures.data.groups.length)
+          + (guessing ? ' 或搜词号' : ' 或搜单词');
+      }
       stats.textContent = q ? '' : listing ? listing.length + ' 张词卡' : pictures ? pictures.data.topics.length + ' 个主题 · ' +
         pictures.data.groups.length + ' 组' : '词卡精读 · ' + words.length + ' 词';
       start.hidden = !!q;
@@ -412,7 +491,14 @@
       rows.replaceChildren();
       rows.scrollTop = 0;
       if (q) { search(q); return; }
-      if (listing) {
+      if (jumpFirst && pictures) {
+        topics.hidden = true;
+        const entries = listing ? pictures.sequence.pages : pictures.data.groups;
+        const fragment = document.createDocumentFragment();
+        entries.forEach((_, i) => fragment.append(listing ? pageRow(selected, i) : groupRow(selected, i)));
+        rows.append(fragment);
+        align();
+      } else if (listing) {
         const fragment = document.createDocumentFragment();
         for (const c of listing) fragment.append(bookRow(selected, c, false));
         rows.append(fragment);
@@ -445,7 +531,7 @@
     }
     render();
     document.body.append(dialog);
-    const focusTarget = wide.matches ? input : compact.matches ? switcher : bookList.children[selected.n];
+    const focusTarget = wide.matches || jumpFirst ? input : compact.matches ? switcher : bookList.children[selected.n];
     focusTarget.autofocus = true;
     dialog.showModal();
     compact.addEventListener('change', onResize);
@@ -760,7 +846,7 @@
           const clip = example || !item.id || item.localVoice ? practiceClip(item, example) : word(item);
           const ok = await playWord(clip, false);
           if (token !== run) return;
-          if (!ok) { toast('发音暂时无法播放，请再试一次'); break; }
+          if (!ok) { toast(offline() ? '发音未缓存，请联网后播放' : '发音暂时无法播放，请再试一次'); break; }
           if (!c && item !== batch.at(-1)) {
             playing = null;
             syncPlayback();
@@ -911,11 +997,11 @@
               return;
             }
             img.remove();
-            const retry = button('retry', '重新加载配图', () => {
-              retry.remove();
+            open.classList.remove('has-preview');
+            const retry = retryPicture(h, icon, () => {
               open.append(img);
               loadPicture();
-            }, icon('loop', 'sm'), '重新加载配图');
+            });
             art.append(retry);
           };
           img.src = compact ? sheet(stripIndex) : source(c);
@@ -983,12 +1069,12 @@
         }
       }
 
-      function directory(chaptersFirst = false) {
+      function directory(chaptersFirst = false, jumpFirst = false) {
         if (picker?.open) return;
         stop();
         const dialog = picker = openDirectory({
           h, icon, chapter, group: sequence.original.get(active), guessing, selectChapter, currentCard: active,
-          initialOrder: order, onOrder: changeOrder, chaptersFirst: chaptersFirst === true,
+          initialOrder: order, onOrder: changeOrder, chaptersFirst: chaptersFirst === true, jumpFirst,
           openGroup(i, match) {
             const target = match || data.groups[i].cards.find(word);
             const page = positionOf(target);
@@ -1073,7 +1159,8 @@
         prev.disabled = group === 0 && !back;
         next.disabled = group === groups.length - 1 && !ahead;
         prev.dataset.sfx = next.dataset.sfx = 'none';
-        const index = button('progress', '打开全书目录', directory, icon('list', 'sm'),
+        const index = button('progress', '跳到指定' + unit() + '，当前第 ' + (group + 1) + ' ' + unit() + '，共 ' + groups.length + ' ' + unit(),
+          () => directory(false, true), icon('search', 'sm'),
           h('span', null, '第 ', h('b', null, pad(group)), ' / ' + groups.length + ' ' + unit()),
           h('progress', { value: group + 1, max: groups.length, 'aria-label': order === 'book' ? '当前页' : '当前分组' }));
         index.setAttribute('aria-haspopup', 'dialog');
@@ -1124,11 +1211,11 @@
         active = fromIndex ? firstCard : g.cards.find(c => c.id === w?.id) || g.cards.find(word);
         firstCard = null;
         const topic = order === 'book' ? '目录' : data.topics[g.topic];
-        const chapter = button('directory', '打开全书目录，选择章节、主题和词组', directory,
+        const chapter = button('directory', order === 'book' ? '按词号浏览本章' : '浏览本章主题和词组', directory,
           icon('list', 'sm'), h('span', { class: 'pic-section-name' }, topic),
           h('span', { class: 'pic-short-name' }, order === 'book' ? '目录' : g.name), icon('down', 'sm'));
         chapter.setAttribute('aria-haspopup', 'dialog');
-        chapter.title = (order === 'book' ? '原书顺序' : topic) + ' · ' + g.name + ' · 打开全书目录';
+        chapter.title = (order === 'book' ? '原书顺序' : topic) + ' · ' + g.name + (order === 'book' ? ' · 按词号浏览' : ' · 选择主题');
         const browse = h('div', { class: 'pic-browse' }, chapter, sequence.pages ? orderPicker(h, order, changeOrder) : null);
         const guessLabel = guessing ? '退出猜词' : '看图猜词';
         const guess = button('guess', guessLabel + '（H）', toggleGuess, icon(guessing ? 'eye-off' : 'eye', 'sm'),
@@ -1162,6 +1249,9 @@
         unbind = swipe?.(grid, { onPrev: () => goTo(group - 1), onNext: () => goTo(group + 1) });
         if ((!dir || fromIndex) && active !== g.cards[0]) {
           const currentRoot = root;
+          // Scroll the mounted grid before the first paint on short desktops.
+          // Check once more after layout for a just-mounted or resized study page.
+          if (wide.matches && grid.isConnected && grid.scrollHeight > grid.clientHeight + 8) keepVisible(active);
           requestAnimationFrame(() => { if (currentRoot === root && currentRoot.isConnected) keepVisible(active); });
         }
         if (dir && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -1258,9 +1348,11 @@
       href: c.id ? '#/study?w=' + encodeURIComponent(c.id) + '&mode=illustrated' : extras.get(plain(c.w)).href };
   }
   window.CijianIllustrated = {
-    openDirectory, findPrinted,
+    openDirectory, findPrinted, retryPicture,
     hasChapter: chapter => chapters.has(chapter),
     pictureFor: w => chapters.get(w?.chapter)?.pictureFor(w.id),
+    supplementFor: (w, art) => art ? chapters.get(w?.chapter)?.sequence.cards
+      .find(c => !c.id && String(c.art) === String(art)) : null,
     firstId: chapter => chapters.get(chapter)?.firstId,
     create: options => chapters.get(options.chapter).create(options),
     warmGroup: (w, priority) => chapters.get(w?.chapter)?.warmGroup(w, priority),
