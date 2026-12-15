@@ -726,6 +726,13 @@
 
   // ================= ARTWORK LIGHTBOX =================
   let lbWord = null;
+  // Older study plates can include a printed headword. Keep the same unlabelled
+  // picture from initial paint through zoom whenever the learner is recalling it.
+  function practiceArt(w, conceal = true) {
+    const imageUrl = conceal && window.CijianIllustrated?.pictureFor?.(w);
+    return imageUrl ? { ...w, imageUrl, imageZoomUrl: null } : w;
+  }
+
   function openLightbox(w, opts = {}) {
     cancelStudyTimers?.();
     const zoomUrl = S.mediaUrl(w.imageZoomUrl || w.imageUrl);
@@ -1661,7 +1668,8 @@
 
   // Practice uses the same filter and ordering as the word list, including after reload.
   function wordsInList({ query = '', scope, chapter, sort }) {
-    const q = query.trim().toLowerCase();
+    const q = query.normalize('NFKC').trim().toLowerCase();
+    const printed = q && window.CijianIllustrated?.findPrinted?.(q);
     let base;
     if (scope === 'all') base = S.words;
     else if (scope === 'fav') { const f = S.favSet(); base = S.words.filter(w => f.has(w.id)); }
@@ -1670,7 +1678,8 @@
     else if (scope === 'note') base = S.words.filter(w => S.noteOf(w).trim());
     else if (scope === 'custom') { const cs = S.customMeaningIds(); base = S.words.filter(w => cs.has(w.id)); }
     else base = S.byChapter.get(chapter) || [];
-    const rows = q ? base.filter(w => S.haystack(w).includes(q)) : [...base];
+    const rows = printed?.number ? base.filter(w => w.id === printed.id)
+      : q ? base.filter(w => S.haystack(w).includes(q)) : [...base];
     if (sort === 'az') {
       rows.sort((a, b) => a.word.localeCompare(b.word));
     } else if (sort === 'hard') {
@@ -1679,7 +1688,7 @@
     } else if (q) {
       const rank = w => {
         const forms = [w.word, ...S.altSpellingsOf(w)].map(word => word.toLowerCase());
-        return forms.includes(q) ? 0 : forms.some(x => x.startsWith(q)) ? 1 : forms.some(x => x.includes(q)) ? 2 : 3;
+        return forms[0] === q ? -1 : forms.includes(q) ? 0 : forms.some(x => x.startsWith(q)) ? 1 : forms.some(x => x.includes(q)) ? 2 : 3;
       };
       rows.sort((a, b) => rank(a) - rank(b));
     }
@@ -2058,7 +2067,7 @@
       if (same) { trigger.focus({ preventScroll: true }); return; }
       if (mode === 'card') cancelStudyTimers();
       if (panel === topSecondary) {
-        markBtn.hidden = !stage.querySelector('.card .foot-left') || typingAdvancing;
+        markBtn.hidden = !!stage.querySelector('.rate-shortcut') || !stage.querySelector('.card .foot-left') || typingAdvancing;
       }
       tools = { trigger, panel };
       panel.hidden = false;
@@ -2309,7 +2318,7 @@
         crumbTitle.textContent = params.q ? '搜索结果' : params.scope === 'all' ? '全部单词' : '当前词单';
         crumbEn.textContent = n + ' 词'; activeChapterId = null;
       } else if (deck === 'due') {
-        crumbNo.textContent = '复习'; crumbTitle.textContent = '今日到期';
+        crumbNo.textContent = '复习'; crumbTitle.textContent = n ? '待复习 ' + n + ' 词' : '今日复习';
         crumbEn.textContent = sessionCleared ? `剩余 ${n} 词 · 本轮已巩固 ${sessionCleared} 词` : `${n} 词待复习`;
         activeChapterId = null;
       } else if (deck === 'leech') {
@@ -2571,9 +2580,10 @@
       if (mode === 'typing') { playWordCompat(w, false); return; }
       if (mode !== 'card') return;
       if (soundStudy) { listen(); return; }
+      if (S.opts.hideWord) return;
       const pref = S.opts.autoSpeak ?? 'en';
       if (pref === 'en') playWordCompat(w, false);
-      else if (pref === 'both') playWordCompat(w, true);
+      else if (pref === 'both') playWordCompat(w, !S.opts.hideMeaning && !stage.querySelector('.card.blur-m'));
     }
 
     // Active dwell threshold raised to 4.0s so accidental 1.5s page opens do not inflate daily streak (SRS-08 fixed!)
@@ -2686,10 +2696,10 @@
       else if (mode === 'cloze') renderCloze();
       else renderStage();
       renderRail(true);
-      toast('已清除熟悉度标记');
+      showRatingToast('已清除熟悉度标记', true);
     }
 
-    // The card and the More menu both use this one grading flow.
+    // Keep grading, changing a grade, and clearing one in the same place.
     function openRatingPicker() {
       closeTopMore();
       const w = current();
@@ -2699,9 +2709,11 @@
       const selected = state === 'good' && S.srsRecordOf(w.id)?.lastRating === 'easy' ? 'easy' : state;
       const choices = [['again', '不认识'], ['vague', '模糊'], ['good', '已掌握'], ['easy', '熟词']];
       editorDlg.replaceChildren(
-        h('div', { class: 'dlg-head' }, h('h2', { id: 'ed-title' }, '标记熟悉度'),
+        h('div', { class: 'dlg-head' }, h('h2', { id: 'ed-title' }, mode === 'card' && !S.opts.hideWord ? '自评 · ' + w.word : '自评熟悉度'),
           h('button', { type: 'button', class: 'icon-btn bare', 'aria-label': '关闭', onclick: () => editorDlg.close() }, icon('close'))),
-        h('p', { class: 'rating-instruction' }, '选出你对这个词的熟悉程度，右侧是预计复习间隔。'),
+        h('p', { class: 'rating-instruction' }, !deck && !customDrillPool && mode === 'card'
+          ? '选完自动换词，没记住的词会在本组再练。'
+          : deck === 'due' && list().length === 1 ? '还剩这一个词。没记住可以留到稍后再练。' : '右侧是预计复习间隔。'),
         h('div', { class: 'ed-body rating-picker', onkeydown: e => {
           if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || !/^[1-4]$/.test(e.key)) return;
           e.preventDefault();
@@ -2714,6 +2726,11 @@
               if (current()?.id === w.id) rateCurrent(rating);
             }
           }, h('kbd', { 'aria-hidden': 'true' }, String(i + 1)), label, h('small', null, S.nextIntervalLabel(w.id, rating))))));
+      if (state) editorDlg.querySelector('.rating-picker').append(
+        h('button', { class: 'btn quiet rating-clear', type: 'button', onclick: () => {
+          editorDlg.close();
+          if (current()?.id === w.id) clearCurrentRating();
+        } }, '清除标记'));
       editorDlg.showModal();
       (editorDlg.querySelector('.rating-picker [aria-pressed=true]') ||
         editorDlg.querySelector('.rating-picker button'))?.focus({ preventScroll: true });
@@ -2738,14 +2755,16 @@
       S.sfx(goalReached ? 'celebrate' : (r === 'easy' ? 'good' : state));
 
       const statusToast = () => {
-        const msg = goalReached ? '今日学习目标已达成！'
-          : becameLeech ? `已累计遗忘 ${S.srsRecordOf(w.id).lapses} 次 · 已归入「顽固错词」，建议按 N 添加助记笔记`
-          : curedLeech ? '已从顽固错词中移除'
-          : r === 'again' ? '已标为不认识 · 本轮稍后重现巩固'
-          : r === 'vague' ? '已标为模糊 · ' + intervalLabel
-          : r === 'easy' ? '已标为熟词归档 · ' + intervalLabel
-          : '已掌握 · ' + intervalLabel;
-        showRatingToast(msg, canUndo);
+        const name = mode === 'card' && !S.opts.hideWord && !customDrillPool ? w.word + ' · ' : '';
+        const grade = { again: '不认识', vague: '模糊', good: '已掌握', easy: '熟词' }[r];
+        const retry = r === 'again' || r === 'vague';
+        const timing = retry && sprintBefore && !sprintSession.serialize().exhausted.includes(w.id) ? '本组再练'
+          : retry && (isDue || ((isLeech || isHard) && r === 'again'))
+            ? (sessionQueue?.length === 1 ? '保留待复习' : '本轮再练')
+            : intervalLabel;
+        const extra = goalReached ? ' · 达成今日目标' : becameLeech ? ' · 已加入顽固错词'
+          : curedLeech ? ' · 已移出顽固错词' : '';
+        showRatingToast(name + grade + ' · ' + timing + extra, canUndo);
       };
 
       // Micro-Sprint session intra-batch closed-loop handling in Card mode
@@ -3978,18 +3997,19 @@
       const srsRec = S.srsRecordOf ? S.srsRecordOf(w.id) : null;
       const isRetryNow = mode === 'card' && sprintSession && sprintSession.current()?.isRetry;
       const autoMaskRetry = Boolean(isRetryNow && !S.opts.hideWord && !S.opts.hideMeaning);
-      const img = S.mediaUrl(w.imageUrl);
       const collocs = S.collocationsOf(w);
       const examples = S.examplesOf ? S.examplesOf(w) : (w.exampleEn ? [{ en: w.exampleEn, zh: w.exampleZh || '' }] : []);
       const maskEn = mode === 'typing' || (mode === 'card' && S.opts.hideWord);
+      const picture = practiceArt(w, maskEn);
+      const img = S.mediaUrl(picture.imageUrl);
       const maskZh = mode === 'card' && (S.opts.hideMeaning || autoMaskRetry);
       const maskMode = mode === 'typing' ? 'hard' : maskEn ? 'soft' : 'none';
       const blurCls = mode === 'card' ? (S.opts.hideWord ? ' blur-w' : '') + ((S.opts.hideMeaning || autoMaskRetry) ? ' blur-m' : '') : '';
 
       // Right Pure Museum-Framed 1:1 Gallery Plate
       const art = h('figure', { class: 'art', tabindex: '0', role: 'button', 'aria-label': maskEn ? '放大查看配图' : '放大查看 ' + w.word + ' 配图', title: '点击放大配图',
-        onclick: () => openLightbox(w, { maskWord: maskEn, maskMeaning: maskZh }),
-        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openLightbox(w, { maskWord: maskEn, maskMeaning: maskZh }); } } });
+        onclick: () => openLightbox(picture, { maskWord: maskEn, maskMeaning: maskZh }),
+        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openLightbox(picture, { maskWord: maskEn, maskMeaning: maskZh }); } } });
       if (img) {
         const im = h('img', {
           alt: maskEn ? '配图' : w.word + ' 配图',
@@ -4012,7 +4032,7 @@
         });
         if (!im.complete || !im.naturalWidth) {
           im.classList.add('loading');
-          window.CijianIllustrated?.previewStudy(art, w);
+          if (picture === w) window.CijianIllustrated?.previewStudy(art, w);
         }
         art.append(im, h('span', { class: 'art-zoom-badge', 'aria-hidden': 'true' }, icon('zoom', 'xs'), h('span', null, '放大配图')));
       } else art.append(h('span', { class: 'noimg' }, '暂无配图'));
@@ -4138,7 +4158,7 @@
       const def = S.definitionEn(w);
       const isEasyMastered = mState === 'good' && srsRec?.lastRating === 'easy';
       const stateLabel = isEasyMastered ? '熟词' : mState === 'again' ? '不认识' : mState === 'vague' ? '模糊' : mState === 'good' ? '已掌握' : '';
-      const statePlate = stateLabel ? h('span', { class: 'plate st-' + mState + ' plate-with-clear' },
+      const statePlate = mode !== 'card' && stateLabel ? h('span', { class: 'plate st-' + mState + ' plate-with-clear' },
         stateLabel,
         h('button', { type: 'button', class: 'plate-clear', 'aria-label': '清除熟悉度标记', title: '清除熟悉度标记', onclick: e => { e.stopPropagation(); clearCurrentRating(); } }, icon('close', 'xs'))) : null;
       const leechPlate = (srsRec && srsRec.leech)
@@ -4200,15 +4220,16 @@
 
       copyMain = h('div', { class: 'copy-main' },
         h('div', { class: 'entry-meta' },
-          plateJumpBtn,
+          total > 1 ? plateJumpBtn : null,
           deck || customDrillPool ? h('span', { class: 'plate' }, S.chapterName.get(w.chapter)) : null,
           statePlate,
           leechPlate,
           exampleJumpBtn,
           peekHoldBtn,
           mode === 'card' ? h('button', { class: 'rate-shortcut', type: 'button', 'aria-haspopup': 'dialog',
-            'aria-label': '自评熟悉度', title: '标记熟悉度并安排复习（1–4）', onclick: openRatingPicker },
-            icon('check', 'sm'), '自评', icon('down', 'xs')) : null,
+            'aria-label': '自评熟悉度' + (stateLabel ? '，当前' + stateLabel : ''), 'data-grade': mState,
+            title: '标记熟悉度并安排复习（1–4）', onclick: openRatingPicker },
+            icon('check', 'sm'), stateLabel || '自评', icon('down', 'xs')) : null,
           mode === 'card' && !maskEn ? h('button', { type: 'button', class: 'copy-mini', 'data-sfx': 'none', 'aria-label': '复制单词', title: '复制单词', onclick: () => copyText(w.word, '已复制') }, icon('copy', 'xs')) : null),
         headBlock,
         pronRow,
@@ -4342,6 +4363,12 @@
             h('kbd', null, 'Enter'), S.opts.typingStyle === 'exam' ? ' 提交' : ' 答案')) : null,
         nextBtn);
 
+      if (deck === 'due' && mode === 'card' && total === 1) {
+        peerNav.setAttribute('aria-label', '本轮仅剩一词');
+        peerNav.replaceChildren(h('a', { class: 'btn quiet review-resume', href: '#/study' },
+          '返回学习', icon('right', 'sm')));
+      }
+
       const briefEl = (mode === 'card' && !customDrillPool && CK()?.renderBriefStrip)
         ? CK().renderBriefStrip({
             deck, mode,
@@ -4367,7 +4394,7 @@
         const pre = new Image();
         pre.fetchPriority = 'low';
         pre.decoding = 'async';
-        pre.src = S.mediaUrl(next.imageUrl);
+        pre.src = S.mediaUrl(practiceArt(next, maskEn).imageUrl);
       }
       if (canIllustrate() && mode === 'card') window.CijianIllustrated.warmGroup(w);
       prefetchEnglishAudio(items, dispPos, 2);
@@ -4681,7 +4708,8 @@
       h('div', { class: 'searchbox' }, icon('search', 'sm'), search), scopeSeg,
       h('span', { class: 'spacer' }), topPager, sortSeg);
     onLookupSlash = () => requestAnimationFrame(() => { search.focus(); search.select(); });
-    view.append(topbar, h('div', { class: 'page-pad' }, listBar, listHost, pager));
+    const resultHint = h('div', { class: 'lookup-search-hint', hidden: true });
+    view.append(topbar, h('div', { class: 'page-pad' }, listBar, resultHint, listHost, pager));
 
     onSidebarChapterPick = id => { lookup.chapter = id; lookup.scope = 'chapter'; lookup.page = 1; render(); };
     let timer;
@@ -4723,8 +4751,25 @@
         printSheetLink.href = '../vocabulary.html';
       }
 
-      const q = lookup.query.trim().toLowerCase();
+      const q = lookup.query.normalize('NFKC').trim().toLowerCase();
       const rows = wordsInList(lookup);
+      const printed = q && window.CijianIllustrated?.findPrinted?.(q);
+      const exact = q && lookup.scope !== 'all' && (printed?.id ? S.byId.get(printed.id)
+        : S.words.find(w => w.word.toLowerCase() === q) ||
+          S.words.find(w => S.altSpellingsOf(w).some(alt => alt.toLowerCase() === q)));
+      resultHint.replaceChildren();
+      if (exact && !rows.includes(exact) && !lookup.hideWord) {
+        resultHint.append(h('button', { type: 'button', class: 'lookup-exact', onclick: () => {
+          lookup.scope = 'all'; lookup.sort = 'default'; lookup.page = 1; render();
+          search.focus({ preventScroll: true });
+        } }, '在全书查看 ', h('b', { lang: 'en' }, exact.word),
+          ' · ' + S.chapterName.get(exact.chapter), icon('right', 'sm')));
+      }
+      if (printed && !printed.id && !lookup.hideWord) {
+        resultHint.append(h('a', { class: 'lookup-exact', href: printed.href },
+          '图解补充词 ' + printed.label + ' · ', h('b', { lang: 'en' }, printed.c.w), icon('right', 'sm')));
+      }
+      resultHint.hidden = !resultHint.childElementCount;
       visibleRows = rows;
       const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
       lookup.page = Math.min(lookup.page, pages);
@@ -4752,8 +4797,8 @@
       if (!rows.length) {
         topPager.hidden = true;
         listHost.replaceChildren(h('div', { class: 'list empty' },
-          h('b', null, q ? '没有找到匹配的单词' : '当前列表为空'),
-          q && lookup.scope !== 'all' ? h('button', { type: 'button', class: 'btn', style: 'margin-top:.85rem', onclick: () => { lookup.scope = 'all'; render(); } }, '在全书中搜索') : '换个筛选范围试试。'));
+          h('b', null, !resultHint.hidden ? '当前词单没有对应词条' : q ? '没有找到匹配的单词' : '当前列表为空'),
+          !resultHint.hidden ? null : q && lookup.scope !== 'all' ? h('button', { type: 'button', class: 'btn', style: 'margin-top:.85rem', onclick: () => { lookup.scope = 'all'; render(); } }, '在全书中搜索') : '换个筛选范围试试。'));
         pager.replaceChildren();
         return;
       }
@@ -4791,7 +4836,7 @@
           }
         },
           h('td', { class: 'n num' }, String(start + i + 1)),
-          S.opts.thumbs ? h('td', { class: 'thumb' }, w.imageUrl ? h('img', { src: S.mediaUrl(w.imageUrl), alt: '', loading: 'lazy', decoding: 'async', onerror: e => { e.currentTarget.style.display = 'none'; } }) : null) : null,
+          S.opts.thumbs ? h('td', { class: 'thumb' }, w.imageUrl ? h('img', { src: S.mediaUrl(practiceArt(w, maskRowEn).imageUrl), alt: '', loading: 'lazy', decoding: 'async', onerror: e => { e.currentTarget.style.display = 'none'; } }) : null) : null,
           h('td', { class: 'a' }, speakerButton(w, '', { maskWord: maskRowEn })),
           h('td', { class: 'w' },
             h('button', { type: 'button', class: 'sr-only', onclick: e => { e.stopPropagation(); openRowDetail(); } }, maskRowEn ? '查看词条详情' : '查看 ' + w.word + ' 详情'),
@@ -4810,6 +4855,15 @@
           pronunciation.append(h('small', { lang: 'en' }, w.ipa || ''));
           wordCell.after(pronunciation);
           wordCell.querySelector('small').replaceChildren(...[matchAlt, chChip].filter(Boolean));
+        }
+        if (q && !maskRowEn && !lookup.hideMeaning && !matchAlt && !printed?.number &&
+            !w.word.toLowerCase().includes(q) && !S.plainMeaning(w).toLowerCase().includes(q)) {
+          const line = S.haystack(w).split('\n').find(t => t.includes(q));
+          if (line) {
+            const at = line.indexOf(q), left = Math.max(0, at - 24), right = at + q.length + 30;
+            const snippet = (left ? '…' : '') + line.slice(left, right).trim() + (right < line.length ? '…' : '');
+            tr.querySelector('td.w').append(h('div', { class: 'lookup-match' }, highlight(snippet, q)));
+          }
         }
         tbody.append(tr);
       });
@@ -4956,7 +5010,8 @@
     noteDirty = false;
     const w = ctx.list[ctx.i];
     if (!w) { if (detailDlg.open) detailDlg.close(); return; }
-    const total = ctx.list.length, img = S.mediaUrl(w.imageUrl), def = S.definitionEn(w), collocs = S.collocationsOf(w);
+    const picture = practiceArt(w, ctx.maskWord);
+    const total = ctx.list.length, img = S.mediaUrl(picture.imageUrl), def = S.definitionEn(w), collocs = S.collocationsOf(w);
     const examples = S.examplesOf ? S.examplesOf(w) : (w.exampleEn ? [{ en: w.exampleEn, zh: w.exampleZh || '' }] : []);
     const mState = S.masteryMap()[w.id] || '';
     const srsRec = S.srsRecordOf ? S.srsRecordOf(w.id) : null;
@@ -5092,7 +5147,7 @@
         src: img,
         alt: ctx.maskWord ? '配图' : w.word + ' 配图',
         decoding: 'async',
-        onclick: () => openLightbox(w, { maskWord: ctx.maskWord, maskMeaning: ctx.maskMeaning }),
+        onclick: () => openLightbox(picture, { maskWord: ctx.maskWord, maskMeaning: ctx.maskMeaning }),
         style: 'cursor:zoom-in',
         onerror: () => {
           heroEl.replaceWith(h('div', { class: 'd-topbar' },

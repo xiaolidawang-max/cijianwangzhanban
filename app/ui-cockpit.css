@@ -450,3 +450,54 @@ html[data-theme="dark"] .hm-cell[data-l="0"] { background: rgba(255,255,255,.055
   .ck-dial { width: 5.2rem; top: .85rem; right: .66rem; }
   .ck-grid .ck-ch-mini { padding-inline: .35rem; }
 }
+
+/* Search stays useful on touch screens without prefix syntax or a keyboard. */
+#spotlight .sp2-alt-action,
+.lookup-search-hint .lookup-exact {
+  display: inline-flex; align-items: center; justify-content: center; gap: .3em;
+  min-height: 32px; padding: 0 9px; border: 0; border-radius: 9px;
+  font: 550 .8rem/1.4 var(--sans); background: var(--soft); color: var(--accent-2); cursor: pointer;
+}
+#spotlight .sp2-alt-action:is(:hover,:focus-visible), .lookup-search-hint .lookup-exact:hover {
+  color: var(--on-primary); background: var(--primary);
+}
+#spotlight .sp2-empty button { margin: 12px auto 0; display: flex; min-height: 42px; }
+#spotlight .sp2-word-head b { overflow-wrap: anywhere; }
+.lookup-search-hint:not([hidden]) { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .8rem; }
+.lookup-search-hint .lookup-exact { min-height: 42px; flex-wrap: wrap; padding: 6px 12px; }
+.lookup-search-hint .lookup-exact b { overflow-wrap: anywhere; }
+.list td.w .lookup-match {
+  margin-top: .34rem; font: 450 .78rem/1.5 var(--sans); color: var(--muted);
+  white-space: normal; overflow-wrap: anywhere; text-align: left;
+}
+@media (max-width:960px) {
+  #spotlight .sp-head { padding: 6px 10px; gap: 6px; }
+  #spotlight .sp-head input { min-width: 0; font-size: 16px; }
+  #spotlight .sp-esc { min-width: 44px; min-height: 40px; align-items: center; justify-content: center; color: var(--accent-2); }
+  #spotlight .sp-esc kbd, #spotlight .sp2-scope-pill code,
+  #spotlight .sp-item[data-sp-word-id] .sp-tag { display: none; }
+  #spotlight .sp-esc::after { content: "取消"; position: static; font: 550 14px/1.4 var(--sans); }
+  #spotlight .sp2-scopes {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px;
+    padding: 7px 9px; overflow: visible; flex: none;
+  }
+  #spotlight .sp2-scope-pill {
+    min-width: 0; min-height: 34px; justify-content: center; padding: 0 2px;
+    font: 550 13px/1 var(--sans); border-radius: 9px;
+  }
+  #spotlight .sp2-scope-pill::after { content: none; }
+  #spotlight .sp2-right { gap: 4px; }
+  #spotlight .sp2-spk { width: 40px; height: 40px; }
+  #spotlight .sp2-alt-action { min-width: 44px; min-height: 40px; padding: 0 7px; }
+  #spotlight .sp-item { padding: 8px 6px; gap: 7px; }
+  #spotlight .sp2-word-head { gap: .2rem; }
+}
+@media (max-width:359px) {
+  #spotlight .sp-item[data-sp-word-id] .sp-thumb { display: none; }
+}
+@media (max-width:960px) and (max-height:420px) {
+  #spotlight[open] { margin: 4px auto; max-height: calc(100dvh - 8px); }
+  #spotlight .sp2-scopes { grid-template-columns: repeat(8,minmax(0,1fr)); gap: 2px; padding: 4px; }
+  #spotlight .sp2-scope-pill { font-size: 12px; }
+  #spotlight .sp-foot { display: none; }
+}

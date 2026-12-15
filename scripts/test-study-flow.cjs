@@ -113,7 +113,9 @@ async function run() {
     assert.ok(await page.locator('.card-footer .play').isVisible());
     const ungraded = await snapshot();
     await more.click();
-    await page.getByRole('button', { name: '标记熟悉度', exact: true }).click();
+    assert.equal(await page.locator('#top-secondary button:visible:has-text("标记熟悉度")').count(), 0);
+    await press('Escape');
+    await page.locator('.rate-shortcut').click();
     const picker = await page.locator('dialog:has(.rating-picker)').boundingBox();
     assert.equal(picker.width, page.viewportSize().width);
     await page.locator('.rating-picker [data-r="good"]').click();

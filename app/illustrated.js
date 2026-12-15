@@ -1213,6 +1213,10 @@
         canCount: w => active?.id === w.id && !masked(active) && !playingGroup };
     }
     return { data, version, sequence, create, warmGroup, previewStudy,
+      pictureFor(id) {
+        const card = cardById.get(id);
+        return card ? source(card) : '';
+      },
       get firstId() {
         const start = preferredOrder() === 'book' && sequence.cards ? sequence.cards : groups[0].cards;
         return start.find(c => c.id)?.id;
@@ -1225,9 +1229,38 @@
     ...(window.CijianIllustratedBook || [])]) {
     if (data?.groups?.length) chapters.set(data.chapter, library(data));
   }
+  // Printed numbers differ from audio IDs. Some numbered entries are
+  // pictures without a dictionary record, including alternate senses.
+  const printed = new Map(), extras = new Map();
+  const plain = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\da-z]/g, '');
+  function findPrinted(query) {
+    const q = String(query || '').normalize('NFKC').trim();
+    if (!q) return null;
+    const m = q.match(/^(?:no\.?|#|第)?\s*0*(\d{1,4})(\.5|附)?\s*(?:词|号)?$/i);
+    if (!m && !/^[a-zÀ-ž]/i.test(q)) return null;
+    if (!printed.size) {
+      for (const { data, sequence } of chapters.values()) {
+        for (const c of sequence.cards) {
+          const n = c.bookNo ?? c.afterNo + .5;
+          printed.set(n, c);
+          if (!c.id) {
+            const group = data.groups[sequence.original.get(c)];
+            const anchor = group.cards.find(x => x.id) || sequence.cards.find(x => x.id);
+            const href = '#/study?w=' + encodeURIComponent(anchor.id) + '&mode=illustrated&pic=' + encodeURIComponent(c.art);
+            extras.set(plain(c.w), { c, href });
+          }
+        }
+      }
+    }
+    const c = m ? printed.get(Number(m[1]) + (m[2] ? .5 : 0)) : extras.get(plain(q))?.c;
+    if (!c) return null;
+    return { c, id: c.id, number: !!m, label: bookLabel(c),
+      href: c.id ? '#/study?w=' + encodeURIComponent(c.id) + '&mode=illustrated' : extras.get(plain(c.w)).href };
+  }
   window.CijianIllustrated = {
-    openDirectory,
+    openDirectory, findPrinted,
     hasChapter: chapter => chapters.has(chapter),
+    pictureFor: w => chapters.get(w?.chapter)?.pictureFor(w.id),
     firstId: chapter => chapters.get(chapter)?.firstId,
     create: options => chapters.get(options.chapter).create(options),
     warmGroup: (w, priority) => chapters.get(w?.chapter)?.warmGroup(w, priority),

@@ -66,6 +66,29 @@ async function run() {
     await press('Escape');
     console.log('PASS  Exact words, chapter numbers, stationary mouse, arrows and IME confirmation');
 
+    await open('＃６１５');
+    await active.filter({ hasText: 'education' }).waitFor();
+    await press('Shift+Enter');
+    await page.locator('#d-word').filter({ hasText: 'education' }).waitFor();
+    await page.locator('#detail .d-close').click();
+    await input.waitFor();
+    assert.equal(await input.inputValue(), '＃６１５');
+    await input.fill('第十二章');
+    await active.filter({ hasText: '饮食健康' }).waitFor();
+    await input.fill('114附');
+    await active.filter({ hasText: 'tropics' }).waitFor();
+    await input.fill('114');
+    await active.filter({ hasText: /^tropic$/ }).waitFor();
+    await press('Enter');
+    await page.locator('.is-current .pic-front .pic-name').filter({ hasText: /^tropic$/ }).waitFor();
+    await open('color');
+    await active.filter({ hasText: 'colour' }).waitFor();
+    await press('Enter');
+    await page.locator('.is-current .pic-front .pic-name').filter({ hasText: 'colour' }).waitFor();
+    await page.evaluate(() => { location.hash = '#/study?w=oxygen&mode=card'; });
+    await checkWord('oxygen');
+    console.log('PASS  Printed numbers, chapter names, retained search preview and picture mode');
+
     await open('jeopardize');
     await active.filter({ hasText: 'jeopardise' }).click();
     await checkWord('jeopardise');

@@ -43,11 +43,10 @@ async function run() {
       assert.equal(await page.locator('.note-card .label').textContent(), '内置笔记');
       await press('4');
       await press('ArrowLeft');
-      assert.match(await page.locator('.plate-with-clear').textContent(), /熟词/);
+      assert.match(await page.locator('.rate-shortcut').textContent(), /熟词/);
       assert.equal(await page.locator('.card .srs-group, .card .srs-chip, .card .foot-right').count(), 0);
       assert.equal(await page.locator('.card-footer').isVisible(), false);
-      await page.locator('.top-more-btn').click();
-      await page.getByRole('button', { name: '标记熟悉度', exact: true }).click();
+      await page.locator('.rate-shortcut').click();
       assert.equal(await page.locator('.rating-picker [data-r="easy"]').getAttribute('aria-pressed'), 'true');
       await press('Escape');
       await press('Control+z');
@@ -63,7 +62,8 @@ async function run() {
       await press('3');
       await press('ArrowLeft');
       const graded = await snapshot();
-      await page.locator('.plate-clear').click();
+      await page.locator('.rate-shortcut').click();
+      await page.locator('.rating-clear').click();
       assert.deepEqual((await snapshot()).snap.cleared, []);
       await press('Control+z');
       assert.deepEqual(await snapshot(), graded);
@@ -73,7 +73,8 @@ async function run() {
       await press('ArrowLeft');
       const pending = await snapshot();
       assert.ok(pending.snap.queue.some(q => q.isRetry));
-      await page.locator('.plate-clear').click();
+      await page.locator('.rate-shortcut').click();
+      await page.locator('.rating-clear').click();
       assert.ok(!(await snapshot()).snap.queue.some(q => q.isRetry));
       await press('Control+z');
       await page.reload();

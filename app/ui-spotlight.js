@@ -426,9 +426,11 @@
   ];
 
   function parseQuery(raw, pillScope) {
-    const src = String(raw || '');
+    const src = String(raw || '').normalize('NFKC');
     const trimmed = src.trimStart();
     if (trimmed.startsWith('>')) return { scope: 'cmd', query: trimmed.slice(1).trim(), explicitPrefix: true };
+    if (/^#\s*\d/.test(trimmed) && (Number(trimmed.slice(1)) > store().chapters.length || /附$/.test(trimmed)))
+      return { scope: 'all', query: trimmed, explicitPrefix: true };
     if (trimmed.startsWith('#')) return { scope: 'chapter', query: trimmed.slice(1).trim(), explicitPrefix: true };
     const atMatch = trimmed.match(/^@(due|leech|hard|fav|note)(?:\s+|$)(.*)$/i);
     if (atMatch) return { scope: atMatch[1].toLowerCase(), query: (atMatch[2] || '').trim(), explicitPrefix: true };
@@ -450,6 +452,7 @@
       dlg.addEventListener('close', () => {
         richCacheWordsLen = store()?.words?.length || 0;
         if (unsubPlay) { unsubPlay(); unsubPlay = null; }
+        if (playingWordId && store()?.isPlaying) store().stopAudio();
         playingWordId = null;
       });
     }
@@ -497,7 +500,8 @@
       'aria-expanded': 'true',
       'aria-controls': 'sp2-listbox',
       'aria-label': '全局搜索单词、搭配、例句、笔记、章节或命令',
-      placeholder: '搜中英词义、美式拼写、搭配、例句，或输入 > 命令 / # 章节…',
+      placeholder: matchMedia('(max-width:960px)').matches
+        ? '搜单词、释义或词号' : '搜单词、释义、搭配、例句或原书词号，输入 # 找章节',
       autocomplete: 'off',
       autocapitalize: 'off',
       spellcheck: 'false',
@@ -584,7 +588,7 @@
     function syncFooterHint() {
       footHint.textContent = inContextPage()
         ? `↑↓ 选择 · Alt+S 试听 · Enter 详情 · ⇧Enter 精读 · ${MOD}+S 收藏`
-        : `↑↓ 选择 · Alt+S 试听 · Enter 直达 · > 命令 · ${MOD}+S 收藏`;
+        : `↑↓ 选择 · Alt+S 试听 · Enter 直达 · ⇧Enter 详情 · ${MOD}+S 收藏`;
     }
 
     function wordsForScope(scope) {
@@ -653,6 +657,13 @@
     }
 
     function matchingChapters(query, tokens) {
+      const cn = query.match(/^(?:第\s*)?([一二三四五六七八九十]{1,3})\s*章$/);
+      if (cn) {
+        const digit = x => '〇一二三四五六七八九'.indexOf(x || '〇');
+        const parts = cn[1].split('十');
+        const n = parts.length === 1 ? digit(parts[0]) : 10 * (digit(parts[0]) || 1) + digit(parts[1]);
+        if (n > 0 && n <= S.chapters.length) query = String(n);
+      }
       const match = query.match(/^(?:第\s*|ch\s*)?0?(\d{1,2})\s*章?$/i);
       return S.chapters.filter(c => {
         const no = S.chapterNo.get(c.id);
@@ -694,7 +705,16 @@
       items = [];
       currentWordPool = [];
 
-      if (effScope === 'cmd') {
+      const printed = effScope === 'all' && window.CijianIllustrated?.findPrinted?.(qStr);
+      if (printed?.number) {
+        const word = S.byId.get(printed.id);
+        if (word) {
+          currentWordPool = [word];
+          items.push({ kind: 'sec', label: '原书 ' + printed.label + ' · ' + S.chapterName.get(word.chapter) });
+          items.push({ kind: 'word', w: word, wi: 0, tokens: [] });
+        }
+        footCount.textContent = '原书 ' + printed.label;
+      } else if (effScope === 'cmd') {
         const matchedCmds = tokens.length ? matchingCommands(tokens, true) : sessionCmds;
         footCount.textContent = `共 ${matchedCmds.length} 条快捷命令`;
         if (matchedCmds.length) {
@@ -790,12 +810,27 @@
         }
       }
 
+      if (printed && !printed.id) {
+        const extra = { kind: 'cmd', tokens: [], cmd: { name: printed.c.w, sub: printed.c.cn,
+          ic: 'book', badge: printed.label, picture: true, run: () => navigateTo(printed.href) } };
+        const exact = items.findIndex(it => it.kind === 'word' && it.w.word.toLowerCase() === qLow);
+        if (exact >= 0) items.splice(exact + 1, 0, extra);
+        else items.unshift({ kind: 'sec', label: '图解补充词' }, extra);
+        footCount.textContent = '原书 ' + printed.label + ' · 图解补充词';
+      }
       activeIdx = items.findIndex(it => it.kind !== 'sec');
       renderList();
     }
 
     function playPreview(w) {
       if (!w) return;
+      if (document.activeElement !== input) input.focus({ preventScroll: true });
+      if (playingWordId === w.id && S.isPlaying) {
+        S.stopAudio();
+        playingWordId = null;
+        syncPlayingUI();
+        return;
+      }
       playingWordId = w.id;
       syncPlayingUI();
       S.playWord(w, false).finally(() => {
@@ -816,6 +851,27 @@
       });
     }
 
+    const inPictures = () => !!document.querySelector('.workspace[data-mode="illustrated"] .pic-page');
+    const rowPreviews = () => matchMedia('(max-width:960px)').matches || inContextPage();
+    function previewResult(it, idx) {
+      if (typeof hooks.openDetailWord !== 'function') return pick(it);
+      activeIdx = idx;
+      syncActive();
+      const list = currentWordPool.length ? currentWordPool : [it.w];
+      const at = Math.max(0, list.findIndex(x => x.id === it.w.id));
+      if (playingWordId) { S.stopAudio(); playingWordId = null; }
+      const scroll = listEl.scrollTop;
+      hooks.openDetailWord(it.w, list, at);
+      document.getElementById('detail')?.addEventListener('close', () => {
+        if (!dlg.open || !input.isConnected) return;
+        const scope = parseQuery(input.value, pillScope).scope;
+        if (scope === 'fav' || scope === 'note') compute();
+        else renderList();
+        listEl.scrollTop = scroll;
+        input.focus({ preventScroll: true });
+      }, { once: true });
+    }
+
     function pick(item, shiftKey = false) {
       if (!item || item.kind === 'sec') return;
       if (item.kind === 'cmd') {
@@ -825,7 +881,7 @@
       }
       if (item.kind === 'chapter') {
         close();
-        navigateTo('#/study?c=' + encodeURIComponent(item.c.id));
+        navigateTo('#/study?c=' + encodeURIComponent(item.c.id) + (inPictures() ? '&mode=illustrated' : ''));
         return;
       }
       if (item.kind === 'word') {
@@ -837,9 +893,7 @@
           const idx = Math.max(0, list.findIndex(x => x.id === w.id));
           hooks.openDetailWord(w, list, idx);
         } else {
-          const keepPictures = matchMedia('(min-width:961px)').matches &&
-            document.querySelector('.workspace[data-mode="illustrated"] .pic-page') &&
-            window.CijianIllustrated?.hasChapter(w.chapter);
+          const keepPictures = inPictures() && window.CijianIllustrated?.hasChapter(w.chapter);
           navigateTo('#/study?w=' + encodeURIComponent(w.id) + (keepPictures ? '&mode=illustrated' : ''));
         }
       }
@@ -886,8 +940,14 @@
     function renderList() {
       if (!items.length) {
         input.removeAttribute('aria-activedescendant');
+        const parsed = parseQuery(input.value, pillScope);
+        const widen = parsed.scope !== 'all' && !!parsed.query;
         replaceKids(listEl,
-          h('li', { class: 'sp2-empty', role: 'presentation' }, '没有找到匹配的单词、搭配、例句或命令')
+          h('li', { class: 'sp2-empty', role: 'presentation' },
+            widen ? '当前范围没有匹配项' : '没有找到匹配项，试试英文、中文或原书词号。',
+            widen ? h('button', { type: 'button', class: 'btn', onclick: () => {
+              input.value = parsed.query; pillScope = 'all'; compute(); input.focus();
+            } }, '搜全书') : null)
         );
         return;
       }
@@ -919,7 +979,7 @@
               h('p', { class: 'sp-hit-sub' }, highlightTokens(c.sub, it.tokens))),
             h('span', { class: 'sp2-right' },
               c.badge ? h('span', { class: 'sp-tag num' }, c.badge) : null,
-              h('span', { class: 'sp-tag' }, '命令'))
+              h('span', { class: 'sp-tag' }, c.picture ? '图解' : '命令'))
           );
         }
 
@@ -968,14 +1028,17 @@
               playPreview(w);
               return;
             }
-            pick(it, e.shiftKey);
+            const alt = !!e.target.closest('.sp2-alt-action');
+            if (e.shiftKey) return pick(it, true);
+            if (rowPreviews() !== alt) return previewResult(it, idx);
+            pick(it, inContextPage());
           }
         },
           img ? h('img', { class: 'sp-thumb', src: img, alt: '', loading: 'lazy', decoding: 'async' }) : null,
           h('div', { class: 'sp-copy' },
             h('div', { class: 'sp2-word-head' },
               h('b', { lang: 'en' }, highlightTokens(w.word, it.tokens)),
-              altHit ? h('span', { class: 'sp2-alt-hit', lang: 'en' }, '美/异: ', highlightTokens(altHit, it.tokens)) : null,
+              altHit ? h('span', { class: 'sp2-alt-hit', lang: 'en' }, '异拼 ', highlightTokens(altHit, it.tokens)) : null,
               w.ipa ? h('small', { lang: 'en' }, w.ipa) : null,
               st ? h('span', { class: 'dot ' + st, 'aria-hidden': 'true' }) : null,
               isFav ? h('span', { class: 'sp2-fav-ind', 'aria-label': '已收藏' }, '★') : null),
@@ -990,7 +1053,10 @@
               'aria-hidden': 'true',
               title: '试听英文发音（Alt+S）'
             }, isPlayingRow ? eqBars() : icon('speaker', 'sm')),
-            h('span', { class: 'sp-tag' }, S.chapterName.get(w.chapter)))
+            h('span', { class: 'sp-tag' }, S.chapterName.get(w.chapter)),
+            h('button', { type: 'button', class: 'sp2-alt-action', tabindex: '-1',
+              title: rowPreviews() ? '直接进入学习' : '保留搜索结果，查看详情' },
+              rowPreviews() ? (inPictures() ? '图解' : '精读') : '详情'))
         );
       }));
 
@@ -1052,7 +1118,9 @@
         e.preventDefault();
         e.stopPropagation();
         clearTimeout(debounceTimer);
-        pick(items[activeIdx], e.shiftKey);
+        const item = items[activeIdx];
+        if (item?.kind === 'word' && !inContextPage() && e.shiftKey) previewResult(item, activeIdx);
+        else pick(item, e.shiftKey);
       }
     });
 
